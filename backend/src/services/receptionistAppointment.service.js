@@ -635,6 +635,269 @@ async function cancelAppointmentByStaff(actor, appointmentId, { reason } = {}) {
  * @param {object} params - { newShiftId, newSlotId, reason }
  * @returns {Promise<object>}
  */
+/**
+ * Shared atomic reschedule execution core:
+ * Hold new consecutive slot(s) first -> Create new appointment -> Transition old -> RESCHEDULED
+ * -> Release old slot(s) -> Trigger waitlist -> Outbox & Notification -> Compensation rollback on error.
+ */
+async function executeRescheduleCore({
+  oldAppointment,
+  newShift,
+  newSlotId = null,
+  cleanReason,
+  actor,
+  auditAction = AUDIT_ACTIONS.RESCHEDULE_APPOINTMENT,
+  outboxEventType = 'APPOINTMENT_RESCHEDULED_BY_STAFF',
+  preserveOriginalReason = false,
+  incrementRescheduleCount = false,
+  actionSource = null,
+  releasedWaitlistSource = 'reschedule',
+  notifyStaffOnReschedule = true,
+}) {
+  const actorRole = actor?.role || actor?.userType || 'Patient';
+
+  // Find candidate slots in new shift (cần đủ số slot cho tất cả người khám)
+  const slots = Array.isArray(newShift.slots) ? newShift.slots : [];
+  const neededSlotCount = Math.max(
+    1,
+    Array.isArray(oldAppointment.patients) && oldAppointment.patients.length > 0
+      ? oldAppointment.patients.length
+      : Array.isArray(oldAppointment.slotIds)
+      ? oldAppointment.slotIds.length
+      : 1,
+  );
+
+  let candidateSlots = [];
+  if (newSlotId !== undefined && newSlotId !== null && String(newSlotId).trim() !== '') {
+    const targetSlotId = Number(newSlotId);
+    const startIdx = slots.findIndex((s) => s.id === targetSlotId);
+    if (startIdx === -1) {
+      throw new ApiError(404, `Không tìm thấy slot ${newSlotId} trong ca trực mới`, 'SLOT_NOT_FOUND');
+    }
+    candidateSlots = slots.slice(startIdx, startIdx + neededSlotCount);
+    if (candidateSlots.length < neededSlotCount || candidateSlots.some((s) => s.status !== 'AVAILABLE')) {
+      throw new ApiError(409, `Không đủ ${neededSlotCount} slot liên tiếp khả dụng bắt đầu từ slot đã chọn`, 'SLOT_ALREADY_BOOKED');
+    }
+  } else {
+    for (let i = 0; i <= slots.length - neededSlotCount; i += 1) {
+      const windowSlots = slots.slice(i, i + neededSlotCount);
+      if (windowSlots.every((s) => s.status === 'AVAILABLE')) {
+        candidateSlots = windowSlots;
+        break;
+      }
+    }
+    if (candidateSlots.length < neededSlotCount) {
+      throw new ApiError(409, `Ca trực mới không còn đủ ${neededSlotCount} slot trống liên tiếp khả dụng`, 'NO_AVAILABLE_SLOTS');
+    }
+  }
+
+  // Atomic conditional reservation on new slots BEFORE releasing old slots
+  const crypto = require('crypto');
+  const tempHoldRef = `HOLD_RESCHED_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const candidateSlotIds = candidateSlots.map((s) => s.id);
+
+  for (const s of candidateSlots) {
+    await holdSlot({
+      shiftId: newShift.id,
+      slotId: s.id,
+      bookingRef: tempHoldRef,
+    });
+  }
+
+  let newAppointment = null;
+  const prefix = String(oldAppointment.type || 'OFFLINE').toUpperCase() === 'ONLINE' ? 'ONL' : 'OFF';
+  const newAppointmentNo = `${prefix}${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+  let newStatus = APPOINTMENT_STATUSES.PENDING_CONFIRMATION;
+  if (
+    oldAppointment.status === APPOINTMENT_STATUSES.CONFIRMED ||
+    oldAppointment.status === APPOINTMENT_STATUSES.CHECKED_IN
+  ) {
+    newStatus = APPOINTMENT_STATUSES.CONFIRMED;
+  } else if (oldAppointment.status === APPOINTMENT_STATUSES.PENDING_PAYMENT) {
+    newStatus = APPOINTMENT_STATUSES.PENDING_PAYMENT;
+  }
+
+  let waitlistMatches = [];
+
+  try {
+    newAppointment = await Appointment.create({
+      appointmentNo: newAppointmentNo,
+      patientId: oldAppointment.patientId,
+      doctorId: newShift.doctorId,
+      specialtyId: oldAppointment.specialtyId,
+      shiftId: newShift.id,
+      slotIds: candidateSlotIds,
+      appointmentDate: newShift.date,
+      appointmentTime: candidateSlots[0].startTime,
+      type: oldAppointment.type || 'OFFLINE',
+      status: newStatus,
+      reason: preserveOriginalReason ? (oldAppointment.reason || cleanReason) : cleanReason,
+      patients: oldAppointment.patients || [],
+      intake: oldAppointment.intake || undefined,
+      rescheduledFromId: oldAppointment.id,
+      rescheduleCount: (oldAppointment.rescheduleCount || 0) + (incrementRescheduleCount ? 1 : 0),
+      lastActionSource: actionSource || oldAppointment.lastActionSource || null,
+      paymentStatus: oldAppointment.paymentStatus ?? null,
+      originalAmount: oldAppointment.originalAmount ?? null,
+      discountAmount: oldAppointment.discountAmount ?? 0,
+      finalAmount: oldAppointment.finalAmount ?? null,
+      voucherId: oldAppointment.voucherId || null,
+      voucherCode: oldAppointment.voucherCode || null,
+      userVoucherId: oldAppointment.userVoucherId || null,
+      confirmedBy: newStatus === APPOINTMENT_STATUSES.CONFIRMED
+        ? (oldAppointment.confirmedBy || actor?.userId || actor?.id || null)
+        : null,
+      confirmedAt: newStatus === APPOINTMENT_STATUSES.CONFIRMED ? (oldAppointment.confirmedAt || clock.now()) : null,
+    });
+
+    await DoctorShift.updateOne(
+      { id: newShift.id },
+      {
+        $set: {
+          'slots.$[elem].bookingRef': newAppointment.appointmentNo,
+        },
+      },
+      {
+        arrayFilters: [{ 'elem.id': { $in: candidateSlotIds }, 'elem.bookingRef': tempHoldRef }],
+      },
+    );
+
+    await appointmentStateService.transition({
+      appointmentId: oldAppointment.id,
+      fromStatuses: [
+        APPOINTMENT_STATUSES.PENDING_PAYMENT,
+        APPOINTMENT_STATUSES.PENDING_CONFIRMATION,
+        APPOINTMENT_STATUSES.CONFIRMED,
+        APPOINTMENT_STATUSES.CHECKED_IN,
+      ],
+      toStatus: APPOINTMENT_STATUSES.RESCHEDULED,
+      actor,
+      extraFields: {
+        rescheduledToId: newAppointment.id,
+      },
+      options: {
+        auditAction,
+        auditReason: cleanReason,
+      },
+    });
+
+    const oldSlotIds = Array.isArray(oldAppointment.slotIds) ? oldAppointment.slotIds : [];
+    if (oldAppointment.shiftId && oldSlotIds.length > 0) {
+      await releaseSlot({
+        shiftId: oldAppointment.shiftId,
+        slotIds: oldSlotIds,
+        bookingRef: oldAppointment.appointmentNo,
+      });
+
+      try {
+        const { processWaitlistForReleasedSlots } = require('./waitlist.service');
+        waitlistMatches = await processWaitlistForReleasedSlots({
+          shiftId: oldAppointment.shiftId,
+          slotIds: oldSlotIds,
+          sourceAppointmentId: oldAppointment.id,
+          releasedSource: releasedWaitlistSource,
+        });
+      } catch (waitlistErr) {
+        console.warn('[rescheduleCore] Waitlist trigger warning:', waitlistErr.message);
+      }
+    }
+
+    const outboxService = require('./outbox.service');
+    await outboxService.recordEvent({
+      eventType: outboxEventType,
+      payload: {
+        oldAppointmentId: oldAppointment.id,
+        oldAppointmentNo: oldAppointment.appointmentNo,
+        newAppointmentId: newAppointment.id,
+        newAppointmentNo: newAppointment.appointmentNo,
+        patientId: oldAppointment.patientId,
+        doctorId: newShift.doctorId,
+        newShiftId: newShift.id,
+        newDate: newShift.date,
+        newTime: candidateSlots[0]?.startTime || '',
+        rescheduledBy: actor?.userId || actor?.id,
+        actorType: actor?.actorType || null,
+        reason: cleanReason,
+      },
+    });
+
+    try {
+      const { notificationService } = require('./notification.service');
+      const firstSlotStartTime = candidateSlots[0]?.startTime || '';
+      await notificationService.notifyUser({
+        userId: oldAppointment.patientId,
+        title: 'Lịch hẹn đã được dời/đổi lịch',
+        message: `Lịch hẹn #${oldAppointment.appointmentNo} đã được chuyển sang lịch mới #${newAppointment.appointmentNo} vào lúc ${firstSlotStartTime} ngày ${newShift.date}. Lý do: ${cleanReason}.`,
+        type: 'STATUS_CHANGE',
+        link: '/patient/appointments',
+        metadata: {
+          oldAppointmentId: oldAppointment.id,
+          newAppointmentId: newAppointment.id,
+          newAppointmentNo: newAppointment.appointmentNo,
+          rescheduleReason: cleanReason,
+        },
+        sendEmail: true,
+      });
+
+      if (notifyStaffOnReschedule) {
+        const actorDisplayName = actor?.fullName || (actorRole === ROLES.DOCTOR ? 'Bác sĩ' : actorRole === ROLES.RECEPTIONIST ? 'Lễ tân' : actorRole === ROLES.ADMIN ? 'Quản trị viên' : 'Bệnh nhân');
+        const staffNotifPayload = {
+          title: 'Lịch hẹn đã được điều chỉnh/đổi lịch',
+          message: `${actorDisplayName} vừa điều chỉnh lịch hẹn #${oldAppointment.appointmentNo} sang ngày ${newShift.date} ${firstSlotStartTime} (Mã mới: #${newAppointment.appointmentNo}). Lý do: ${cleanReason}.`,
+          type: 'SYSTEM',
+          link: '/receptionist/appointment',
+          metadata: {
+            oldAppointmentId: oldAppointment.id,
+            newAppointmentId: newAppointment.id,
+            newAppointmentNo: newAppointment.appointmentNo,
+            doctorId: newShift.doctorId,
+            patientId: oldAppointment.patientId,
+            rescheduleReason: cleanReason,
+            actorRole,
+          },
+        };
+        await Promise.all([
+          notificationService.broadcastToRole({ role: ROLES.RECEPTIONIST, ...staffNotifPayload }),
+          notificationService.broadcastToRole({ role: ROLES.ADMIN, ...staffNotifPayload }),
+        ]);
+      }
+    } catch (notifErr) {
+      console.warn('[rescheduleCore] Failed to notify of reschedule:', notifErr.message);
+    }
+  } catch (err) {
+    try {
+      await releaseSlot({
+        shiftId: newShift.id,
+        slotIds: candidateSlotIds,
+        bookingRef: tempHoldRef,
+      });
+      if (newAppointment && newAppointment.appointmentNo) {
+        await releaseSlot({
+          shiftId: newShift.id,
+          slotIds: candidateSlotIds,
+          bookingRef: newAppointment.appointmentNo,
+        });
+      }
+      if (newAppointment && newAppointment._id) {
+        await Appointment.deleteOne({ _id: newAppointment._id });
+      }
+    } catch (compensationErr) {
+      console.error('Lỗi khi thực hiện bồi hoàn compensation slot:', compensationErr);
+    }
+    throw err;
+  }
+
+  return {
+    appointment: newAppointment.toJSON ? newAppointment.toJSON() : newAppointment,
+    status: newAppointment.status,
+    oldAppointmentId: oldAppointment.id,
+    newAppointmentId: newAppointment.id,
+    waitlistNotifiedCount: waitlistMatches.length,
+    message: 'Đổi lịch hẹn thành công',
+  };
+}
+
 async function rescheduleAppointmentByStaff(
   actor,
   appointmentId,
@@ -703,230 +966,19 @@ async function rescheduleAppointmentByStaff(
     throw new ApiError(409, 'Ca trực mới phải thuộc cùng bác sĩ của lịch hẹn hiện tại', 'DOCTOR_MISMATCH');
   }
 
-  // 7. Find candidate slots in new shift (cần đủ số slot cho tất cả người khám)
-  const slots = Array.isArray(newShift.slots) ? newShift.slots : [];
-  const neededSlotCount = Math.max(
-    1,
-    Array.isArray(oldAppointment.patients) && oldAppointment.patients.length > 0
-      ? oldAppointment.patients.length
-      : Array.isArray(oldAppointment.slotIds)
-      ? oldAppointment.slotIds.length
-      : 1
-  );
-
-  let candidateSlots = [];
-  if (newSlotId !== undefined && newSlotId !== null && String(newSlotId).trim() !== '') {
-    const targetSlotId = Number(newSlotId);
-    const startIdx = slots.findIndex((s) => s.id === targetSlotId);
-    if (startIdx === -1) {
-      throw new ApiError(404, `Không tìm thấy slot ${newSlotId} trong ca trực mới`, 'SLOT_NOT_FOUND');
-    }
-    candidateSlots = slots.slice(startIdx, startIdx + neededSlotCount);
-    if (candidateSlots.length < neededSlotCount || candidateSlots.some((s) => s.status !== 'AVAILABLE')) {
-      throw new ApiError(409, `Không đủ ${neededSlotCount} slot liên tiếp khả dụng bắt đầu từ slot đã chọn`, 'SLOT_ALREADY_BOOKED');
-    }
-  } else {
-    // Tìm cụm slots liên tiếp đủ số lượng cần
-    for (let i = 0; i <= slots.length - neededSlotCount; i += 1) {
-      const windowSlots = slots.slice(i, i + neededSlotCount);
-      if (windowSlots.every((s) => s.status === 'AVAILABLE')) {
-        candidateSlots = windowSlots;
-        break;
-      }
-    }
-    if (candidateSlots.length < neededSlotCount) {
-      throw new ApiError(409, `Ca trực mới không còn đủ ${neededSlotCount} slot trống liên tiếp khả dụng`, 'NO_AVAILABLE_SLOTS');
-    }
-  }
-
-  // 8. Atomic conditional reservation on new slots using holdSlot
-  const crypto = require('crypto');
-  const tempHoldRef = `HOLD_RESCHED_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-  const candidateSlotIds = candidateSlots.map((s) => s.id);
-
-  for (const s of candidateSlots) {
-    await holdSlot({
-      shiftId: newShift.id,
-      slotId: s.id,
-      bookingRef: tempHoldRef,
-    });
-  }
-
-  // Step 9: Compensation wrapper for appointment creation & state updates
-  let newAppointment = null;
-  const newAppointmentNo = `OFF${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-  
-  // Determine target state for new appointment:
-  // If old appointment was CONFIRMED or CHECKED_IN -> new appointment is CONFIRMED
-  // Otherwise preserve old appointment status (e.g. PENDING_CONFIRMATION / PENDING_PAYMENT)
-  let newStatus = APPOINTMENT_STATUSES.PENDING_CONFIRMATION;
-  if (
-    oldAppointment.status === APPOINTMENT_STATUSES.CONFIRMED ||
-    oldAppointment.status === APPOINTMENT_STATUSES.CHECKED_IN
-  ) {
-    newStatus = APPOINTMENT_STATUSES.CONFIRMED;
-  } else if (oldAppointment.status === APPOINTMENT_STATUSES.PENDING_PAYMENT) {
-    newStatus = APPOINTMENT_STATUSES.PENDING_PAYMENT;
-  }
-
-  try {
-    // 9.1 Create new appointment
-    newAppointment = await Appointment.create({
-      appointmentNo: newAppointmentNo,
-      patientId: oldAppointment.patientId,
-      doctorId: oldAppointment.doctorId,
-      specialtyId: oldAppointment.specialtyId,
-      shiftId: newShift.id,
-      slotIds: candidateSlotIds,
-      appointmentDate: newShift.date,
-      appointmentTime: candidateSlots[0].startTime,
-      type: oldAppointment.type || 'OFFLINE',
-      status: newStatus,
-      reason: cleanReason,
-      patients: oldAppointment.patients || [],
-      rescheduledFromId: oldAppointment.id,
-      confirmedBy: newStatus === APPOINTMENT_STATUSES.CONFIRMED ? (actor.userId || actor.id) : null,
-      confirmedAt: newStatus === APPOINTMENT_STATUSES.CONFIRMED ? clock.now() : null,
-    });
-
-    // 9.2 Bind new appointmentNo to all newly reserved slots
-    await DoctorShift.updateOne(
-      { id: newShift.id },
-      {
-        $set: {
-          'slots.$[elem].bookingRef': newAppointment.appointmentNo,
-        },
-      },
-      {
-        arrayFilters: [{ 'elem.id': { $in: candidateSlotIds }, 'elem.bookingRef': tempHoldRef }],
-      },
-    );
-
-    // 9.3 Transition old appointment to RESCHEDULED via AppointmentStateService
-    await appointmentStateService.transition({
-      appointmentId: oldAppointment.id,
-      fromStatuses: [
-        APPOINTMENT_STATUSES.PENDING_PAYMENT,
-        APPOINTMENT_STATUSES.PENDING_CONFIRMATION,
-        APPOINTMENT_STATUSES.CONFIRMED,
-        APPOINTMENT_STATUSES.CHECKED_IN,
-      ],
-      toStatus: APPOINTMENT_STATUSES.RESCHEDULED,
-      actor,
-      extraFields: {
-        rescheduledToId: newAppointment.id,
-      },
-      options: {
-        auditAction: AUDIT_ACTIONS.RESCHEDULE_APPOINTMENT,
-        auditReason: cleanReason,
-      },
-    });
-
-    // 9.4 Release old slot from old shift (only if slot belongs to this old appointment)
-    const oldSlotIds = Array.isArray(oldAppointment.slotIds) ? oldAppointment.slotIds : [];
-    if (oldAppointment.shiftId && oldSlotIds.length > 0) {
-      await releaseSlot({
-        shiftId: oldAppointment.shiftId,
-        slotIds: oldSlotIds,
-        bookingRef: oldAppointment.appointmentNo,
-      });
-    }
-
-    // 9.5 Outbox event after commit
-    const outboxService = require('./outbox.service');
-    await outboxService.recordEvent({
-      eventType: 'APPOINTMENT_RESCHEDULED_BY_STAFF',
-      payload: {
-        oldAppointmentId: oldAppointment.id,
-        oldAppointmentNo: oldAppointment.appointmentNo,
-        newAppointmentId: newAppointment.id,
-        newAppointmentNo: newAppointment.appointmentNo,
-        patientId: oldAppointment.patientId,
-        doctorId: oldAppointment.doctorId,
-        newShiftId: newShift.id,
-        newDate: newShift.date,
-        newTime: candidateSlots[0]?.startTime || '',
-        rescheduledBy: actor.userId || actor.id,
-        reason: cleanReason,
-      },
-    });
-
-    // In-App Notification (Chuông thông báo cho bệnh nhân) & Gửi email
-    try {
-      const { notificationService } = require('./notification.service');
-      const firstSlotStartTime = candidateSlots[0]?.startTime || '';
-      await notificationService.notifyUser({
-        userId: oldAppointment.patientId,
-        title: 'Lịch hẹn đã được dời/đổi lịch',
-        message: `Lịch hẹn #${oldAppointment.appointmentNo} đã được chuyển sang lịch mới #${newAppointment.appointmentNo} vào lúc ${firstSlotStartTime} ngày ${newShift.date}. Lý do: ${cleanReason}.`,
-        type: 'STATUS_CHANGE',
-        link: '/patient/appointments',
-        metadata: {
-          oldAppointmentId: oldAppointment.id,
-          newAppointmentId: newAppointment.id,
-          newAppointmentNo: newAppointment.appointmentNo,
-          rescheduleReason: cleanReason,
-        },
-        sendEmail: true,
-      });
-
-      // Bắn thông báo chuông tới Lễ tân và Admin khi có thay đổi lịch hẹn
-      const doctorDisplayName = actor.fullName || (actorRole === ROLES.DOCTOR ? 'Bác sĩ' : actorRole === ROLES.RECEPTIONIST ? 'Lễ tân' : 'Quản trị viên');
-      const staffNotifPayload = {
-        title: 'Lịch hẹn đã được điều chỉnh/đổi lịch',
-        message: `${doctorDisplayName} vừa điều chỉnh lịch hẹn #${oldAppointment.appointmentNo} sang ngày ${newShift.date} ${firstSlotStartTime} (Mã mới: #${newAppointment.appointmentNo}). Lý do: ${cleanReason}.`,
-        type: 'SYSTEM',
-        link: '/receptionist/appointment',
-        metadata: {
-          oldAppointmentId: oldAppointment.id,
-          newAppointmentId: newAppointment.id,
-          newAppointmentNo: newAppointment.appointmentNo,
-          doctorId: oldAppointment.doctorId,
-          patientId: oldAppointment.patientId,
-          rescheduleReason: cleanReason,
-          actorRole,
-        },
-      };
-      await Promise.all([
-        notificationService.broadcastToRole({ role: ROLES.RECEPTIONIST, ...staffNotifPayload }),
-        notificationService.broadcastToRole({ role: ROLES.ADMIN, ...staffNotifPayload }),
-      ]);
-    } catch (notifErr) {
-      console.warn('[receptionistAppointment] Failed to notify of reschedule:', notifErr.message);
-    }
-
-  } catch (err) {
-    // COMPENSATION ROLLBACK: Revert the reserved slots back to AVAILABLE
-    try {
-      await releaseSlot({
-        shiftId: newShift.id,
-        slotIds: candidateSlotIds,
-        bookingRef: tempHoldRef,
-      });
-      if (newAppointment && newAppointment.appointmentNo) {
-        await releaseSlot({
-          shiftId: newShift.id,
-          slotIds: candidateSlotIds,
-          bookingRef: newAppointment.appointmentNo,
-        });
-      }
-      // Clean up new appointment document if it was created
-      if (newAppointment && newAppointment._id) {
-        await Appointment.deleteOne({ _id: newAppointment._id });
-      }
-    } catch (compensationErr) {
-      console.error('Lỗi khi thực hiện bồi hoàn compensation slot:', compensationErr);
-    }
-    throw err;
-  }
-
-  return {
-    appointment: newAppointment.toJSON ? newAppointment.toJSON() : newAppointment,
-    status: newAppointment.status,
-    oldAppointmentId: oldAppointment.id,
-    newAppointmentId: newAppointment.id,
-    message: 'Đổi lịch hẹn thành công',
-  };
+  return executeRescheduleCore({
+    oldAppointment,
+    newShift,
+    newSlotId,
+    cleanReason,
+    actor,
+    auditAction: AUDIT_ACTIONS.RESCHEDULE_APPOINTMENT,
+    outboxEventType: 'APPOINTMENT_RESCHEDULED_BY_STAFF',
+    preserveOriginalReason: false,
+    incrementRescheduleCount: false,
+    releasedWaitlistSource: 'staff_reschedule',
+    notifyStaffOnReschedule: true,
+  });
 }
 
 /**
@@ -1017,6 +1069,7 @@ module.exports = {
   confirmAppointment,
   checkinAppointment,
   cancelAppointmentByStaff,
+  executeRescheduleCore,
   rescheduleAppointmentByStaff,
   markNoShowByStaff,
 };

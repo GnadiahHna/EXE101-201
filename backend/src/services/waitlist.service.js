@@ -1,4 +1,4 @@
-const { Waitlist, DoctorShift } = require('../models');
+const { Waitlist, DoctorShift, User } = require('../models');
 const { holdSlot, releaseSlot } = require('./appointmentSlot.service');
 const { notificationService } = require('./notification.service');
 const { clock } = require('./clock.service');
@@ -68,7 +68,12 @@ async function addToWaitlist({
  * @param {number} params.slotId
  * @returns {Promise<{ matched: boolean, waitlistEntry?: object }>}
  */
-async function processWaitlistForReleasedSlot({ shiftId, slotId }) {
+async function processWaitlistForReleasedSlot({
+  shiftId,
+  slotId,
+  sourceAppointmentId = null,
+  releasedSource = null,
+}) {
   if (!shiftId || !slotId) return { matched: false };
 
   const shift = await DoctorShift.findOne({ id: Number(shiftId), status: 'ACTIVE' }).lean();
@@ -80,16 +85,22 @@ async function processWaitlistForReleasedSlot({ shiftId, slotId }) {
   const shiftDate = shift.date; // "YYYY-MM-DD"
   const shiftType = shift.shift; // "MORNING" | "AFTERNOON" | "EVENING"
   const doctorId = shift.doctorId;
+  const doctor = await User.findOne({ id: Number(doctorId) }).select('specialtyId').lean();
+  const specialtyId = doctor?.specialtyId ? Number(doctor.specialtyId) : null;
 
   // Query earliest waiting entry matching date, doctor/specialty, and shift preference
+  const orMatch = [{ doctorId: Number(doctorId) }];
+  if (specialtyId) {
+    orMatch.push({ doctorId: null, specialtyId });
+  } else {
+    orMatch.push({ doctorId: null, specialtyId: null });
+  }
+
   const filter = {
     status: 'WAITING',
     dateFrom: { $lte: shiftDate },
     dateTo: { $gte: shiftDate },
-    $or: [
-      { doctorId: Number(doctorId) },
-      { doctorId: null },
-    ],
+    $or: orMatch,
     preferredShift: { $in: [shiftType, 'ANY'] },
   };
 
@@ -114,6 +125,12 @@ async function processWaitlistForReleasedSlot({ shiftId, slotId }) {
     candidate.heldShiftId = shift.id;
     candidate.heldSlotId = slot.id;
     candidate.holdExpiresAt = holdExpiresAt;
+    if (sourceAppointmentId !== null && sourceAppointmentId !== undefined) {
+      candidate.sourceAppointmentId = Number(sourceAppointmentId);
+    }
+    if (releasedSource) {
+      candidate.releasedSource = releasedSource;
+    }
     await candidate.save();
 
     // 3. Notify patient
@@ -137,6 +154,28 @@ async function processWaitlistForReleasedSlot({ shiftId, slotId }) {
     console.warn(`[Waitlist] Lỗi giữ slot cho waitlist #${candidate.id}:`, err.message);
     return { matched: false };
   }
+}
+
+async function processWaitlistForReleasedSlots({
+  shiftId,
+  slotIds = [],
+  sourceAppointmentId = null,
+  releasedSource = null,
+}) {
+  if (!shiftId || !Array.isArray(slotIds) || slotIds.length === 0) return [];
+  const results = [];
+  for (const sId of slotIds) {
+    const res = await processWaitlistForReleasedSlot({
+      shiftId,
+      slotId: sId,
+      sourceAppointmentId,
+      releasedSource,
+    }).catch(() => ({ matched: false }));
+    if (res?.matched) {
+      results.push(res.waitlistEntry);
+    }
+  }
+  return results;
 }
 
 /**
@@ -173,6 +212,7 @@ async function cleanExpiredWaitlistHolds() {
 module.exports = {
   addToWaitlist,
   processWaitlistForReleasedSlot,
+  processWaitlistForReleasedSlots,
   cleanExpiredWaitlistHolds,
 };
 
