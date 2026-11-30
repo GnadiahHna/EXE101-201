@@ -155,6 +155,5 @@ backend/uploads/
 # Codex backups
 .codex-backups/
 
-# Local archives & non-npm lockfiles
+# Local archives
 EXE.zip
-pnpm-lock.yaml
