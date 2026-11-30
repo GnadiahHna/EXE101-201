@@ -4,8 +4,11 @@ import Markdown from 'react-markdown';
 import rehypeSanitize from 'rehype-sanitize';
 import { askChatbot, type ChatMessage, type SuggestedSlot } from '../../api/chatbot';
 import { useAppt } from '../../contexts/AppointmentContext';
+import ChatActionCards from '../../components/chatbot/ChatActionCards';
 import '../../styles/chatbot.css';
 import '../../styles/chatbot-page.css';
+
+const CHAT_SESSION_STORAGE_KEY = 'clinic_chatbot_session_id';
 
 const TOPIC_QUESTIONS = [
   { icon: '📅', text: 'Hướng dẫn quy trình đặt lịch khám bệnh' },
@@ -28,6 +31,8 @@ export default function ChatbotPage() {
   ]);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [sessionId, setSessionId] = useState<string>(() => sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY) || '');
+  const [hasAppointmentsInSession, setHasAppointmentsInSession] = useState<boolean>(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -40,32 +45,56 @@ export default function ChatbotPage() {
   }, [messages, isLoading]);
 
   const handleSelectSlot = (slot: SuggestedSlot, specialtyId?: number | null, userSymptoms?: string) => {
-    // Populate AppointmentContext
-    if (specialtyId) {
-      dispatch({ type: 'SET_SPECIALTY', id: specialtyId, name: slot.specialtyName });
+    const targetSpecId = specialtyId || slot.specialtyId;
+    if (targetSpecId) {
+      dispatch({ type: 'SET_SPECIALTY', id: targetSpecId, name: slot.specialtyName });
     }
-    dispatch({
-      type: 'SET_DOCTOR',
-      id: slot.doctorId,
-      fullName: slot.doctorName,
-    });
+    if (slot.doctorId) {
+      dispatch({
+        type: 'SET_DOCTOR',
+        id: slot.doctorId,
+        fullName: slot.doctorName,
+      });
+    }
     dispatch({ type: 'SET_DATE', value: slot.date });
-    dispatch({
-      type: 'SET_SHIFT',
-      id: slot.shiftId,
-      slotId: slot.slotId,
-      slotStartTime: slot.startTime,
-      slotEndTime: slot.endTime,
-      slotNumber: slot.slotNumber,
-    });
+    if (slot.shiftId && slot.slotId) {
+      dispatch({
+        type: 'SET_SHIFT',
+        id: slot.shiftId,
+        slotId: slot.slotId,
+        slotStartTime: slot.startTime,
+        slotEndTime: slot.endTime,
+        slotNumber: slot.slotNumber || 1,
+      });
+    }
     if (userSymptoms) {
       sessionStorage.setItem('appointment_intake_draft', JSON.stringify({
         symptoms: userSymptoms,
         source: 'chatbot',
       }));
     }
-    dispatch({ type: 'SET_STEP', step: 3 }); // Advance directly to patient info step
-    navigate('/booking');
+    dispatch({ type: 'SET_STEP', step: 3 });
+    navigate('/appointment');
+  };
+
+  const handleAppendBotMessage = (partial: Partial<ChatMessage> & { text: string }) => {
+    const botMsg: ChatMessage = {
+      id: (Date.now() + Math.random()).toString(),
+      isUser: false,
+      timestamp: new Date(),
+      ...partial,
+    };
+    setMessages((prev) => [...prev, botMsg]);
+  };
+
+  const handleActionSettled = (pendingActionId: string, nextStatus: 'EXECUTED' | 'CANCELLED') => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.pendingAction && m.pendingAction.pendingActionId === pendingActionId
+          ? { ...m, pendingAction: { ...m.pendingAction, status: nextStatus } }
+          : m,
+      ),
+    );
   };
 
   const sendMessage = async (textToSend: string) => {
@@ -83,20 +112,34 @@ export default function ChatbotPage() {
     setIsLoading(true);
 
     try {
-      // Build lightweight conversation history
       const history = messages.slice(-4).map((m) => ({
         role: m.isUser ? 'user' : 'model',
         text: m.text,
       }));
 
-      const res = await askChatbot(userMessage.text, history);
+      const res = await askChatbot(userMessage.text, history, sessionId || undefined);
+      if (res.sessionId && res.sessionId !== sessionId) {
+        setSessionId(res.sessionId);
+        sessionStorage.setItem(CHAT_SESSION_STORAGE_KEY, res.sessionId);
+      }
+      if (res.appointments && res.appointments.length > 0) {
+        setHasAppointmentsInSession(true);
+      }
+
       const botMessage: ChatMessage = {
         id: (Date.now() + 1).toString(),
         text: res.answer,
         isUser: false,
         timestamp: new Date(),
         urgency: res.urgency,
+        specialtyId: res.specialtyId,
+        requiresLogin: res.requiresLogin,
+        appointments: res.appointments,
+        slotOptions: res.slotOptions,
         suggestedSlots: res.suggestedSlots,
+        pendingAction: res.pendingAction,
+        handoffTicket: res.handoffTicket,
+        quickReplies: res.quickReplies,
         actions: res.actions,
       };
       setMessages((prev) => [...prev, botMessage]);
@@ -141,7 +184,12 @@ export default function ChatbotPage() {
           <button
             type="button"
             className="cb-header-btn"
-            onClick={() => setMessages([messages[0]])}
+            onClick={() => {
+              sessionStorage.removeItem(CHAT_SESSION_STORAGE_KEY);
+              setSessionId('');
+              setHasAppointmentsInSession(false);
+              setMessages([messages[0]]);
+            }}
             title="Bắt đầu hội thoại mới"
           >
             Cuộc trò chuyện mới
@@ -193,29 +241,20 @@ export default function ChatbotPage() {
                   )}
                 </div>
 
-                {/* Suggested Slots */}
-                {message.suggestedSlots && message.suggestedSlots.length > 0 && (
-                  <div className="mt-2 p-2 bg-light rounded border">
-                    <div className="small fw-bold text-primary mb-2">
-                      📅 Lịch khám trống phù hợp với triệu chứng của bạn:
-                    </div>
-                    <div className="d-flex flex-wrap gap-2">
-                      {message.suggestedSlots.map((slot) => (
-                        <button
-                          key={`${slot.shiftId}-${slot.slotId}`}
-                          type="button"
-                          className="btn btn-outline-primary btn-sm text-start"
-                          onClick={() => {
-                            const lastUserMsg = [...messages].reverse().find((m) => m.isUser);
-                            handleSelectSlot(slot, message.suggestedSlots?.[0]?.shiftId, lastUserMsg?.text);
-                          }}
-                        >
-                          <div className="fw-bold">{slot.date} | {slot.startTime} - {slot.endTime}</div>
-                          <div className="small text-muted">{slot.doctorName}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                {/* Interactive AI Receptionist Action Cards & Slots */}
+                {!message.isUser && (
+                  <ChatActionCards
+                    message={message}
+                    sessionId={sessionId}
+                    hasAppointmentsInSession={hasAppointmentsInSession}
+                    onSelectBookingSlot={(slot) => {
+                      const lastUserMsg = [...messages].reverse().find((m) => m.isUser);
+                      handleSelectSlot(slot, message.specialtyId, lastUserMsg?.text);
+                    }}
+                    onQuickReply={(q) => void sendMessage(q)}
+                    onAppendBotMessage={handleAppendBotMessage}
+                    onActionSettled={handleActionSettled}
+                  />
                 )}
 
                 {message.isError && message.retryText && (

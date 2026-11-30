@@ -39,6 +39,7 @@ import AdminEvents from '../pages/admin/AdminEvents';
 import AdminVouchers from '../pages/admin/AdminVouchers';
 import AdminNews from '../pages/admin/AdminNews';
 import AdminFeedback from '../pages/admin/AdminFeedback';
+import AdminKnowledge from '../pages/admin/AdminKnowledge';
 //Trang doctor
 import DoctorLayout from '../components/layout/doctorlayouts/DoctorLayout';
 import DoctorDashboard from '../pages/doctor/DoctorDashboard';
@@ -53,6 +54,7 @@ import RecepDashboard from '../pages/receptionist/RecepDashboard';
 import RecepAppointment from '../pages/receptionist/RecepAppointment';
 import RecepEvents from '../pages/receptionist/RecepEvents';
 import RecepVouchers from '../pages/receptionist/RecepVouchers';
+import RecepHandoffs from '../pages/receptionist/RecepHandoffs';
 import ShiftCancellationManagement from '../pages/common/ShiftCancellationManagement';
 import Doctors from '../pages/guest/Doctors';
 import Services from '../pages/guest/Services';
@@ -128,6 +130,7 @@ export default function AppRoutes() {
             <Route path="/admin/events" element={<AdminEvents />} />
             <Route path="/admin/vouchers" element={<AdminVouchers />} />
             <Route path="/admin/feedbacks" element={<AdminFeedback />} />
+            <Route path="/admin/knowledge" element={<AdminKnowledge />} />
           </Route>
         </Route>
       </Route>
@@ -157,6 +160,8 @@ export default function AppRoutes() {
             <Route path="/receptionist/appointment" element={<RecepAppointment />} />
             <Route path="/receptionist/events" element={<RecepEvents />} />
             <Route path="/receptionist/vouchers" element={<RecepVouchers />} />
+            <Route path="/receptionist/handoffs" element={<RecepHandoffs />} />
+            <Route path="/receptionist/knowledge" element={<AdminKnowledge />} />
           </Route>
         </Route>
       </Route>
