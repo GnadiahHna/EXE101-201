@@ -353,6 +353,35 @@ class ConfigService {
     return this.getString('CLINIC_OPEN_HOURS', 'Thứ 2 - Thứ 7: 07:30 - 20:00, Chủ Nhật: 08:00 - 12:00');
   }
 
+  // --- AI Receptionist 24/7 ---
+  get featureAiReceptionist() {
+    return this.getBoolean('FEATURE_AI_RECEPTIONIST', false);
+  }
+
+  get aiReceptionistDailyBudget() {
+    return this.getNumber('AI_RECEPTIONIST_DAILY_BUDGET', this.chatDailyBudget);
+  }
+
+  get chatMaxActionsPerDay() {
+    return this.getNumber('CHAT_MAX_ACTIONS_PER_DAY', 5);
+  }
+
+  get maxPatientReschedules() {
+    return this.getNumber('MAX_PATIENT_RESCHEDULES', 2);
+  }
+
+  get chatSessionTtlMinutes() {
+    return this.getNumber('CHAT_SESSION_TTL_MINUTES', 30);
+  }
+
+  get pendingActionTtlMinutes() {
+    return this.getNumber('PENDING_ACTION_TTL_MINUTES', 10);
+  }
+
+  get handoffNotifyEmails() {
+    return this.getArray('HANDOFF_NOTIFY_EMAILS', []);
+  }
+
   /**
    * Export config snapshot object for backwards compatibility.
    */
@@ -409,6 +438,13 @@ class ConfigService {
       clinicAddress: this.clinicAddress,
       clinicHotline: this.clinicHotline,
       clinicOpenHours: this.clinicOpenHours,
+      featureAiReceptionist: this.featureAiReceptionist,
+      aiReceptionistDailyBudget: this.aiReceptionistDailyBudget,
+      chatMaxActionsPerDay: this.chatMaxActionsPerDay,
+      maxPatientReschedules: this.maxPatientReschedules,
+      chatSessionTtlMinutes: this.chatSessionTtlMinutes,
+      pendingActionTtlMinutes: this.pendingActionTtlMinutes,
+      handoffNotifyEmails: this.handoffNotifyEmails,
     };
   }
 }

@@ -16,6 +16,11 @@ const auditLogSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    actorType: {
+      type: String,
+      default: null,
+      index: true,
+    },
     action: {
       type: String,
       required: true,

@@ -272,6 +272,7 @@ class AppointmentStateService {
       userId: String(actor?.userId || actor?.id || 'SYSTEM'),
       email: actor?.email || null,
       userType: actor?.role || actor?.userType || 'SYSTEM',
+      actorType: actor?.actorType || null,
     };
 
     // Audit logging

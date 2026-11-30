@@ -136,6 +136,15 @@ const appointmentSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    rescheduleCount: {
+      type: Number,
+      default: 0,
+    },
+    lastActionSource: {
+      type: String,
+      default: null,
+      index: true,
+    },
     joinCode: {
       type: String,
       default: null,

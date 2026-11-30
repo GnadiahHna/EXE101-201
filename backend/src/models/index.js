@@ -50,6 +50,10 @@ module.exports = {
   UserVoucher,
   Feedback,
   AiUsage,
+  ChatSession: require('./chatSession.model'),
+  KnowledgeEntry: require('./knowledgeEntry.model'),
+  UnansweredQuestion: require('./unansweredQuestion.model'),
+  HandoffTicket: require('./handoffTicket.model'),
   Notification: require('./notification.model'),
   Waitlist: require('./waitlist.model'),
 };

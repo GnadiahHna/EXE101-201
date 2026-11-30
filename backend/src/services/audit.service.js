@@ -137,6 +137,7 @@ async function log({
 
   const actorEmail = actor.email || null;
   const actorRole = actor.role || actor.userType || 'SYSTEM';
+  const actorType = actor.actorType || null;
 
   const targetType = resource?.type || 'System';
   let targetId = resource?.id !== undefined ? resource.id : '0';
@@ -154,6 +155,7 @@ async function log({
     actorId,
     actorEmail,
     actorRole,
+    actorType,
     action: String(action).trim(),
     targetType,
     targetId,
