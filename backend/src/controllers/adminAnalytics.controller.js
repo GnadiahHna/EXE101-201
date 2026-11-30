@@ -41,11 +41,20 @@ async function getOperationalKpis(_req, res) {
   });
 }
 
+async function getAiReceptionistAnalytics(_req, res) {
+  const data = await adminAnalyticsService.getAiReceptionistAnalytics();
+  return sendSuccess(res, {
+    message: 'Tổng hợp thống kê AI Lễ tân thành công',
+    data,
+  });
+}
+
 module.exports = {
   getAnalyticsOverview,
   getUserGrowthAnalytics,
   getTopDoctorsAnalytics,
   getOperationalKpis,
+  getAiReceptionistAnalytics,
   getMetricDefinitions,
 };
 

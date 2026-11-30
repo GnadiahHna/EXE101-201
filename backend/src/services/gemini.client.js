@@ -1,12 +1,26 @@
 const { configService } = require('../config/config.service');
 const AiUsage = require('../models/aiUsage.model');
 const logger = require('../utils/logger');
+const { clock } = require('./clock.service');
+const { toClinicDateString } = require('../utils/timezone');
 
 // Circuit breakers separated per purpose
 const circuitBreakers = {
   triage: { failures: 0, lastFailure: 0, isOpen: false },
   intake_summary: { failures: 0, lastFailure: 0, isOpen: false },
+  receptionist: { failures: 0, lastFailure: 0, isOpen: false },
 };
+
+// Optional mock hook for automated tests
+let testToolRunnerHook = null;
+
+function setTestToolRunner(fn) {
+  testToolRunnerHook = typeof fn === 'function' ? fn : null;
+}
+
+function getClinicTodayKey() {
+  return toClinicDateString(clock.now(), configService.clinicTimeZone || 'Asia/Ho_Chi_Minh');
+}
 
 const CIRCUIT_FAILURE_THRESHOLD = 5;
 const CIRCUIT_RESET_MS = 60 * 1000; // 1 minute
@@ -46,7 +60,7 @@ function recordFailure(purpose) {
  * @returns {Promise<boolean>} - true if under budget and incremented; false if budget exceeded
  */
 async function consumeDailyBudget(purpose, maxDailyBudget) {
-  const todayStr = new Date().toISOString().slice(0, 10); // "YYYY-MM-DD"
+  const todayStr = getClinicTodayKey(); // "YYYY-MM-DD" in clinic timezone
   const key = `${purpose}:${todayStr}`;
 
   try {
@@ -84,7 +98,7 @@ async function consumeDailyBudget(purpose, maxDailyBudget) {
  */
 async function recordTokenUsage(purpose, totalTokens = 0) {
   if (!totalTokens) return;
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getClinicTodayKey();
   const key = `${purpose}:${todayStr}`;
   try {
     await AiUsage.updateOne({ key }, { $inc: { totalTokens } });
@@ -285,9 +299,207 @@ async function generateStructured({
   return null;
 }
 
+/**
+ * Multi-step Function Calling (Tool Calling) loop for Gemini AI Receptionist.
+ * Supports up to maxSteps (default 4), daily budget tracking, circuit breaker, and test mocking.
+ *
+ * @param {object} params
+ * @param {string} [params.purpose='receptionist']
+ * @param {string} params.systemInstruction
+ * @param {Array} params.contents
+ * @param {Array} params.tools - Array of Gemini functionDeclarations
+ * @param {(name: string, args: object) => Promise<object>} params.onToolCall
+ * @param {number} [params.maxSteps=4]
+ * @param {number} [params.maxOutputTokens=700]
+ * @param {number} [params.temperature=0.2]
+ * @param {number} [params.timeoutMs=12000]
+ */
+async function generateWithTools({
+  purpose = 'receptionist',
+  systemInstruction,
+  contents,
+  tools = [],
+  onToolCall,
+  maxSteps = 4,
+  maxOutputTokens = 700,
+  temperature = 0.2,
+  timeoutMs = 12000,
+}) {
+  if (testToolRunnerHook) {
+    return testToolRunnerHook({
+      purpose,
+      systemInstruction,
+      contents,
+      tools,
+      onToolCall,
+      maxSteps,
+    });
+  }
+
+  if (!configService.aiProcessingEnabled) {
+    logger.info({ purpose }, '[gemini.client] AI processing disabled by config');
+    return null;
+  }
+
+  const apiKey = configService.geminiApiKey;
+  if (!apiKey) {
+    logger.info({ purpose }, '[gemini.client] No GEMINI_API_KEY configured');
+    return null;
+  }
+
+  if (isCircuitOpen(purpose)) {
+    logger.warn({ purpose }, '[gemini.client] Circuit breaker active, skipping tool-calling loop');
+    return null;
+  }
+
+  const maxBudget = purpose === 'receptionist'
+    ? configService.aiReceptionistDailyBudget
+    : configService.chatDailyBudget;
+
+  const budgetOk = await consumeDailyBudget(purpose, maxBudget);
+  if (!budgetOk) {
+    return null;
+  }
+
+  const models = configService.geminiModels || ['gemini-2.5-flash'];
+  const workingContents = Array.isArray(contents) ? [...contents] : [];
+  const toolTrace = [];
+  let totalTokensUsed = 0;
+
+  for (let step = 0; step < Math.min(maxSteps, 4); step += 1) {
+    let stepCandidate = null;
+    let stepModel = null;
+
+    for (const model of models) {
+      const controller = new AbortController();
+      const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+        const requestBody = {
+          contents: workingContents,
+          generationConfig: {
+            temperature,
+            maxOutputTokens,
+          },
+        };
+        if (systemInstruction) {
+          requestBody.systemInstruction = { parts: [{ text: systemInstruction }] };
+        }
+        if (Array.isArray(tools) && tools.length > 0) {
+          requestBody.tools = [{ functionDeclarations: tools }];
+          requestBody.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
+        }
+
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutHandle);
+
+        if (res.status === 404 || res.status === 429 || res.status >= 500) {
+          continue;
+        }
+        if (!res.ok) {
+          recordFailure(purpose);
+          return null;
+        }
+
+        const payload = await res.json();
+        if (payload?.promptFeedback?.blockReason) {
+          return null;
+        }
+        const cand = payload?.candidates?.[0];
+        if (!cand || !cand.content || !Array.isArray(cand.content.parts)) {
+          continue;
+        }
+        totalTokensUsed += payload?.usageMetadata?.totalTokenCount || 0;
+        stepCandidate = cand;
+        stepModel = model;
+        break;
+      } catch {
+        clearTimeout(timeoutHandle);
+      }
+    }
+
+    if (!stepCandidate) {
+      recordFailure(purpose);
+      return null;
+    }
+
+    const parts = stepCandidate.content.parts || [];
+    const functionCalls = parts.filter((p) => p.functionCall && p.functionCall.name);
+
+    if (functionCalls.length === 0) {
+      const text = parts
+        .filter((p) => typeof p.text === 'string' && p.text.trim())
+        .map((p) => p.text.trim())
+        .join('\n')
+        .trim();
+
+      recordSuccess(purpose);
+      await recordTokenUsage(purpose, totalTokensUsed);
+
+      return {
+        text,
+        model: stepModel,
+        steps: step + 1,
+        toolTrace,
+        totalTokens: totalTokensUsed,
+      };
+    }
+
+    // Append model's functionCall turn
+    workingContents.push({
+      role: 'model',
+      parts,
+    });
+
+    const responseParts = [];
+    for (const fcPart of functionCalls) {
+      const fnName = fcPart.functionCall.name;
+      const fnArgs = fcPart.functionCall.args || {};
+      let toolResult;
+      try {
+        toolResult = await onToolCall(fnName, fnArgs);
+      } catch (err) {
+        toolResult = { error: err?.message || 'Tool execution failed', code: err?.code || 'TOOL_ERROR' };
+      }
+      toolTrace.push({ name: fnName, args: fnArgs, result: toolResult });
+      responseParts.push({
+        functionResponse: {
+          name: fnName,
+          response: { result: toolResult },
+        },
+      });
+    }
+
+    workingContents.push({
+      role: 'user',
+      parts: responseParts,
+    });
+  }
+
+  recordSuccess(purpose);
+  await recordTokenUsage(purpose, totalTokensUsed);
+  return {
+    text: '',
+    model: 'tool-loop-limit',
+    steps: maxSteps,
+    toolTrace,
+    totalTokens: totalTokensUsed,
+  };
+}
+
 module.exports = {
   generateStructured,
+  generateWithTools,
   consumeDailyBudget,
   circuitBreakers,
+  setTestToolRunner,
 };
 

@@ -1,5 +1,5 @@
 const { User, Specialty, Appointment } = require('../models');
-const { ROLES, ROLE_VALUES, APPOINTMENT_STATUSES } = require('../constants/enums');
+const { ROLES, ROLE_VALUES, APPOINTMENT_STATUSES, AUDIT_ACTIONS } = require('../constants/enums');
 const ApiError = require('../utils/ApiError');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1060,6 +1060,89 @@ async function getOperationalKpiAnalytics() {
   };
 }
 
+/**
+ * C10: AI Receptionist 24/7 KPI Analytics
+ * - Resolved without handoff rate
+ * - Chat reschedule & cancel counts
+ * - Handoff breakdown by reason + avg resolution time
+ * - Top unanswered questions
+ * - Waitlist slots filled after patient chat reschedule
+ */
+async function getAiReceptionistAnalytics() {
+  const {
+    ChatSession,
+    HandoffTicket,
+    UnansweredQuestion,
+    AuditLog,
+    Waitlist,
+  } = require('../models');
+
+  const [
+    totalSessions,
+    handedOffSessions,
+    chatRescheduleCount,
+    chatCancelCount,
+    handoffsByReasonAgg,
+    resolvedTickets,
+    topUnansweredQuestions,
+    waitlistOfferedAfterChatReschedule,
+    waitlistBookedAfterChatReschedule,
+  ] = await Promise.all([
+    ChatSession.countDocuments({}),
+    ChatSession.countDocuments({ handedOff: true }),
+    AuditLog.countDocuments({ action: AUDIT_ACTIONS.CHAT_RESCHEDULE_APPOINTMENT }),
+    AuditLog.countDocuments({ action: AUDIT_ACTIONS.CHAT_CANCEL_APPOINTMENT }),
+    HandoffTicket.aggregate([
+      { $group: { _id: '$reason', count: { $sum: 1 } } },
+      { $project: { _id: 0, reason: '$_id', count: 1 } },
+      { $sort: { count: -1 } },
+    ]),
+    HandoffTicket.find({ status: 'RESOLVED', resolvedAt: { $ne: null } })
+      .select('createdAt resolvedAt')
+      .lean(),
+    UnansweredQuestion.find({ status: 'OPEN' })
+      .sort({ count: -1, lastAskedAt: -1 })
+      .limit(10)
+      .select('id sampleQuestion count lastAskedAt status')
+      .lean(),
+    Waitlist.countDocuments({
+      releasedSource: 'chat_reschedule',
+      status: { $in: ['HOLDING', 'BOOKED'] },
+    }),
+    Waitlist.countDocuments({
+      releasedSource: 'chat_reschedule',
+      status: 'BOOKED',
+    }),
+  ]);
+
+  const resolvedWithoutHandoffCount = Math.max(0, totalSessions - handedOffSessions);
+  const resolvedWithoutHandoffRatePercent = roundPercent(resolvedWithoutHandoffCount, totalSessions);
+
+  let avgResolutionMinutes = 0;
+  if (resolvedTickets.length > 0) {
+    const totalMinutes = resolvedTickets.reduce((sum, t) => {
+      const diff = new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime();
+      return sum + Math.max(0, diff / 60000);
+    }, 0);
+    avgResolutionMinutes = Math.round((totalMinutes / resolvedTickets.length) * 100) / 100;
+  }
+
+  return {
+    privacy: buildPrivacyMeta(),
+    totalChatSessions: totalSessions,
+    resolvedWithoutHandoffCount,
+    resolvedWithoutHandoffRatePercent,
+    chatRescheduleCount,
+    chatCancelCount,
+    handoffsByReason: handoffsByReasonAgg,
+    resolvedHandoffsCount: resolvedTickets.length,
+    avgHandoffResolutionMinutes: avgResolutionMinutes,
+    topUnansweredQuestions,
+    waitlistSlotsFilledAfterChatReschedule: waitlistOfferedAfterChatReschedule,
+    waitlistBookedAfterChatReschedule,
+  };
+}
+
 module.exports = {
   ANALYTICS_QUERY_LIMITS,
   METRIC_DEFINITIONS,
@@ -1067,6 +1150,7 @@ module.exports = {
   getUserGrowthAnalytics,
   getTopDoctorsAnalytics,
   getOperationalKpiAnalytics,
+  getAiReceptionistAnalytics,
   getMetricCatalog,
 };
 

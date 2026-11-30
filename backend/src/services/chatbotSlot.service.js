@@ -1,13 +1,12 @@
 const { DoctorShift, User, Specialty } = require('../models');
+const { clock } = require('./clock.service');
+const { toClinicDateString, toClinicTimeString } = require('../utils/timezone');
+const { configService } = require('../config/config.service');
 
 /**
  * Retrieve diverse upcoming available slots for a given specialty:
  * - Distributed across different doctors and different shift times (Sáng, Chiều, Tối).
  * - Avoids taking all slots from just one shift of a single doctor.
- *
- * @param {number|string} specialtyId
- * @param {number} [limit=4]
- * @returns {Promise<Array<{ shiftId: number, slotId: number, slotNumber: number, date: string, startTime: string, endTime: string, shiftType?: string, doctorId: number, doctorName: string, specialtyName?: string }>>}
  */
 async function getSuggestedSlotsForSpecialty(specialtyId, limit = 4) {
   if (!specialtyId) return [];
@@ -17,7 +16,6 @@ async function getSuggestedSlotsForSpecialty(specialtyId, limit = 4) {
     const specialty = await Specialty.findOne({ id: specNum, isEnable: true }).select('name').lean();
     const specialtyName = specialty?.name || '';
 
-    // Find active doctors in this specialty (hỗ trợ cả userType và role, isDeleted !== true)
     const doctors = await User.find({
       $or: [{ role: 'Doctor' }, { userType: 'Doctor' }],
       specialtyId: specNum,
@@ -31,9 +29,11 @@ async function getSuggestedSlotsForSpecialty(specialtyId, limit = 4) {
     const doctorMap = new Map(doctors.map((d) => [d.id, `${d.degree ? d.degree + ' ' : ''}${d.fullName}`]));
     const doctorIds = doctors.map((d) => d.id);
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const tz = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
+    const now = clock.now();
+    const todayStr = toClinicDateString(now, tz);
+    const currentTimeStr = toClinicTimeString(now, tz);
 
-    // Find shifts from today onwards for these doctors
     const shifts = await DoctorShift.find({
       doctorId: { $in: doctorIds },
       date: { $gte: todayStr },
@@ -44,10 +44,13 @@ async function getSuggestedSlotsForSpecialty(specialtyId, limit = 4) {
 
     if (!shifts.length) return [];
 
-    // Group available slots by unique (doctorId, shift) to provide diverse options (sáng, chiều, tối, các bác sĩ khác nhau)
     const shiftGroups = [];
     for (const shift of shifts) {
-      const avail = (shift.slots || []).filter((s) => s.status === 'AVAILABLE');
+      const avail = (shift.slots || []).filter((s) => {
+        if (s.status !== 'AVAILABLE') return false;
+        if (shift.date === todayStr && s.startTime <= currentTimeStr) return false;
+        return true;
+      });
       if (avail.length > 0) {
         shiftGroups.push({
           shift,
@@ -117,6 +120,102 @@ async function getSuggestedSlotsForSpecialty(specialtyId, limit = 4) {
   }
 }
 
+/**
+ * Find real available slots filtered by specialty/doctor, date window, partOfDay/time window,
+ * and consecutive slot count (supports multi-patient rescheduling).
+ */
+async function findAvailableSlotOptions({
+  specialtyId = null,
+  doctorId = null,
+  dateFrom = null,
+  dateTo = null,
+  partOfDay = null,
+  minTime = null,
+  maxTime = null,
+  neededSlotCount = 1,
+  limit = 5,
+} = {}) {
+  const tz = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
+  const now = clock.now();
+  const todayStr = toClinicDateString(now, tz);
+  const currentTimeStr = toClinicTimeString(now, tz);
+
+  const doctorFilter = {
+    $or: [{ role: 'Doctor' }, { userType: 'Doctor' }],
+    isEnable: true,
+    isDeleted: { $ne: true },
+  };
+  if (doctorId) {
+    doctorFilter.id = Number(doctorId);
+  } else if (specialtyId) {
+    doctorFilter.specialtyId = Number(specialtyId);
+  }
+
+  const doctors = await User.find(doctorFilter)
+    .select('id fullName degree specialtyId consultationFee')
+    .lean();
+  if (!doctors.length) return [];
+
+  const specialties = await Specialty.find({ isEnable: true }).select('id name').lean();
+  const specMap = new Map(specialties.map((s) => [s.id, s.name]));
+  const doctorMap = new Map(doctors.map((d) => [d.id, d]));
+  const doctorIds = doctors.map((d) => d.id);
+
+  const effectiveDateFrom = dateFrom && dateFrom >= todayStr ? dateFrom : todayStr;
+  const shiftFilter = {
+    doctorId: { $in: doctorIds },
+    status: 'ACTIVE',
+    date: dateTo ? { $gte: effectiveDateFrom, $lte: dateTo } : { $gte: effectiveDateFrom },
+  };
+
+  if (partOfDay && ['MORNING', 'AFTERNOON', 'EVENING'].includes(partOfDay)) {
+    shiftFilter.shift = partOfDay;
+  }
+
+  const shifts = await DoctorShift.find(shiftFilter).sort({ date: 1, startTime: 1 }).lean();
+  if (!shifts.length) return [];
+
+  const reqCount = Math.max(1, Number(neededSlotCount) || 1);
+  const maxOptions = Math.min(Math.max(1, Number(limit) || 5), 5);
+  const candidates = [];
+
+  for (const shift of shifts) {
+    if (candidates.length >= maxOptions) break;
+    const allSlots = Array.isArray(shift.slots) ? shift.slots : [];
+    const doc = doctorMap.get(shift.doctorId);
+
+    for (let i = 0; i <= allSlots.length - reqCount; i += 1) {
+      if (candidates.length >= maxOptions) break;
+      const windowSlots = allSlots.slice(i, i + reqCount);
+      if (windowSlots.some((s) => s.status !== 'AVAILABLE')) continue;
+
+      const firstSlot = windowSlots[0];
+      if (shift.date === todayStr && firstSlot.startTime <= currentTimeStr) continue;
+      if (minTime && firstSlot.startTime < minTime) continue;
+      if (maxTime && firstSlot.startTime > maxTime) continue;
+
+      candidates.push({
+        shiftId: shift.id,
+        slotId: firstSlot.id,
+        slotIds: windowSlots.map((s) => s.id),
+        slotNumber: firstSlot.slotNumber,
+        date: shift.date,
+        startTime: firstSlot.startTime,
+        endTime: windowSlots[windowSlots.length - 1].endTime,
+        shiftType: shift.shift,
+        doctorId: shift.doctorId,
+        doctorName: doc ? `${doc.degree ? doc.degree + ' ' : ''}${doc.fullName}` : 'Bác sĩ chuyên khoa',
+        specialtyId: doc?.specialtyId || specialtyId || null,
+        specialtyName: doc?.specialtyId ? specMap.get(doc.specialtyId) || '' : '',
+        consultationFee: Number(doc?.consultationFee || 0),
+      });
+    }
+  }
+
+  return candidates;
+}
+
 module.exports = {
   getSuggestedSlotsForSpecialty,
+  findAvailableSlotOptions,
 };

@@ -24,6 +24,7 @@ const eventRoutes = require('./event.routes');
 const receptionRoutes = require('./reception.routes');
 const feedbackRoutes = require('./feedback.routes');
 const chatRoutes = require('./chat.routes');
+const aiReceptionistRoutes = require('./aiReceptionist.routes');
 
 const router = Router();
 
@@ -57,6 +58,9 @@ router.get('/ready', getReadiness);
 
 // Mount OAuth2 under /api/oauth2 as well as /oauth2
 router.use('/oauth2', require('./oauth.routes'));
+
+// Mount AI Receptionist routes BEFORE broad /admin, /receptionist, /chat mounts
+router.use('/', aiReceptionistRoutes);
 
 router.use('/auth', authRoutes);
 router.use('/users', userRoutes);

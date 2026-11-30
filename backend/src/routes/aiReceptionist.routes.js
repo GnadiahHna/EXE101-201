@@ -1,0 +1,123 @@
+const { Router } = require('express');
+const controller = require('../controllers/aiReceptionist.controller');
+const { authenticate, optionalAuthenticate, requireRoles } = require('../middlewares/auth.middleware');
+const { chatRateLimiter } = require('../middlewares/rateLimiter.middleware');
+const { ROLES } = require('../constants/enums');
+
+const router = Router();
+
+// --- Chat Actions & Handoff Status (Patient / Scoped Guest) ---
+router.post(
+  '/chat/actions/propose-reschedule',
+  controller.ensureFeatureEnabled,
+  authenticate,
+  requireRoles(ROLES.PATIENT),
+  chatRateLimiter,
+  controller.proposeRescheduleFromSelection,
+);
+
+router.post(
+  '/chat/actions/:pendingActionId/confirm',
+  controller.ensureFeatureEnabled,
+  authenticate,
+  requireRoles(ROLES.PATIENT),
+  chatRateLimiter,
+  controller.confirmAction,
+);
+
+router.post(
+  '/chat/actions/:pendingActionId/dismiss',
+  controller.ensureFeatureEnabled,
+  authenticate,
+  requireRoles(ROLES.PATIENT),
+  chatRateLimiter,
+  controller.dismissAction,
+);
+
+router.get(
+  '/chat/sessions/:sessionId',
+  optionalAuthenticate,
+  chatRateLimiter,
+  controller.getSessionState,
+);
+
+router.post(
+  '/chat/handoffs/:code/contact',
+  optionalAuthenticate,
+  chatRateLimiter,
+  controller.submitHandoffContact,
+);
+
+router.get(
+  '/chat/handoffs/:code',
+  optionalAuthenticate,
+  chatRateLimiter,
+  controller.getScopedHandoffStatus,
+);
+
+// --- Receptionist Handoff Queue ---
+router.get(
+  '/receptionist/handoffs',
+  authenticate,
+  requireRoles(ROLES.RECEPTIONIST, ROLES.ADMIN),
+  controller.listHandoffs,
+);
+
+router.patch(
+  '/receptionist/handoffs/:id/ack',
+  authenticate,
+  requireRoles(ROLES.RECEPTIONIST, ROLES.ADMIN),
+  controller.ackHandoff,
+);
+
+router.patch(
+  '/receptionist/handoffs/:id/resolve',
+  authenticate,
+  requireRoles(ROLES.RECEPTIONIST, ROLES.ADMIN),
+  controller.resolveHandoff,
+);
+
+// --- Admin / Receptionist Knowledge Base & Unanswered Questions ---
+router.get(
+  '/admin/knowledge',
+  authenticate,
+  requireRoles(ROLES.ADMIN, ROLES.RECEPTIONIST),
+  controller.listKnowledge,
+);
+
+router.post(
+  '/admin/knowledge',
+  authenticate,
+  requireRoles(ROLES.ADMIN, ROLES.RECEPTIONIST),
+  controller.createKnowledge,
+);
+
+router.put(
+  '/admin/knowledge/:id',
+  authenticate,
+  requireRoles(ROLES.ADMIN, ROLES.RECEPTIONIST),
+  controller.updateKnowledge,
+);
+
+router.delete(
+  '/admin/knowledge/:id',
+  authenticate,
+  requireRoles(ROLES.ADMIN, ROLES.RECEPTIONIST),
+  controller.deleteKnowledge,
+);
+
+router.get(
+  '/admin/unanswered-questions',
+  authenticate,
+  requireRoles(ROLES.ADMIN, ROLES.RECEPTIONIST),
+  controller.listUnanswered,
+);
+
+router.patch(
+  '/admin/unanswered-questions/:id',
+  authenticate,
+  requireRoles(ROLES.ADMIN, ROLES.RECEPTIONIST),
+  controller.updateUnansweredStatus,
+);
+
+module.exports = router;

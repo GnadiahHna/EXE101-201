@@ -207,7 +207,22 @@ function ruleBasedDynamicFallback(normText, activeSpecialties) {
  * @param {string} [params.sessionId='']
  * @returns {Promise<object>}
  */
-async function processChatMessage({ message, history = [], sessionId = '' }) {
+async function processChatMessage({ message, history = [], sessionId = '', user = null, channel = 'web', req = null }) {
+  if (configService.featureAiReceptionist) {
+    const { handleReceptionistChat } = require('./aiReceptionist/orchestrator.service');
+    const { getChannelAdapter } = require('./aiReceptionist/channelAdapter');
+    const adapter = getChannelAdapter(channel);
+    const normalized = adapter.normalizeInbound({ message, sessionId, user });
+    const out = await handleReceptionistChat({
+      message: normalized.message,
+      sessionId: normalized.sessionId,
+      user: normalized.user,
+      channel: normalized.channel,
+      req,
+    });
+    return adapter.formatOutbound(out);
+  }
+
   const rawInput = String(message || '').trim().slice(0, 500);
   if (!rawInput) {
     return {
@@ -378,6 +393,7 @@ async function processChatMessage({ message, history = [], sessionId = '' }) {
 
 module.exports = {
   processChatMessage,
+  detectInjectionSignals,
   validateAnswerContent,
   ruleBasedDynamicFallback,
   buildSpecialtyNotAvailableResponse,

@@ -34,6 +34,9 @@ const askQuestion = async (req, res, next) => {
       message: trimmedMessage,
       history,
       sessionId,
+      user: req.user || null,
+      channel: 'web',
+      req,
     });
 
     // Safe metadata-only logging (No raw message or health PII logged)

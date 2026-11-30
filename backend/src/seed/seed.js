@@ -445,6 +445,10 @@ async function runSeed() {
     const maxEvent = await Event.findOne().sort({ id: -1 }).lean();
     await syncSequenceFloor('events', maxEvent ? maxEvent.id : 10);
 
+    console.log('Seeding AI Receptionist Knowledge Base demo FAQs...');
+    const { seedDemoKnowledge } = require('./seedKnowledge');
+    await seedDemoKnowledge();
+
     console.log('Seed completed successfully!');
     console.log(`Default dev password for newly seeded accounts: ${DEFAULT_DEV_PASSWORD}`);
     console.log('Sample logins:');
