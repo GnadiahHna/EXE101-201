@@ -333,6 +333,6 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 - `HANDOFF_NOTIFY_EMAILS=`
 
 ### 6.6. Trạng thái Git & Kiểm thử nghiệm thu
-- **Nhánh hiện tại:** `feat/ai-receptionist` (tạo từ `exe/main` / `main` tại commit `12286fb`).
-- **Xung đột rebase:** Đang hoàn tất rebase lên `exe/main` trước khi push.
+- **Nhánh hiện tại:** `feat/ai-receptionist` (tạo từ `exe/main` tại commit `12286fb`).
+- **Xung đột rebase:** Đã rebase sạch lên `exe/main` (`12286fb`), không phát sinh xung đột.
 
