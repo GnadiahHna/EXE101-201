@@ -60,6 +60,22 @@ jobs:
           VNP_TMN_CODE: TESTCODE
           CORS_ORIGINS: http://localhost:5173
 
+      - name: Run AI Receptionist 24/7 test suite
+        run: |
+          node --test tests/ai-receptionist-unit.test.js
+          node --test tests/ai-receptionist-integration.test.js
+          node --test tests/ai-receptionist-idor.test.js
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          AI_PROCESSING_ENABLED: 'false'
+          MONGO_URI: mongodb://127.0.0.1:27017/clinic_ci_ai_test
+          JWT_SECRET: ci_test_jwt_secret_min_32_characters_long_12345
+          JOIN_TOKEN_SECRET: ci_test_join_token_secret_min_32_chars_12345
+          VNP_HASH_SECRET: ci_test_vnpay_hash_secret_value_123456
+          VNP_TMN_CODE: TESTCODE
+          CORS_ORIGINS: http://localhost:5173
+
   web:
     name: Web Frontend (Node 22)
     runs-on: ubuntu-latest
