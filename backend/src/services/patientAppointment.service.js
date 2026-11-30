@@ -1181,6 +1181,7 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
         slotIds: slotIdsToRelease,
         sourceAppointmentId: appointment.id,
         releasedSource: actionSource === 'chatbot' ? 'chat_cancel' : 'patient_cancel',
+        excludePatientId: appointment.patientId,
       });
     } catch (waitlistErr) {
       console.warn('[cancelPatientAppointment] Waitlist trigger warning:', waitlistErr.message);
@@ -1463,6 +1464,22 @@ async function validatePatientReschedulePolicy(user, appointmentId, newShiftId, 
 
   const oldFee = Number(oldDoctor?.consultationFee || 0);
   const newFee = Number(newDoctor?.consultationFee || 0);
+  if (oldFee !== newFee) {
+    throw new ApiError(
+      409,
+      'Khung giờ mới có mức phí khám khác, cần lễ tân hỗ trợ đối soát thanh toán trực tiếp cho bạn.',
+      'PAYMENT_DIFFERENCE_REQUIRES_STAFF',
+    );
+  }
+
+  if (Number(newShift.doctorId) !== Number(oldAppointment.doctorId)) {
+    throw new ApiError(
+      409,
+      'Đổi sang bác sĩ khác cần lễ tân kiểm tra lịch và đối soát chi phí trực tiếp cho bạn.',
+      'DOCTOR_CHANGE_REQUIRES_STAFF',
+    );
+  }
+
   const { PaymentTransaction } = require('../models');
   const paidTx = await PaymentTransaction.findOne({
     appointmentId: oldAppointment.id,
@@ -1470,11 +1487,11 @@ async function validatePatientReschedulePolicy(user, appointmentId, newShiftId, 
   }).lean();
   const hasPaidFlow = Boolean(paidTx) || oldAppointment.paymentStatus === 'SUCCESS';
 
-  if (oldFee !== newFee && (hasPaidFlow || oldAppointment.status === APPOINTMENT_STATUSES.PENDING_PAYMENT || oldFee > 0 || newFee > 0)) {
+  if (hasPaidFlow) {
     throw new ApiError(
       409,
-      'Khung giờ mới thuộc bác sĩ có mức phí khám khác, cần đối soát hoàn/thu thêm nên lễ tân sẽ hỗ trợ trực tiếp cho bạn.',
-      'PAYMENT_DIFFERENCE_REQUIRES_STAFF',
+      'Lịch hẹn đã thanh toán cần lễ tân kiểm tra đối soát trước khi đổi lịch.',
+      'PAID_APPOINTMENT_RESCHEDULE_REQUIRES_STAFF',
     );
   }
 

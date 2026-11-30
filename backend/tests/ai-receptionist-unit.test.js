@@ -1,9 +1,21 @@
-const { describe, it, before, after } = require('node:test');
+const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
+const bcrypt = require('bcryptjs');
 
 process.env.NODE_ENV = 'test';
-const TEST_DB_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/clinic_ai_receptionist_unit_test';
+process.env.AI_PROCESSING_ENABLED = 'true';
+process.env.GEMINI_API_KEY = 'unit-test-dummy-gemini-key';
+process.env.GEMINI_MODELS = 'gemini-2.5-flash';
+
+function buildIsolatedMongoUri(defaultDb) {
+  const base = process.env.MONGO_URI || `mongodb://127.0.0.1:27017/${defaultDb}`;
+  const [pathPart, queryPart] = base.split('?');
+  const updatedPath = pathPart.replace(/\/[^/]+$/, `/${defaultDb}`);
+  return queryPart ? `${updatedPath}?${queryPart}` : updatedPath;
+}
+
+const TEST_DB_URI = process.env.MONGO_TEST_URI_AI_UNIT || buildIsolatedMongoUri('clinic_ai_receptionist_unit_test');
 
 const { parseViDateExpression } = require('../src/utils/viDateParser');
 const {
@@ -11,10 +23,16 @@ const {
   buildStructuredFallbackAnswer,
 } = require('../src/services/aiReceptionist/groundingValidator.service');
 const knowledgeService = require('../src/services/aiReceptionist/knowledge.service');
-const { KnowledgeEntry, UnansweredQuestion } = require('../src/models');
+const { findAvailableSlotOptions } = require('../src/services/chatbotSlot.service');
+const { consumeDailyBudget, generateWithTools } = require('../src/services/gemini.client');
+const { createToolExecutor } = require('../src/services/aiReceptionist/tools.service');
+const sessionService = require('../src/services/aiReceptionist/session.service');
+const { setClock, createFakeClock, RealClock } = require('../src/services/clock.service');
+const { KnowledgeEntry, UnansweredQuestion, User, Specialty, DoctorShift, AiUsage, ChatSession } = require('../src/models');
+const { ROLES } = require('../src/constants/enums');
 const { seedDemoKnowledge } = require('../src/seed/seedKnowledge');
 
-describe('AI Receptionist Unit Tests: viDateParser, Grounding Validator & KB Retrieval', () => {
+describe('AI Receptionist Unit Tests: viDateParser, Clock TZ, Per-Call Budget, Grounding, PII & KB', () => {
   before(async () => {
     if (mongoose.connection.readyState === 0) {
       await mongoose.connect(TEST_DB_URI);
@@ -24,10 +42,15 @@ describe('AI Receptionist Unit Tests: viDateParser, Grounding Validator & KB Ret
   });
 
   after(async () => {
+    setClock(new RealClock());
     if (mongoose.connection.readyState !== 0) {
       await mongoose.connection.dropDatabase();
       await mongoose.disconnect();
     }
+  });
+
+  beforeEach(() => {
+    setClock(new RealClock());
   });
 
   describe('1. viDateParser (Deterministic Asia/Ho_Chi_Minh)', () => {
@@ -65,7 +88,6 @@ describe('AI Receptionist Unit Tests: viDateParser, Grounding Validator & KB Ret
     });
 
     it('handles past weekday in current week by rolling to next occurrence', () => {
-      // Wednesday 2026-12-02 asking for Thứ Hai -> next Monday 2026-12-07
       const monRes = parseViDateExpression('Đặt lịch thứ Hai tới', { now: fixedNow });
       assert.equal(monRes.dateFrom, '2026-12-07');
     });
@@ -92,7 +114,6 @@ describe('AI Receptionist Unit Tests: viDateParser, Grounding Validator & KB Ret
     });
 
     it('respects Asia/Ho_Chi_Minh timezone boundary (UTC previous day vs VN next day)', () => {
-      // 2026-11-30T18:30:00Z is 2026-12-01 01:30 +07:00
       const boundaryNow = new Date('2026-11-30T18:30:00Z');
       const res = parseViDateExpression('hôm nay', { now: boundaryNow, timeZone: 'Asia/Ho_Chi_Minh' });
       assert.equal(res.today, '2026-12-01');
@@ -118,7 +139,7 @@ describe('AI Receptionist Unit Tests: viDateParser, Grounding Validator & KB Ret
         { date: '2026-12-04', startTime: '14:00', endTime: '14:20', doctorName: 'BS A', consultationFee: 200000 },
       ];
       const check = validateGroundedResponse(
-        'Mình tìm thấy lịch trống lúc 14:00 ngày 2026-12-04 với BS A, phí khám 200.000 VNĐ.',
+        'Mình tìm thấy lịch trống lúc 14:00 ngày 2026-12-04 với BS A, phí khám 200.000 VNĐ. Bạn vui lòng đến trước giờ hẹn nhé, bây giờ mình giữ giúp bạn không?',
         { evidence },
       );
       assert.equal(check.valid, true);
@@ -189,6 +210,197 @@ describe('AI Receptionist Unit Tests: viDateParser, Grounding Validator & KB Ret
       assert.equal(rawDoc.userId, undefined, 'Must not store userId');
 
       await KnowledgeEntry.updateOne({ id: 3 }, { $set: { isActive: true } });
+    });
+  });
+
+  describe('4. Clinic Timezone Window 00:00-06:59 (chatbotSlot & gemini.client), Per-Call Budget & Tool PII Strip', () => {
+    it('chatbotSlot and gemini.client use ClockService + Asia/Ho_Chi_Minh during 00:00-06:59 VN (UTC previous day)', async () => {
+      // 2026-12-01T18:30:00Z == 2026-12-02 01:30:00 +07:00
+      setClock(createFakeClock('2026-12-01T18:30:00Z'));
+
+      await Specialty.deleteMany({});
+      await User.deleteMany({});
+      await DoctorShift.deleteMany({});
+      await AiUsage.deleteMany({});
+
+      await Specialty.create({ id: 1, name: 'Nội tổng quát', description: 'Nội khoa', isEnable: true });
+      const hash = await bcrypt.hash('Test@123456', 10);
+      await User.create({
+        id: 210,
+        email: 'doctor.tz@example.com',
+        password: hash,
+        fullName: 'BS Timezone',
+        userType: ROLES.DOCTOR,
+        specialtyId: 1,
+        consultationFee: 150000,
+        isEnable: true,
+      });
+
+      // Shift on UTC date 2026-12-01 (already yesterday in VN!)
+      await DoctorShift.create({
+        id: 801,
+        doctorId: 210,
+        date: '2026-12-01',
+        shift: 'MORNING',
+        startTime: '08:00',
+        endTime: '11:00',
+        status: 'ACTIVE',
+        slots: [{ id: 1, slotNumber: 1, startTime: '08:00', endTime: '08:20', status: 'AVAILABLE' }],
+      });
+      // Shift on VN today 2026-12-02 08:00
+      await DoctorShift.create({
+        id: 802,
+        doctorId: 210,
+        date: '2026-12-02',
+        shift: 'MORNING',
+        startTime: '08:00',
+        endTime: '11:00',
+        status: 'ACTIVE',
+        slots: [{ id: 1, slotNumber: 1, startTime: '08:00', endTime: '08:20', status: 'AVAILABLE' }],
+      });
+
+      const slots = await findAvailableSlotOptions({ specialtyId: 1 });
+      assert.equal(slots.length, 1);
+      assert.equal(slots[0].date, '2026-12-02', 'Must exclude 2026-12-01 because VN time is already 2026-12-02 01:30');
+
+      const ok = await consumeDailyBudget('receptionist', 10);
+      assert.equal(ok, true);
+      const usageDoc = await AiUsage.findOne({ key: 'receptionist:2026-12-02' }).lean();
+      assert.ok(usageDoc, 'AiUsage key must use clinic date 2026-12-02 in 00:00-06:59 VN window');
+      assert.equal(usageDoc.count, 1);
+    });
+
+    it('generateWithTools counts EVERY actual Gemini HTTP call against AI_RECEPTIONIST_DAILY_BUDGET', async () => {
+      setClock(createFakeClock('2026-12-02T03:00:00Z'));
+      await AiUsage.deleteMany({});
+
+      const origBudget = process.env.AI_RECEPTIONIST_DAILY_BUDGET;
+      const origFetch = global.fetch;
+      let fetchCalls = 0;
+
+      process.env.AI_RECEPTIONIST_DAILY_BUDGET = '2';
+      global.fetch = async () => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [
+                {
+                  content: {
+                    parts: [{ functionCall: { name: 'get_clinic_info', args: {} } }],
+                  },
+                },
+              ],
+              usageMetadata: { totalTokenCount: 100 },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [{ content: { parts: [{ text: 'Phòng khám mở cửa từ 07:30.' }] } }],
+            usageMetadata: { totalTokenCount: 50 },
+          }),
+        };
+      };
+
+      try {
+        const res1 = await generateWithTools({
+          purpose: 'receptionist',
+          systemInstruction: 'sys',
+          contents: [{ role: 'user', parts: [{ text: 'giờ mở cửa' }] }],
+          tools: [],
+          onToolCall: async () => ({ ok: true }),
+          maxSteps: 4,
+        });
+
+        assert.equal(fetchCalls, 2);
+        assert.equal(res1.steps, 2);
+        const usageAfter2Calls = await AiUsage.findOne({ key: 'receptionist:2026-12-02' }).lean();
+        assert.equal(usageAfter2Calls.count, 2, '2 actual Gemini HTTP calls must increment budget count to 2');
+
+        // 3rd call must be blocked immediately without calling fetch
+        const beforeFetch = fetchCalls;
+        const res2 = await generateWithTools({
+          purpose: 'receptionist',
+          systemInstruction: 'sys',
+          contents: [{ role: 'user', parts: [{ text: 'hỏi tiếp' }] }],
+          tools: [],
+          onToolCall: async () => ({ ok: true }),
+          maxSteps: 4,
+        });
+        assert.equal(res2, null);
+        assert.equal(fetchCalls, beforeFetch, 'Exhausted budget must block additional Gemini HTTP calls');
+      } finally {
+        global.fetch = origFetch;
+        if (origBudget === undefined) delete process.env.AI_RECEPTIONIST_DAILY_BUDGET;
+        else process.env.AI_RECEPTIONIST_DAILY_BUDGET = origBudget;
+      }
+    });
+
+    it('Tool return payloads strip patient name, phone, email, address and expose only safe minimal fields', async () => {
+      const session = await sessionService.getOrCreateSession({ sessionId: 'sess_pii_unit', user: null });
+      const rawSessionDoc = await ChatSession.findOne({ sessionId: session.sessionId });
+
+      const collector = {
+        appointments: [],
+        slotOptions: [],
+        kbResults: [],
+        clinicInfo: null,
+        pendingAction: null,
+        handoffTicket: null,
+        requiresLogin: false,
+        evidence: [],
+      };
+      const fakeUser = {
+        id: 999,
+        userType: ROLES.PATIENT,
+        fullName: 'Bệnh Nhân Bí Mật',
+        phoneNumber: '0987111222',
+        email: 'patient.secret@example.com',
+        address: '99 Đường Bí Mật, Q1',
+      };
+      const exec = createToolExecutor({ user: fakeUser, session: rawSessionDoc, collector });
+
+      // Seed session listedAppointments using saveListedAppointments with rich patient PII inside input
+      const safeAppts = sessionService.saveListedAppointments(rawSessionDoc, [
+        {
+          id: 7777,
+          appointmentNo: 'OFF7777',
+          appointmentDate: '2026-12-04',
+          appointmentTime: '14:00',
+          doctorId: 210,
+          doctorName: 'BS Timezone',
+          specialtyId: 1,
+          specialtyName: 'Nội tổng quát',
+          status: 'CONFIRMED',
+          type: 'OFFLINE',
+          finalAmount: 150000,
+          patients: [
+            {
+              fullName: 'Bệnh Nhân Bí Mật',
+              phoneNumber: '0987111222',
+              email: 'patient.secret@example.com',
+              address: '99 Đường Bí Mật, Q1',
+            },
+          ],
+          reason: 'SĐT 0987111222 địa chỉ 99 Đường Bí Mật',
+        },
+      ]);
+
+      const slotsRes = await exec('find_available_slots', { specialtyId: 1 });
+      const kbRes = await exec('search_knowledge', { query: 'đậu xe' });
+      const infoRes = await exec('get_clinic_info', {});
+
+      const serializedAll = JSON.stringify({ safeAppts, slotsRes, kbRes, infoRes });
+      assert.ok(!serializedAll.includes('Bệnh Nhân Bí Mật'));
+      assert.ok(!serializedAll.includes('0987111222'));
+      assert.ok(!serializedAll.includes('patient.secret@example.com'));
+      assert.ok(!serializedAll.includes('Đường Bí Mật'));
+      assert.ok(!serializedAll.includes('7777') || JSON.stringify(safeAppts[0].appointmentId) === undefined);
     });
   });
 });

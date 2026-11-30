@@ -188,7 +188,17 @@ async function confirmPendingAction({ user, pendingActionId, idempotencyKey = nu
     };
   } catch (err) {
     // Mark expired if target slot was lost to concurrency or policy blocked, so stale proposal cannot be reused
-    const nextStatus = ['SLOT_ALREADY_BOOKED', 'NO_AVAILABLE_SLOTS', 'INVALID_STATE', 'RESCHEDULE_TOO_LATE', 'CANCEL_TOO_LATE'].includes(err?.code)
+    const nextStatus = [
+      'SLOT_ALREADY_BOOKED',
+      'NO_AVAILABLE_SLOTS',
+      'INVALID_STATE',
+      'RESCHEDULE_TOO_LATE',
+      'CANCEL_TOO_LATE',
+      'DOCTOR_CHANGE_REQUIRES_STAFF',
+      'PAYMENT_DIFFERENCE_REQUIRES_STAFF',
+      'PAID_APPOINTMENT_RESCHEDULE_REQUIRES_STAFF',
+      'SPECIALTY_MISMATCH',
+    ].includes(err?.code)
       ? 'EXPIRED'
       : 'PENDING';
 

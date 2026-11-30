@@ -75,7 +75,7 @@ async function consumeDailyBudget(purpose, maxDailyBudget) {
       },
       {
         upsert: true,
-        new: true,
+        returnDocument: 'after',
         setDefaultsOnInsert: true,
       },
     );
@@ -148,21 +148,21 @@ async function generateStructured({
     return null;
   }
 
-  // Budget verification
+  // Budget cap per actual Gemini HTTP call
   const maxBudget = purpose === 'intake_summary'
     ? configService.intakeSummaryDailyBudget
     : configService.chatDailyBudget;
-
-  const budgetOk = await consumeDailyBudget(purpose, maxBudget);
-  if (!budgetOk) {
-    return null;
-  }
 
   const effectiveTimeout = timeoutMs || (purpose === 'intake_summary' ? 20000 : 10000);
   const models = configService.geminiModels || ['gemini-3.5-flash'];
 
   // Try models in order (at most 1 cycle)
   for (const model of models) {
+    const budgetOk = await consumeDailyBudget(purpose, maxBudget);
+    if (!budgetOk) {
+      return null;
+    }
+
     const controller = new AbortController();
     const timeoutHandle = setTimeout(() => controller.abort(), effectiveTimeout);
 
@@ -356,21 +356,33 @@ async function generateWithTools({
     ? configService.aiReceptionistDailyBudget
     : configService.chatDailyBudget;
 
-  const budgetOk = await consumeDailyBudget(purpose, maxBudget);
-  if (!budgetOk) {
-    return null;
-  }
-
   const models = configService.geminiModels || ['gemini-2.5-flash'];
   const workingContents = Array.isArray(contents) ? [...contents] : [];
   const toolTrace = [];
   let totalTokensUsed = 0;
+  const effectiveMaxSteps = Math.min(Math.max(1, Number(maxSteps) || 4), 4);
 
-  for (let step = 0; step < Math.min(maxSteps, 4); step += 1) {
+  for (let step = 0; step < effectiveMaxSteps; step += 1) {
     let stepCandidate = null;
     let stepModel = null;
 
     for (const model of models) {
+      // Count every actual HTTP call to Gemini against daily budget
+      const budgetOk = await consumeDailyBudget(purpose, maxBudget);
+      if (!budgetOk) {
+        if (step === 0) return null;
+        recordSuccess(purpose);
+        await recordTokenUsage(purpose, totalTokensUsed);
+        return {
+          text: '',
+          model: 'budget-exhausted',
+          budgetExhausted: true,
+          steps: step,
+          toolTrace,
+          totalTokens: totalTokensUsed,
+        };
+      }
+
       const controller = new AbortController();
       const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
       try {

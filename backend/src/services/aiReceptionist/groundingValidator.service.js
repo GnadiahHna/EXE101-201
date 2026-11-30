@@ -35,12 +35,14 @@ function extractQuantitativeTokens(text = '') {
         }
       }
     }
-    // Pattern like "15 gio" (when not "24 gio" duration — duration hours are handled separately or in evidence)
+    // Pattern like "15 gio" or "8 h" (strictly require non-empty digit token before "gio"/"h"!)
     if (i > 0 && (w === 'gio' || w === 'h')) {
-      const prev = Number(words[i - 1].replace(/[^\d]/g, ''));
-      if (Number.isInteger(prev) && prev >= 0 && prev <= 23) {
-        // Check if preceding word was "truoc"/"trong vong" -> skip duration if needed, still validate below
-        times.add(`${String(prev).padStart(2, '0')}:00`);
+      const prevDigits = words[i - 1].replace(/[.,!?;:()]+/g, '');
+      if (/^\d{1,2}$/.test(prevDigits)) {
+        const prev = Number(prevDigits);
+        if (prev >= 0 && prev <= 23) {
+          times.add(`${String(prev).padStart(2, '0')}:00`);
+        }
       }
     }
   }
@@ -178,7 +180,7 @@ function buildStructuredFallbackAnswer({
 
   if (appointments.length > 0) {
     const lines = appointments.slice(0, 5).map((a) =>
-      `${a.index}. Mã **#${a.appointmentNo}** — ${a.appointmentDate} lúc ${a.appointmentTime} — ${a.doctorName} (${a.specialtyName}) [${a.status}]`,
+      `${a.index}. Mã **#${a.appointmentNo}** — ${a.date || a.appointmentDate} lúc ${a.time || a.appointmentTime} — ${a.doctorName} (${a.specialtyName}) [${a.status}]`,
     );
     return `Đây là danh sách lịch hẹn sắp tới của bạn:\n\n${lines.join('\n')}\n\nBạn muốn thao tác đổi hoặc hủy lịch số mấy ạ?`;
   }

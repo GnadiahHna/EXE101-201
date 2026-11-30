@@ -5,7 +5,15 @@ const bcrypt = require('bcryptjs');
 
 process.env.NODE_ENV = 'test';
 process.env.FEATURE_AI_RECEPTIONIST = 'true';
-const TEST_DB_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/clinic_ai_receptionist_idor_test';
+
+function buildIsolatedMongoUri(defaultDb) {
+  const base = process.env.MONGO_URI || `mongodb://127.0.0.1:27017/${defaultDb}`;
+  const [pathPart, queryPart] = base.split('?');
+  const updatedPath = pathPart.replace(/\/[^/]+$/, `/${defaultDb}`);
+  return queryPart ? `${updatedPath}?${queryPart}` : updatedPath;
+}
+
+const TEST_DB_URI = process.env.MONGO_TEST_URI_AI_IDOR || buildIsolatedMongoUri('clinic_ai_receptionist_idor_test');
 
 const app = require('../src/app');
 const { User, ChatSession, HandoffTicket } = require('../src/models');
@@ -46,7 +54,7 @@ describe('AI Receptionist IDOR & RBAC Security Suite', () => {
 
     patientA = await User.create({
       id: 401,
-      email: 'idor_pata@clinic.test',
+      email: 'idor_pata@example.com',
       password: hash,
       fullName: 'Patient A',
       userType: ROLES.PATIENT,
@@ -56,7 +64,7 @@ describe('AI Receptionist IDOR & RBAC Security Suite', () => {
 
     patientB = await User.create({
       id: 402,
-      email: 'idor_patb@clinic.test',
+      email: 'idor_patb@example.com',
       password: hash,
       fullName: 'Patient B',
       userType: ROLES.PATIENT,
@@ -66,7 +74,7 @@ describe('AI Receptionist IDOR & RBAC Security Suite', () => {
 
     receptionist1 = await User.create({
       id: 403,
-      email: 'idor_rec@clinic.test',
+      email: 'idor_rec@example.com',
       password: hash,
       fullName: 'Receptionist',
       userType: ROLES.RECEPTIONIST,
@@ -76,7 +84,7 @@ describe('AI Receptionist IDOR & RBAC Security Suite', () => {
 
     admin1 = await User.create({
       id: 404,
-      email: 'idor_adm@clinic.test',
+      email: 'idor_adm@example.com',
       password: hash,
       fullName: 'Admin',
       userType: ROLES.ADMIN,
@@ -165,7 +173,88 @@ describe('AI Receptionist IDOR & RBAC Security Suite', () => {
     assert.equal(viewAsA.body.data.code, 'HO-IDOR-01');
   });
 
-  it('4. RBAC blocks Patient from receptionist handoffs, KB management, and AI analytics (403)', async () => {
+  it('4. Patient B sending Patient A sessionId is isolated into a fresh session and cannot read/act on A state', async () => {
+    const now = new Date();
+    await ChatSession.create({
+      sessionId: 'sess_a_hijack_test',
+      userId: patientA.id,
+      expiresAt: new Date(now.getTime() + 1800000),
+      listedAppointments: [
+        {
+          index: 1,
+          appointmentId: 7001,
+          appointmentNo: 'OFF7001',
+          appointmentDate: '2026-12-05',
+          appointmentTime: '09:00',
+          doctorId: 201,
+          doctorName: 'BS A',
+          specialtyId: 1,
+          specialtyName: 'Nội tổng quát',
+          status: 'CONFIRMED',
+        },
+      ],
+      slotOptions: [
+        {
+          optionId: 'opt_secret_a',
+          shiftId: 502,
+          slotId: 1,
+          slotIds: [1],
+          date: '2026-12-06',
+          startTime: '14:00',
+          endTime: '14:20',
+          doctorId: 201,
+        },
+      ],
+      pendingAction: {
+        pendingActionId: 'pa_secret_sess',
+        type: 'CANCEL',
+        status: 'PENDING',
+        userId: patientA.id,
+        appointmentId: 7001,
+        appointmentNo: 'OFF7001',
+        idempotencyKey: 'idem_sess',
+        createdAt: now,
+        expiresAt: new Date(now.getTime() + 600000),
+      },
+      handoffTicketCode: 'HO-A-ONLY',
+    });
+
+    const getStateAsB = await apiRequest('GET', '/chat/sessions/sess_a_hijack_test', {
+      token: patientBToken,
+    });
+    assert.equal(getStateAsB.status, 200);
+    assert.notEqual(getStateAsB.body.data.sessionId, 'sess_a_hijack_test', 'B must receive a fresh isolated sessionId');
+    assert.equal(getStateAsB.body.data.pendingAction, null);
+    assert.equal(getStateAsB.body.data.handoffTicket, null);
+
+    const askAsB = await apiRequest('POST', '/chat/ask', {
+      token: patientBToken,
+      body: {
+        sessionId: 'sess_a_hijack_test',
+        message: 'Xem lịch hẹn của tôi',
+      },
+    });
+    assert.equal(askAsB.status, 200);
+    assert.notEqual(askAsB.body.data.sessionId, 'sess_a_hijack_test');
+    assert.equal(askAsB.body.data.appointments.length, 0);
+
+    const proposeAsB = await apiRequest('POST', '/chat/actions/propose-reschedule', {
+      token: patientBToken,
+      body: {
+        sessionId: 'sess_a_hijack_test',
+        appointmentIndex: 1,
+        optionId: 'opt_secret_a',
+      },
+    });
+    assert.equal(proposeAsB.status, 404);
+
+    // Patient A session remains intact
+    const sessionA = await ChatSession.findOne({ sessionId: 'sess_a_hijack_test' }).lean();
+    assert.equal(sessionA.userId, patientA.id);
+    assert.equal(sessionA.pendingAction.pendingActionId, 'pa_secret_sess');
+  });
+
+  it('5. RBAC blocks Patient from receptionist handoffs, KB management, and AI analytics (403)', async () => {
     const handoffsAsPat = await apiRequest('GET', '/receptionist/handoffs', { token: patientAToken });
     assert.equal(handoffsAsPat.status, 403);
 

@@ -797,6 +797,7 @@ async function executeRescheduleCore({
           slotIds: oldSlotIds,
           sourceAppointmentId: oldAppointment.id,
           releasedSource: releasedWaitlistSource,
+          excludePatientId: oldAppointment.patientId,
         });
       } catch (waitlistErr) {
         console.warn('[rescheduleCore] Waitlist trigger warning:', waitlistErr.message);

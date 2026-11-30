@@ -10,18 +10,18 @@
 
 Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc bên ngoài chat), `0.5` (có một phần nền tảng hoặc mới đáp ứng bước sơ khai), `1` (đáp ứng đầy đủ).
 
-| Mã | Hạng mục | Trọng số | Điểm (0 / 0.5 / 1) | Điểm quy đổi | Bằng chứng hiện có (File + Hàm) | Còn thiếu gì so với yêu cầu |
-|---|---|---:|---:|---:|---|---|
-| **A** | Hiểu ý định tự do (đổi, hủy, hỏi đáp, gặp người, đặt lịch) | 10 | **0.5** | **5.0** | - `backend/src/services/chatbot.service.js`: `processChatMessage`, `ruleBasedDynamicFallback`<br>- `backend/src/services/geminiTriage.service.js`: `callGeminiDynamicTriage`, `buildZodSchema`<br>- `backend/src/services/chatbotOps.service.js`: `answerClinicOperations`<br>- `backend/src/utils/chatEmergency.js`: `checkEmergencyTrigger` | Mới hỗ trợ 7 intent phân luồng triage/chào hỏi/lạc đề + 6 mẫu từ khóa vận hành tĩnh (`clinic_hours`, `clinic_address`, `clinic_pricing`, `clinic_voucher`, `clinic_specialties`, `clinic_booking_guide`). **Chưa có** ý định đổi lịch (`reschedule`), hủy lịch (`cancel`), tra lịch cá nhân, yêu cầu gặp người thật / khiếu nại / ngoại lệ chính sách; `gemini.client.js` chưa hỗ trợ Gemini tool calling (`functionDeclarations`). |
-| **B** | Tra cứu lịch của tôi qua chat (cần đăng nhập) | 8 | **0** | **0.0** | - `backend/src/routes/chat.routes.js`: gắn `optionalAuthenticate`<br>- `backend/src/controllers/chatbot.controller.js`: `askQuestion` (đọc `req.user?.id` để log)<br>- `backend/src/services/patientAppointment.service.js`: `getMyUpcomingAppointments`, `getMyCompletedAppointments`<br>- `web/src/api/http.ts`: interceptor gắn Bearer JWT | `chatbot.controller.js:33` **chưa truyền `req.user`** vào `chatbotService.processChatMessage`. Chưa có session `chat_sessions`, chưa có tool `get_my_appointments()`, chưa đánh số lịch `1..n` trong phiên để thao tác gián tiếp, và chưa có phản hồi mời đăng nhập kèm `returnUrl` cho khách vãng lai. |
-| **C** | Tìm slot theo ngôn ngữ tự nhiên ("thứ Sáu chiều") | 12 | **0.5** | **6.0** | - `backend/src/services/chatbotSlot.service.js`: `getSuggestedSlotsForSpecialty`<br>- `backend/src/utils/timezone.js`: `toClinicDateString`, `toClinicTimeString`, `parseClinicDateTimeToUtc`<br>- `backend/src/utils/dateParser.js`: `parseFlexibleDate` (chỉ parse `DD/MM/YYYY` & ISO)<br>- `backend/src/services/patientShift.service.js`: `getShiftsByDoctorAndDate` | Chưa có `utils/viDateParser.js` để hiểu tiếng Việt tự nhiên ("mai", "ngày kia", "thứ Sáu chiều", "tuần sau", "cuối tuần", "sau 3h chiều", "trước 10h"). `chatbotSlot.service.js:34` đang dùng `new Date().toISOString().slice(0, 10)` (UTC thay vì `Asia/Ho_Chi_Minh` + `ClockService`), chưa lọc slot đã qua giờ trong ngày hôm nay, chưa lọc theo `doctorId`/`dateFrom`/`dateTo`/`partOfDay`/số slot liên tiếp cho lịch nhiều người, và trả về raw `shiftId`/`slotId` thay vì `optionId` mờ. |
-| **D** | Đổi lịch bệnh nhân: đề xuất → xác nhận → thực thi, giữ-slot-trước-nhả-sau, waitlist | 15 | **0** | **0.0** | - `backend/src/services/receptionistAppointment.service.js`: `rescheduleAppointmentByStaff` (chỉ cho `RECEPTIONIST`/`DOCTOR`/`ADMIN`)<br>- `backend/src/services/appointmentSlot.service.js`: `holdSlot`, `releaseSlot`<br>- `backend/src/services/appointmentState.service.js`: `AppointmentStateService.transition`<br>- `backend/src/services/waitlist.service.js`: `processWaitlistForReleasedSlot` | Bệnh nhân **chưa có** chức năng đổi lịch (`rescheduleAppointmentByPatient`) cả trên REST API, Web UI (`PatientAppointments.tsx`) lẫn Chatbot. `rescheduleAppointmentByStaff` hiện ép cùng bác sĩ (`doctorId`), chưa kiểm tra quy tắc `CANCEL_MIN_HOURS`/`MAX_PATIENT_RESCHEDULES`/chênh lệch phí thanh toán, và **chưa gọi `processWaitlistForReleasedSlot`** sau `releaseSlot`. Chưa có luồng `propose_reschedule` → `pendingAction` → `POST /api/chat/actions/:pendingActionId/confirm` + nút UI xác nhận. |
-| **E** | Hủy lịch qua chat: kiểm tra chính sách + xác nhận | 8 | **0** | **0.0** | - `backend/src/services/patientAppointment.service.js`: `cancelPatientAppointment` (có ownership, idempotency, rule 24h `cancelMinHours`, đếm ngưỡng khóa `cancelLockThreshold`, nhả slot & voucher, AuditLog, notification) | Đã có logic hủy ở REST endpoint `PUT /api/appointments/cancel/:id`, nhưng **chưa có trong chatbot**: chưa có tool `propose_cancel`, chưa có `pendingAction` xác nhận 2 bước qua nút UI, chưa cảnh báo trước cho người dùng tỷ lệ hủy `(n/ngưỡng)` trước khi bấm xác nhận; đồng thời `cancelPatientAppointment` cũng chưa gọi `processWaitlistForReleasedSlot` khi nhả slot. |
-| **F** | Hỏi đáp dựa KB (admin quản lý, truy xuất, không bịa, ghi lại câu chưa trả lời) | 15 | **0** | **0.0** | - `backend/src/services/chatbotOps.service.js`: `answerClinicOperations` (trả lời mẫu cứng 6 chủ đề bằng `matchesWordBoundary`)<br>- `web/src/components/specialty/FAQAccordion.tsx`: `FAQ_DATA` (hardcode trong file frontend cho 3 chuyên khoa) | Chưa có model `KnowledgeEntry` và `UnansweredQuestion`, chưa có truy xuất KB chuẩn hóa tiếng Việt top-3, chưa có nội suy biến `{{CANCEL_MIN_HOURS}}`/`{{OPEN_HOURS}}`/`{{ADDRESS}}`, chưa có LLM trả lời tự nhiên có grounding từ KB + validator kiểm tra số liệu (giờ/giá) chống bịa, chưa có CRUD UI cho Admin/Lễ tân, chưa có seed ~25 mục FAQ demo. (`chatbotOps.service.js` đang hardcode chuỗi trả lời theo mẫu cứng, thậm chí gộp cứng chi tiết đậu xe vào mục địa chỉ). |
-| **G** | Chuyển lễ tân: phiếu + tóm tắt + hàng đợi UI + thông báo | 12 | **0** | **0.0** | - `backend/src/utils/chatEmergency.js`: `getEmergencyResponse`<br>- `backend/src/services/chatbot.service.js`: `recordEscalation`, `isEscalated` (in-memory)<br>- `backend/src/services/notification.service.js`: `notifyUser`, `broadcastToRole`<br>- `backend/src/services/outbox.service.js`: `recordEvent`<br>- `web/src/components/common/NotificationBell.tsx` | Chưa có model `HandoffTicket`, chưa tạo phiếu chuyển lễ tân khi cấp cứu/yêu cầu gặp người/khiếu nại/ngoại lệ chính sách/trượt KB 2 lần/tool bị từ chối chính sách. Chưa có trang `/receptionist/handoffs` & badge sidebar cho lễ tân, chưa có form hỏi SĐT tùy chọn cho khách vãng lai, chưa có email outbox tới `HANDOFF_NOTIFY_EMAILS`, chưa có gửi phản hồi từ lễ tân về cho bệnh nhân qua notification center. |
-| **H** | An toàn: auth cho tool ghi, ownership, chống injection, audit, rate limit | 10 | **0.5** | **5.0** | - `backend/src/services/chatbot.service.js`: `detectInjectionSignals`, `validateAnswerContent`, `negativeCache`<br>- `backend/src/utils/chatText.js`: `redactPII`<br>- `backend/src/services/geminiTriage.service.js`: lọc bỏ `role !== 'user'` trong history<br>- `backend/src/middlewares/rateLimiter.middleware.js`: `chatRateLimiter`<br>- `backend/src/services/audit.service.js` | Đã có lớp bảo vệ tốt cho chatbot triage 1-lượt. **Còn thiếu:** `chat_sessions` phía server (hiện vẫn nhận `history` user từ `req.body`), bắt buộc `authenticate` + ownership check cho confirm `pendingAction`, ID mờ `optionId`/`appointmentIndex` (không để LLM thấy ID thô), giới hạn hành động ghi/ngày (`CHAT_MAX_ACTIONS_PER_DAY`), rate limit riêng từng tool, `actorType: 'chatbot'` trong AuditLog, bọc thẻ dữ liệu chống indirect prompt injection từ KB/tool output, cập nhật `docs/SECURITY_MATRIX.md`. |
-| **I** | Công cụ admin + thống kê | 5 | **0** | **0.0** | - `backend/src/services/adminAnalytics.service.js`: `getAdminAnalyticsOverview`, `getOperationalKpiAnalytics`<br>- `backend/src/routes/adminAnalytics.routes.js`<br>- `web/src/pages/admin/AdminDashboard.tsx`<br>- `web/src/components/layout/adminlayouts/AdminSidebar.tsx` | Chưa có API & UI admin quản lý KB (`KnowledgeEntry`), xử lý `UnansweredQuestion`, và chưa có các chỉ số thống kê AI Lễ tân (tỷ lệ giải quyết không cần lễ tân, số lần đổi/hủy qua chat, phân bố lý do handoff, thời gian xử lý phiếu TB, top câu chưa trả lời, số slot lấp lại nhờ waitlist sau khi bệnh nhân đổi lịch qua chat). |
-| **J** | Test + eval | 5 | **0.5** | **2.5** | - `backend/tests/security-phase5-chatbot.test.js`<br>- `backend/tests/chatbot-eval.json` (40 ca cho triage/safety/ops) | Chưa có unit test `viDateParser`, grounding validator, KB retrieval; chưa có integration test Gemini mock cho tool calling (reschedule, cancel, race condition slot, idempotency confirm, `pendingAction` hết hạn, guest bị chặn, IDOR, injection từ KB, bịa số liệu); `chatbot-eval.json` chưa có >= 40 ca cho AI Lễ tân và chưa có script `npm run eval:chat`. |
+| Mã    | Hạng mục                                                                            | Trọng số | Điểm (0 / 0.5 / 1) | Điểm quy đổi | Bằng chứng hiện có (File + Hàm)                                                                                                                                                                                                                                                                                                                                                                         | Còn thiếu gì so với yêu cầu                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----- | ----------------------------------------------------------------------------------- | -------: | -----------------: | -----------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A** | Hiểu ý định tự do (đổi, hủy, hỏi đáp, gặp người, đặt lịch)                          |       10 |            **0.5** |      **5.0** | - `backend/src/services/chatbot.service.js`: `processChatMessage`, `ruleBasedDynamicFallback`<br>- `backend/src/services/geminiTriage.service.js`: `callGeminiDynamicTriage`, `buildZodSchema`<br>- `backend/src/services/chatbotOps.service.js`: `answerClinicOperations`<br>- `backend/src/utils/chatEmergency.js`: `checkEmergencyTrigger`                                                           | Mới hỗ trợ 7 intent phân luồng triage/chào hỏi/lạc đề + 6 mẫu từ khóa vận hành tĩnh (`clinic_hours`, `clinic_address`, `clinic_pricing`, `clinic_voucher`, `clinic_specialties`, `clinic_booking_guide`). **Chưa có** ý định đổi lịch (`reschedule`), hủy lịch (`cancel`), tra lịch cá nhân, yêu cầu gặp người thật / khiếu nại / ngoại lệ chính sách; `gemini.client.js` chưa hỗ trợ Gemini tool calling (`functionDeclarations`).                                                                                 |
+| **B** | Tra cứu lịch của tôi qua chat (cần đăng nhập)                                       |        8 |              **0** |      **0.0** | - `backend/src/routes/chat.routes.js`: gắn `optionalAuthenticate`<br>- `backend/src/controllers/chatbot.controller.js`: `askQuestion` (đọc `req.user?.id` để log)<br>- `backend/src/services/patientAppointment.service.js`: `getMyUpcomingAppointments`, `getMyCompletedAppointments`<br>- `web/src/api/http.ts`: interceptor gắn Bearer JWT                                                           | `chatbot.controller.js:33` **chưa truyền `req.user`** vào `chatbotService.processChatMessage`. Chưa có session `chat_sessions`, chưa có tool `get_my_appointments()`, chưa đánh số lịch `1..n` trong phiên để thao tác gián tiếp, và chưa có phản hồi mời đăng nhập kèm `returnUrl` cho khách vãng lai.                                                                                                                                                                                                             |
+| **C** | Tìm slot theo ngôn ngữ tự nhiên ("thứ Sáu chiều")                                   |       12 |            **0.5** |      **6.0** | - `backend/src/services/chatbotSlot.service.js`: `getSuggestedSlotsForSpecialty`<br>- `backend/src/utils/timezone.js`: `toClinicDateString`, `toClinicTimeString`, `parseClinicDateTimeToUtc`<br>- `backend/src/utils/dateParser.js`: `parseFlexibleDate` (chỉ parse `DD/MM/YYYY` & ISO)<br>- `backend/src/services/patientShift.service.js`: `getShiftsByDoctorAndDate`                                | Chưa có `utils/viDateParser.js` để hiểu tiếng Việt tự nhiên ("mai", "ngày kia", "thứ Sáu chiều", "tuần sau", "cuối tuần", "sau 3h chiều", "trước 10h"). `chatbotSlot.service.js:34` đang dùng `new Date().toISOString().slice(0, 10)` (UTC thay vì `Asia/Ho_Chi_Minh` + `ClockService`), chưa lọc slot đã qua giờ trong ngày hôm nay, chưa lọc theo `doctorId`/`dateFrom`/`dateTo`/`partOfDay`/số slot liên tiếp cho lịch nhiều người, và trả về raw `shiftId`/`slotId` thay vì `optionId` mờ.                      |
+| **D** | Đổi lịch bệnh nhân: đề xuất → xác nhận → thực thi, giữ-slot-trước-nhả-sau, waitlist |       15 |              **0** |      **0.0** | - `backend/src/services/receptionistAppointment.service.js`: `rescheduleAppointmentByStaff` (chỉ cho `RECEPTIONIST`/`DOCTOR`/`ADMIN`)<br>- `backend/src/services/appointmentSlot.service.js`: `holdSlot`, `releaseSlot`<br>- `backend/src/services/appointmentState.service.js`: `AppointmentStateService.transition`<br>- `backend/src/services/waitlist.service.js`: `processWaitlistForReleasedSlot` | Bệnh nhân **chưa có** chức năng đổi lịch (`rescheduleAppointmentByPatient`) cả trên REST API, Web UI (`PatientAppointments.tsx`) lẫn Chatbot. `rescheduleAppointmentByStaff` hiện ép cùng bác sĩ (`doctorId`), chưa kiểm tra quy tắc `CANCEL_MIN_HOURS`/`MAX_PATIENT_RESCHEDULES`/chênh lệch phí thanh toán, và **chưa gọi `processWaitlistForReleasedSlot`** sau `releaseSlot`. Chưa có luồng `propose_reschedule` → `pendingAction` → `POST /api/chat/actions/:pendingActionId/confirm` + nút UI xác nhận.        |
+| **E** | Hủy lịch qua chat: kiểm tra chính sách + xác nhận                                   |        8 |              **0** |      **0.0** | - `backend/src/services/patientAppointment.service.js`: `cancelPatientAppointment` (có ownership, idempotency, rule 24h `cancelMinHours`, đếm ngưỡng khóa `cancelLockThreshold`, nhả slot & voucher, AuditLog, notification)                                                                                                                                                                            | Đã có logic hủy ở REST endpoint `PUT /api/appointments/cancel/:id`, nhưng **chưa có trong chatbot**: chưa có tool `propose_cancel`, chưa có `pendingAction` xác nhận 2 bước qua nút UI, chưa cảnh báo trước cho người dùng tỷ lệ hủy `(n/ngưỡng)` trước khi bấm xác nhận; đồng thời `cancelPatientAppointment` cũng chưa gọi `processWaitlistForReleasedSlot` khi nhả slot.                                                                                                                                         |
+| **F** | Hỏi đáp dựa KB (admin quản lý, truy xuất, không bịa, ghi lại câu chưa trả lời)      |       15 |              **0** |      **0.0** | - `backend/src/services/chatbotOps.service.js`: `answerClinicOperations` (trả lời mẫu cứng 6 chủ đề bằng `matchesWordBoundary`)<br>- `web/src/components/specialty/FAQAccordion.tsx`: `FAQ_DATA` (hardcode trong file frontend cho 3 chuyên khoa)                                                                                                                                                       | Chưa có model `KnowledgeEntry` và `UnansweredQuestion`, chưa có truy xuất KB chuẩn hóa tiếng Việt top-3, chưa có nội suy biến `{{CANCEL_MIN_HOURS}}`/`{{OPEN_HOURS}}`/`{{ADDRESS}}`, chưa có LLM trả lời tự nhiên có grounding từ KB + validator kiểm tra số liệu (giờ/giá) chống bịa, chưa có CRUD UI cho Admin/Lễ tân, chưa có seed ~25 mục FAQ demo. (`chatbotOps.service.js` đang hardcode chuỗi trả lời theo mẫu cứng, thậm chí gộp cứng chi tiết đậu xe vào mục địa chỉ).                                     |
+| **G** | Chuyển lễ tân: phiếu + tóm tắt + hàng đợi UI + thông báo                            |       12 |              **0** |      **0.0** | - `backend/src/utils/chatEmergency.js`: `getEmergencyResponse`<br>- `backend/src/services/chatbot.service.js`: `recordEscalation`, `isEscalated` (in-memory)<br>- `backend/src/services/notification.service.js`: `notifyUser`, `broadcastToRole`<br>- `backend/src/services/outbox.service.js`: `recordEvent`<br>- `web/src/components/common/NotificationBell.tsx`                                    | Chưa có model `HandoffTicket`, chưa tạo phiếu chuyển lễ tân khi cấp cứu/yêu cầu gặp người/khiếu nại/ngoại lệ chính sách/trượt KB 2 lần/tool bị từ chối chính sách. Chưa có trang `/receptionist/handoffs` & badge sidebar cho lễ tân, chưa có form hỏi SĐT tùy chọn cho khách vãng lai, chưa có email outbox tới `HANDOFF_NOTIFY_EMAILS`, chưa có gửi phản hồi từ lễ tân về cho bệnh nhân qua notification center.                                                                                                  |
+| **H** | An toàn: auth cho tool ghi, ownership, chống injection, audit, rate limit           |       10 |            **0.5** |      **5.0** | - `backend/src/services/chatbot.service.js`: `detectInjectionSignals`, `validateAnswerContent`, `negativeCache`<br>- `backend/src/utils/chatText.js`: `redactPII`<br>- `backend/src/services/geminiTriage.service.js`: lọc bỏ `role !== 'user'` trong history<br>- `backend/src/middlewares/rateLimiter.middleware.js`: `chatRateLimiter`<br>- `backend/src/services/audit.service.js`                  | Đã có lớp bảo vệ tốt cho chatbot triage 1-lượt. **Còn thiếu:** `chat_sessions` phía server (hiện vẫn nhận `history` user từ `req.body`), bắt buộc `authenticate` + ownership check cho confirm `pendingAction`, ID mờ `optionId`/`appointmentIndex` (không để LLM thấy ID thô), giới hạn hành động ghi/ngày (`CHAT_MAX_ACTIONS_PER_DAY`), rate limit riêng từng tool, `actorType: 'chatbot'` trong AuditLog, bọc thẻ dữ liệu chống indirect prompt injection từ KB/tool output, cập nhật `docs/SECURITY_MATRIX.md`. |
+| **I** | Công cụ admin + thống kê                                                            |        5 |              **0** |      **0.0** | - `backend/src/services/adminAnalytics.service.js`: `getAdminAnalyticsOverview`, `getOperationalKpiAnalytics`<br>- `backend/src/routes/adminAnalytics.routes.js`<br>- `web/src/pages/admin/AdminDashboard.tsx`<br>- `web/src/components/layout/adminlayouts/AdminSidebar.tsx`                                                                                                                           | Chưa có API & UI admin quản lý KB (`KnowledgeEntry`), xử lý `UnansweredQuestion`, và chưa có các chỉ số thống kê AI Lễ tân (tỷ lệ giải quyết không cần lễ tân, số lần đổi/hủy qua chat, phân bố lý do handoff, thời gian xử lý phiếu TB, top câu chưa trả lời, số slot lấp lại nhờ waitlist sau khi bệnh nhân đổi lịch qua chat).                                                                                                                                                                                   |
+| **J** | Test + eval                                                                         |        5 |            **0.5** |      **2.5** | - `backend/tests/security-phase5-chatbot.test.js`<br>- `backend/tests/chatbot-eval.json` (40 ca cho triage/safety/ops)                                                                                                                                                                                                                                                                                  | Chưa có unit test `viDateParser`, grounding validator, KB retrieval; chưa có integration test Gemini mock cho tool calling (reschedule, cancel, race condition slot, idempotency confirm, `pendingAction` hết hạn, guest bị chặn, IDOR, injection từ KB, bịa số liệu); `chatbot-eval.json` chưa có >= 40 ca cho AI Lễ tân và chưa có script `npm run eval:chat`.                                                                                                                                                    |
 
 ### Tổng hợp điểm Baseline
 
@@ -93,12 +93,14 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 ## 4. Kế hoạch triển khai theo thứ tự (PART B → E)
 
 ### Bước 0 — PART B: Chuẩn bị Git & Quy ước làm việc
+
 1. Xác nhận với người dùng về 2 file untracked (`EXE.zip`, `pnpm-lock.yaml`) và remote đích (`origin` hay `exe`).
 2. `git fetch` từ remote xác định, kiểm tra đồng bộ `main`, nếu remote có commit mới thì `git pull --rebase`.
 3. Tạo nhánh `feat/ai-receptionist` từ `main` mới nhất.
 4. Giữ diện diff tối thiểu ở file dùng chung, đặt phần lớn logic mới vào `services/aiReceptionist/`, các model/route/page mới; giữ nguyên line ending từng file theo `.gitattributes`.
 
 ### Bước 1 — Nền tảng dữ liệu, Cấu hình & Bộ phân tích ngày giờ (C1, C5, C6 models)
+
 1. **Biến môi trường & Config:** Cập nhật `backend/.env.example` và `backend/src/config/config.service.js` thêm các cờ & cấu hình mới:
    - `FEATURE_AI_RECEPTIONIST=false`
    - `CHAT_MAX_ACTIONS_PER_DAY=5`
@@ -116,6 +118,7 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
    - Tạo `backend/src/utils/viDateParser.js` nhận `(text, { now, timeZone, maxDaysAhead })` chạy thuần deterministic (không gọi LLM): hỗ trợ `hôm nay`, `mai`, `ngày mai`, `ngày kia`, `thứ 2..7` / `chủ nhật`, `thứ X tuần sau`, `cuối tuần`, `sáng/trưa/chiều/tối`, `sau Xh chiều`, `trước Yh`, phát hiện trường hợp mơ hồ (`ambiguous: true`, `clarificationQuestion`).
 
 ### Bước 2 — Nghiệp vụ Bệnh nhân Đổi/Hủy lịch & Nối Waitlist (C4)
+
 1. Tách lõi đổi lịch từ `receptionistAppointment.service.js` (`rescheduleAppointmentByStaff`) thành helper dùng chung `executeCoreReschedule(...)` (tái sử dụng `holdSlot`, `appointmentStateService.transition` -> `RESCHEDULED`, `releaseSlot` cũ, compensation rollback), **giữ nguyên hành vi & tests của Staff**.
 2. Nối `waitlist.service.js` (`processWaitlistForReleasedSlot` + sửa lọc `specialtyId` khi `doctorId: null`) vào luồng nhả slot khi hủy (`cancelPatientAppointment`) và đổi lịch (`rescheduleAppointmentByPatient` / `executeCoreReschedule`), ghi nhận nguồn từ đổi lịch qua chat để thống kê C10.
 3. Tạo `rescheduleAppointmentByPatient` (trong `patientAppointment.service.js` hoặc helper `services/aiReceptionist/patientReschedule.service.js` gọi core):
@@ -124,6 +127,7 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
    - Hỗ trợ `actorType: 'chatbot'` trong AuditLog & outbox/notification.
 
 ### Bước 3 — Hệ thống Knowledge Base, Grounding & Handoff (C6, C7)
+
 1. `backend/src/services/aiReceptionist/knowledge.service.js`:
    - Chuẩn hóa tiếng Việt không dấu (`searchText`), truy xuất top-3 `KnowledgeEntry` (`isActive: true`), nội suy biến `{{CANCEL_MIN_HOURS}}`, `{{MAX_PATIENT_RESCHEDULES}}`, `{{OPEN_HOURS}}`, `{{ADDRESS}}`, `{{HOTLINE}}`, `{{CLINIC_NAME}}`.
    - CRUD cho Admin/Receptionist, ẩn câu chưa trả lời / chuyển từ `UnansweredQuestion` thành KB.
@@ -137,6 +141,7 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 4. Seed dữ liệu KB mẫu (~25 FAQ giả định cho các chuyên khoa hiện có + thông tin phòng khám: đậu xe, giấy tờ, chuẩn bị nội tiêu hóa/tim mạch/mắt/răng hàm mặt/cơ xương khớp, VNPay, hủy/đổi lịch, thời gian chờ) qua script seed riêng `backend/src/seed/seedKnowledge.js` (và tích hợp an toàn nếu cần vào `seed.js`).
 
 ### Bước 4 — Gemini Tool Calling, Session Server, Tool Registry, Actions Confirm & Điều phối (C1, C2, C3, C8)
+
 1. Mở rộng `backend/src/services/gemini.client.js`: thêm `generateWithTools(...)` hỗ trợ `tools` (`functionDeclarations`), vòng lặp gọi tool tối đa 4 bước, timeout, circuit breaker & budget riêng purpose `receptionist` (`AiUsage`), chế độ mock/hook sạch sẽ cho test.
 2. `backend/src/services/aiReceptionist/session.service.js`: Quản lý `ChatSession` trên Mongo (TTL 30 phút), chỉ lưu lịch sử tin user đã redact & kết quả rút gọn, map `appointmentIndex (1..n)` ↔ `appointmentId` và `optionId` mờ ↔ `(shiftId, slotIds)`, quản lý `pendingAction` (single-use, `idempotencyKey`, TTL 10 phút, check daily limit `CHAT_MAX_ACTIONS_PER_DAY`).
 3. `backend/src/services/aiReceptionist/tools.service.js`: Registry 7 tools có Zod schema, rate limit per-tool, ép `user` từ JWT:
@@ -153,12 +158,14 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 5. `backend/src/services/aiReceptionist/actionConfirm.service.js`: Thực thi `POST /api/chat/actions/:pendingActionId/confirm` (bắt buộc `authenticate`, kiểm tra ownership `pendingAction.userId === user.id`, idempotency key, chưa hết hạn 10 phút, giới hạn ngày `CHAT_MAX_ACTIONS_PER_DAY`, re-validate slot & chính sách ngay thời điểm xác nhận).
 
 ### Bước 5 — Routing, Thống kê Admin & Bảo mật (C10, C11)
+
 1. Tạo `backend/src/routes/aiReceptionist.routes.js` & controllers tương ứng (`chat` actions + handoff contact, `receptionist/handoffs`, `admin/knowledge`, `admin/unanswered-questions`, `admin/analytics/ai-receptionist`) và mount tối thiểu trong `routes/index.js`.
 2. Mở rộng `chatbot.service.js` & `chatbot.controller.js`: truyền `principal`/`user` khi `FEATURE_AI_RECEPTIONIST=true`, vẫn giữ nguyên hành vi Phase 5 khi cờ `false`.
 3. Mở rộng `adminAnalytics.service.js` (C10): thêm endpoint thống kê AI Lễ tân (resolved-without-handoff rate, chat reschedules/cancels count, handoffs by reason, avg resolution time, top unanswered questions, waitlist slots filled after chat reschedule).
 4. Cập nhật `docs/SECURITY_MATRIX.md` và `docs/AI_DATA_FLOW.md`.
 
 ### Bước 6 — Giao diện Web (C6, C7, C9, C10)
+
 1. **Chat UI (`Chatbot.tsx`, `ChatbotPage.tsx`, `web/src/api/chatbot.ts`, `chatbot.css`):**
    - Lưu/gửi `sessionId`, giữ banner demo, hiển thị thẻ hành động: nút chọn slot (`optionId` hoặc chọn option để propose), thẻ `pendingAction` xác nhận 2 bước ("Xác nhận đổi lịch / Hủy" vs "Giữ nguyên" có cảnh báo hủy `n/ngưỡng`), thẻ kết quả sau confirm, trạng thái phiếu `HandoffTicket` + input SĐT tùy chọn cho guest, lời mời đăng nhập giữ `returnUrl`, quick replies, điều hướng bằng bàn phím (`tabIndex`, `aria-label`, Enter/Space).
 2. **Lễ tân (`web/src/pages/receptionist/RecepHandoffs.tsx`, `RecepSidebar.tsx`, `AppRoutes`):**
@@ -168,6 +175,7 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
    - Bổ sung thẻ thống kê AI Lễ tân trong `AdminDashboard.tsx` (chỉ hiển thị hoặc hoạt động sạch sẽ theo API).
 
 ### Bước 7 — PART D & E: Kiểm thử, Eval & Báo cáo cuối
+
 1. Unit tests (`viDateParser`, `groundingValidator`, `knowledgeRetrieval`).
 2. Integration tests với Gemini mock (đổi lịch full flow + waitlist + notification, hủy + cảnh báo ngưỡng, tranh chấp slot 2 người, idempotency confirm, expired pendingAction, guest block tool ghi, chặn model truyền ID người khác/"hủy tất cả", prompt injection trong tin nhắn & trong nội dung KB, hallucination số liệu, IDOR `pendingAction` & `HandoffTicket`).
 3. Mở rộng `backend/tests/chatbot-eval.json` (>= 40 ca mới cho AI Lễ tân) và thêm script `npm run eval:chat` trong `backend/package.json`.
@@ -179,6 +187,7 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 ## 5. Ước lượng danh sách File Mới và File Phải Sửa
 
 ### File mới dự kiến (~28 files)
+
 - **Backend Models (4):** `chatSession.model.js`, `knowledgeEntry.model.js`, `unansweredQuestion.model.js`, `handoffTicket.model.js`
 - **Backend Utils (1):** `backend/src/utils/viDateParser.js`
 - **Backend Services (7):** `services/aiReceptionist/session.service.js`, `knowledge.service.js`, `groundingValidator.service.js`, `handoff.service.js`, `tools.service.js`, `orchestrator.service.js`, `actionConfirm.service.js`, `channelAdapter.js` (8 files)
@@ -187,6 +196,7 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 - **Frontend API & Pages (5):** `web/src/api/aiReceptionist.ts`, `web/src/pages/receptionist/RecepHandoffs.tsx`, `web/src/pages/admin/AdminKnowledge.tsx`, `web/src/components/chatbot/ChatActionCards.tsx` (tách component thẻ hành động cho gọn để dùng chung ở `Chatbot.tsx` & `ChatbotPage.tsx`)
 
 ### File dùng chung cần sửa (tối thiểu, chỉ vài dòng mỗi chỗ, giữ nguyên formatting/line-ending)
+
 - **Backend:**
   - `backend/.env.example` (thêm biến cấu hình mới)
   - `backend/package.json` (thêm script `eval:chat`)
@@ -215,57 +225,64 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 
 ---
 
-> **Trạng thái hiện tại:** Đã hoàn tất **PART A → PART E** trên nhánh `feat/ai-receptionist`.
+> **Trạng thái hiện tại:** Đã triển khai **AI Lễ tân 24/7** và cập nhật kiểm chứng **PART E** trên nhánh local `feat/ai-receptionist` (**CHƯA push, CHƯA merge**).
 
 ---
 
-## 6. BÁO CÁO SAU TRIỂN KHAI (PART E)
+## 6. BÁO CÁO KIỂM CHỨNG & RÀ SOÁT ĐỘC LẬP (PART E)
 
-### 6.1. Chấm điểm sau triển khai & So sánh với Baseline
+### 6.1. Bảng tự chấm lại Rubric A–J *(Tự chấm, chưa kiểm chứng độc lập bởi bên thứ ba)*
 
-| Mã | Hạng mục | Trọng số | Baseline | Sau triển khai | Điểm quy đổi | Bằng chứng triển khai mới |
+Quy tắc chấm: mỗi hạng mục gắn tên test hoặc dòng code làm bằng chứng; hạng mục chưa có test tự động bao phủ đầy đủ phần cốt lõi hạ xuống **`0.5`**.
+
+| Mã | Hạng mục | Trọng số | Baseline | Sau sửa | Điểm quy đổi | Bằng chứng (Test / Code) & Phần còn thiếu test |
 |---|---|---:|---:|---:|---:|---|
-| **A** | Hiểu ý định tự do (đổi, hủy, hỏi đáp, gặp người, đặt lịch) | 10 | 0.5 | **1.0** | **10.0** | `gemini.client.js` (`generateWithTools`), `orchestrator.service.js` (`handleReceptionistChat`, `runDeterministicFallback`), hỗ trợ đa bước tối đa 4 loop + tool calling. |
-| **B** | Tra cứu lịch của tôi qua chat (cần đăng nhập) | 8 | 0 | **1.0** | **8.0** | `chatbot.controller.js` truyền `req.user`, `tools.service.js` (`get_my_appointments`), `session.service.js` đánh số `1..n` trong `chat_sessions`, guest nhận lời mời đăng nhập kèm `returnUrl`. |
-| **C** | Tìm slot theo ngôn ngữ tự nhiên ("thứ Sáu chiều") | 12 | 0.5 | **1.0** | **12.0** | `viDateParser.js` (`parseViDateExpression`), `chatbotSlot.service.js` (`findAvailableSlotOptions` hỗ trợ `Asia/Ho_Chi_Minh`, `ClockService`, lọc slot qua giờ, nhiều slot liên tiếp, trả tối đa 5 `optionId` mờ). |
-| **D** | Đổi lịch bệnh nhân + confirm 2 bước + waitlist | 15 | 0 | **1.0** | **15.0** | `receptionistAppointment.service.js` (`executeRescheduleCore`), `patientAppointment.service.js` (`validatePatientReschedulePolicy`, `rescheduleAppointmentByPatient`), `actionConfirm.service.js` (`confirmPendingAction`), `waitlist.service.js` (`processWaitlistForReleasedSlots` gắn `releasedSource: 'chat_reschedule'`). |
-| **E** | Hủy lịch qua chat: kiểm tra chính sách + xác nhận | 8 | 0 | **1.0** | **8.0** | `patientAppointment.service.js` (`validatePatientCancelPolicy`, `cancelPatientAppointment` dùng `clock.now()` + trigger waitlist), `tools.service.js` (`propose_cancel` cảnh báo `n/ngưỡng`). |
-| **F** | Hỏi đáp dựa KB (admin quản lý, truy xuất, không bịa, ghi câu chưa trả lời) | 15 | 0 | **1.0** | **15.0** | `knowledgeEntry.model.js`, `unansweredQuestion.model.js`, `knowledge.service.js` (truy xuất không dấu + synonym + nội suy `{{...}}`, `recordUnansweredQuestion`), `groundingValidator.service.js`, `seedKnowledge.js` (26 FAQ demo), `AdminKnowledge.tsx`. |
-| **G** | Chuyển lễ tân: phiếu + tóm tắt + hàng đợi UI + thông báo | 12 | 0 | **1.0** | **12.0** | `handoffTicket.model.js`, `handoff.service.js` (EMERGENCY first, outbox email tới `HANDOFF_NOTIFY_EMAILS`, notification reply, SĐT callback cho guest), `RecepHandoffs.tsx`, `RecepSidebar.tsx` badge. |
-| **H** | An toàn: auth tool ghi, ownership, chống injection, audit, rate limit | 10 | 0.5 | **1.0** | **10.0** | `chatSession.model.js` (TTL 30m, cô lập user), `actionConfirm.service.js` (auth + ownership + idempotency + TTL 10m + daily cap `CHAT_MAX_ACTIONS_PER_DAY`), `wrapToolData` chống injection trong KB, `AuditLog.actorType = 'chatbot'`, `SECURITY_MATRIX.md` & `AI_DATA_FLOW.md`. |
-| **I** | Công cụ admin + thống kê | 5 | 0 | **1.0** | **5.0** | `adminAnalytics.service.js` (`getAiReceptionistAnalytics`), `AdminKnowledge.tsx`, `AdminDashboard.tsx` (tỉ lệ giải quyết không cần lễ tân, đổi/hủy qua chat, handoff theo lý do, thời gian XL TB, top câu chưa trả lời, slot waitlist từ đổi chat). |
-| **J** | Test + eval | 5 | 0.5 | **1.0** | **5.0** | `ai-receptionist-unit.test.js` (11 tests), `ai-receptionist-integration.test.js` (8 tests gồm E2E 3 kịch bản mẫu), `ai-receptionist-idor.test.js` (4 tests), `chatbot-eval.json` (85 ca: 40 cũ + 45 mới cho lễ tân), `npm run eval:chat`. |
+| **A** | Hiểu ý định tự do (đổi, hủy, hỏi đáp, gặp người, đặt lịch) | 10 | 0.5 | 1.0 | 10.0 | **Test:** `ai-receptionist-integration.test.js` (`Test 1`, `2`, `7`, `8`, `12`); `npm run eval:chat` (`85/85` với live Gemini trên `chatbot-eval.json` + `ai-receptionist-eval.json`). **Code:** `gemini.client.js` (`generateWithTools` tối đa 4 bước), `orchestrator.service.js` (`handleReceptionistChat`). |
+| **B** | Tra cứu lịch của tôi qua chat (cần đăng nhập) | 8 | 0 | 1.0 | 8.0 | **Test:** `ai-receptionist-integration.test.js` (`Test 1`, `5`, `12`), `ai-receptionist-idor.test.js` (`Test 4`), `ai-receptionist-unit.test.js` (`Suite 4 Test 3` kiểm tra `saveListedAppointments` loại PII & ID thô). **Code:** `chatbot.controller.js:33` truyền `req.user`, `tools.service.js:201-226`. |
+| **C** | Tìm slot theo ngôn ngữ tự nhiên ("thứ Sáu chiều") | 12 | 0.5 | 1.0 | 12.0 | **Test:** `ai-receptionist-unit.test.js` (`Suite 1` 6 subtest `viDateParser` + `Suite 4 Test 1` khung `00:00–06:59` VN ở `chatbotSlot`), `ai-receptionist-integration.test.js` (`Test 1`, `8`, `12`). **Code:** `viDateParser.js`, `chatbotSlot.service.js:127-216`. |
+| **D** | Đổi lịch bệnh nhân + confirm 2 bước + waitlist | 15 | 0 | 1.0 | 15.0 | **Test:** `ai-receptionist-integration.test.js` (`Test 1` full flow + idempotent replay, `Test 3` race condition, `Test 8`, `Test 9` waitlist specialty/same-shift/error isolation, `Test 10` policy blocks, `Test 12`). **Code:** `executeRescheduleCore`, `rescheduleAppointmentByPatient`, `actionConfirm.service.js`. |
+| **E** | Hủy lịch qua chat: kiểm tra chính sách + xác nhận | 8 | 0 | 1.0 | 8.0 | **Test:** `ai-receptionist-integration.test.js` (`Test 2` cảnh báo `1/3` + confirm + audit `CHAT_CANCEL_APPOINTMENT`, `Test 9` hủy khi waitlist lỗi). `uc-pat-06.test.js` chạy nguyên bản kiểm tra hủy lịch core (`16/17` pass, 1 lỗi có sẵn trên `main`). |
+| **F** | Hỏi đáp dựa KB (admin quản lý, truy xuất, không bịa, ghi câu chưa trả lời) | 15 | 0 | **0.5** | **7.5** | **Có test:** truy xuất không dấu/đồng nghĩa + template + `UnansweredQuestion` (`unit` Suite 3), `groundingValidator` + chống bịa + KB injection (`unit` Suite 2, `integration` Tests 6, 8, 12). **Chưa có test tự động:** lifecycle CRUD `/admin/knowledge` (`POST/PUT/DELETE`), luồng HTTP 2 lần trượt KB tạo `NO_ANSWER` handoff, và UI `AdminKnowledge.tsx` -> hạ **0.5**. |
+| **G** | Chuyển lễ tân: phiếu + tóm tắt + hàng đợi UI + thông báo | 12 | 0 | **0.5** | **6.0** | **Có test:** `integration` Test 7 (`EMERGENCY` + queue priority + outbox email), `idor` Test 3 (guest SĐT callback & scoped view). **Chưa có test tự động:** endpoint lễ tân `PATCH /ack`, `PATCH /resolve` + reply qua notification và UI `RecepHandoffs.tsx` -> hạ **0.5**. |
+| **H** | An toàn: auth tool ghi, ownership, chống injection, audit, rate limit | 10 | 0.5 | 1.0 | 10.0 | **Test:** `ai-receptionist-idor.test.js` (`Tests 1–5`: `pendingAction` IDOR 404, 401 guest, ticket IDOR, `sessionId` hijack A/B, RBAC 403), `ai-receptionist-integration.test.js` (`Tests 3–6, 11`: concurrency, TTL 10m -> 410, raw IDs, KB injection, vượt `CHAT_MAX_ACTIONS_PER_DAY` -> 429), `ai-receptionist-unit.test.js` (`Suite 4`: per-call budget & PII strip). |
+| **I** | Công cụ admin + thống kê | 5 | 0 | **0.5** | **2.5** | **Có test:** `ai-receptionist-idor.test.js` (`Test 5` kiểm tra RBAC 403/200 endpoint `/admin/analytics/ai-receptionist`). **Chưa có test tự động:** độ chính xác công thức KPI trong `getAiReceptionistAnalytics` và UI `AdminDashboard.tsx` -> hạ **0.5**. |
+| **J** | Test + eval | 5 | 0.5 | 1.0 | 5.0 | **Test:** `31/31` pass trên `ai-receptionist-{unit,integration,idor}.test.js`; `85/85` pass trên `npm run eval:chat` (live Gemini với breakdown theo nhóm); `7/7` CI core suites (`55/55` pass). **Ghi chú:** vẫn còn suite cũ khác trong `npm test` bị lỗi sẵn từ `main` trước nhánh này. |
 
-- **% Hoàn thiện Baseline (Part A):** **`18.5%`**
-- **% Hoàn thiện mới (Part E):** **`100.0%`** (`100 / 100` theo toàn bộ yêu cầu trong phạm vi C1–C11 & Part D)
+- **% Hoàn thiện Baseline (Part A):** **`18.5%`** (`18.5 / 100`)
+- **% Hoàn thiện tự chấm (Part E — chưa kiểm chứng độc lập):** **`84.0%`** (`84.0 / 100` — hạ `F`, `G`, `I` xuống `0.5` do chưa có test tự động cho CRUD KB / `ack`+`resolve` / tính toán KPI & UI E2E)
 
-### 6.2. Các phần giới hạn / mở rộng tùy chọn ngoài phạm vi hiện tại
-1. **Embedding / Vector search cho KB:** Đang dùng tìm kiếm từ khóa tiếng Việt chuẩn hóa không dấu + mở rộng từ đồng nghĩa; embedding semantic search là bước mở rộng tùy chọn sau.
-2. **Kênh ngoài Web (`ChannelAdapter`):** Đã thiết kế `ChannelAdapter` & `WebChannelAdapter`; chưa tích hợp API thật của Zalo OA / Messenger ở bước này.
-3. **Live Gemini Eval (`npm run eval:chat`):** Script đã sẵn sàng nhưng cần API key Gemini còn hạn mức và MongoDB đang chạy ở local (không chạy trong CI).
+### 6.2. Các phần giới hạn / chưa có test tự động
+
+1. **Giao diện Web (`web/src/`):** Mới kiểm chứng tĩnh bằng `oxlint`, `tsc --noEmit` và `vite build`; chưa có test render/E2E trình duyệt (Playwright/Vitest) cho `ChatActionCards.tsx`, `RecepHandoffs.tsx`, `AdminKnowledge.tsx`, `AdminDashboard.tsx`.
+2. **Backend CRUD & Analytics Functional Tests:** Các API CRUD KB (`/admin/knowledge`), tiếp nhận/hoàn tất handoff (`/receptionist/handoffs/:id/ack|resolve`) và phép tính KPI analytics mới được kiểm tra RBAC + đọc code/manual, chưa có assertion tự động riêng.
+3. **Suite test cũ của repo trong `npm test`:** Một số test cũ có sẵn trên `main` (`uc-adm-01/03/05/10`, `uc-rec-01..07`, `uc-pat-05/06/08/09/12`, `fix-1-payment-flow`, `forgot-password`, `oauth2-social-login`, `prep-foundation`) đang fail sẵn trước nhánh này (do thay đổi `signAccessToken` Phase 2 `d23cb22` / `toPublicDoctor` Phase 3 `927b18f` / `FEEDBACK_STATUSES`). Nhánh này giữ nguyên chúng không sửa theo nguyên tắc không đụng test cũ.
 
 ---
 
 ### 6.3. Kịch bản Test Tay (Manual QA Guide)
 
 **Chuẩn bị trước khi test tay:**
-1. Mở MongoDB Server và cập nhật `backend/.env` thêm `FEATURE_AI_RECEPTIONIST=true` (và chạy `cd backend && npm run seed` để nạp 26 mục FAQ demo + tài khoản mẫu).
+
+1. Mở MongoDB Server và cập nhật `backend/.env` thêm `FEATURE_AI_RECEPTIONIST=true` (và chạy `cd backend && npm run seed` để nạp 26 mục FAQ demo + tài khoản mẫu `@example.com`).
 2. Khởi chạy Backend (`cd backend && npm start`) và Frontend (`cd web && npm run dev`).
-3. Đảm bảo có ít nhất 1 ca khám (`DoctorShift`) trong tuần này (ví dụ thứ Năm sáng & thứ Sáu chiều) và đặt thử 1 lịch cho tài khoản Patient (`miraisan2512@gmail.com`).
+3. Đảm bảo có ít nhất 1 ca khám (`DoctorShift`) trong tuần này (ví dụ thứ Năm sáng & thứ Sáu chiều) và đặt thử 1 lịch cho tài khoản Patient (`patient.demo01@example.com`).
 
 **Kịch bản 1 — Đổi lịch tự do qua chat + Waitlist:**
-1. Đăng nhập tài khoản Patient (hoặc thử mở `/chatbot` khi chưa đăng nhập để kiểm tra lời mời đăng nhập giữ `returnUrl`).
+
+1. Đăng nhập tài khoản Patient (`patient.demo01@example.com`) hoặc thử mở `/chatbot` khi chưa đăng nhập để kiểm tra lời mời đăng nhập giữ `returnUrl`.
 2. Nhắn: `"Mai em bận, dời qua thứ Sáu chiều được không?"`.
 3. Kiểm tra trợ lý trả lời các slot thật vào chiều thứ Sáu dưới dạng nút chọn; bấm chọn 1 slot → thẻ **Xác nhận đổi lịch** xuất hiện với nút **`Xác nhận đổi lịch`** và **`Giữ nguyên`** (trong DB lúc này lịch cũ vẫn nguyên).
 4. Bấm **`Xác nhận đổi lịch`** → lịch cũ chuyển `RESCHEDULED`, lịch mới `CONFIRMED`, slot cũ nhả (nếu có bệnh nhân khác đăng ký Waitlist trước đó sẽ nhận thông báo giữ slot 10 phút).
 5. Thử nhắn hủy lịch: `"Tôi muốn hủy lịch khám ngày mai"` → kiểm tra cảnh báo số lần hủy `(n/3)` xuất hiện trước khi xác nhận.
 
 **Kịch bản 2 — Hỏi đáp dựa trên Knowledge Base & Câu chưa trả lời:**
+
 1. Nhắn: `"Phòng khám có chỗ đậu xe không?"` và `"Khám tiêu hóa có cần nhịn ăn không?"` → kiểm tra câu trả lời tự nhiên dựa đúng nội dung KB, không bịa giờ/giá.
 2. Nhắn 2 câu liên tiếp ngoài KB (vd: `"Phòng khám có nhận phẫu thuật tim hở không?"`, `"Có bảo lãnh viện phí quốc tế Liberty không?"`) → chatbot báo `"Mình chưa có thông tin chính xác..."`, đến lần 2 tự động tạo phiếu `HandoffTicket` (`NO_ANSWER`) và lưu vào danh sách câu chưa trả lời.
 3. Đăng nhập **Admin** (`/admin/knowledge` & `/admin/dashboard`): xem mục **Câu hỏi chưa trả lời**, bấm **`+ Thêm vào KB`** để bổ sung câu trả lời mới; kiểm tra bảng **Thống kê AI Lễ tân 24/7** trên Dashboard.
 
 **Kịch bản 3 — Cấp cứu & Hàng đợi Lễ tân:**
+
 1. Nhắn: `"Tôi bị đau ngực dữ dội"`.
 2. Kiểm tra hướng dẫn **Gọi 115** hiện lên ngay lập tức + phiếu chuyển lễ tân `HO-...` (`EMERGENCY`). Nếu chưa đăng nhập, thử nhập SĐT vào ô liên hệ lại trên thẻ phiếu.
 3. Đăng nhập **Receptionist** → kiểm tra badge đỏ ở sidebar mục **Hàng đợi Chat AI** (`/receptionist/handoffs`): phiếu `EMERGENCY` nằm đầu hàng đợi với đồng hồ chờ; bấm **Nhận xử lý** rồi **Giải quyết** kèm phản hồi gửi về Notification Center cho bệnh nhân.
@@ -274,17 +291,18 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 
 ### 6.4. Danh sách File Mới & File Dùng Chung Đã Sửa
 
-#### File mới (~22 files)
-- **Backend Models:**
+#### File mới (26 files)
+
+- **Backend Models (4):**
   - `backend/src/models/chatSession.model.js`
   - `backend/src/models/knowledgeEntry.model.js`
   - `backend/src/models/unansweredQuestion.model.js`
   - `backend/src/models/handoffTicket.model.js`
-- **Backend Utils & Seed & Scripts:**
+- **Backend Utils & Seed & Scripts (3):**
   - `backend/src/utils/viDateParser.js`
   - `backend/src/seed/seedKnowledge.js`
   - `backend/scripts/eval-chatbot.js`
-- **Backend Services (`services/aiReceptionist/`):**
+- **Backend Services (`services/aiReceptionist/`, 8):**
   - `backend/src/services/aiReceptionist/session.service.js`
   - `backend/src/services/aiReceptionist/knowledge.service.js`
   - `backend/src/services/aiReceptionist/groundingValidator.service.js`
@@ -293,37 +311,42 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
   - `backend/src/services/aiReceptionist/actionConfirm.service.js`
   - `backend/src/services/aiReceptionist/channelAdapter.js`
   - `backend/src/services/aiReceptionist/orchestrator.service.js`
-- **Backend Controllers & Routes:**
+- **Backend Controllers & Routes (2):**
   - `backend/src/controllers/aiReceptionist.controller.js`
   - `backend/src/routes/aiReceptionist.routes.js`
-- **Backend Tests:**
+- **Backend Tests & Eval Data (4):**
   - `backend/tests/ai-receptionist-unit.test.js`
   - `backend/tests/ai-receptionist-integration.test.js`
   - `backend/tests/ai-receptionist-idor.test.js`
-- **Web Frontend:**
+  - `backend/tests/ai-receptionist-eval.json`
+- **Web Frontend (4):**
   - `web/src/api/aiReceptionist.ts`
   - `web/src/components/chatbot/ChatActionCards.tsx`
   - `web/src/pages/receptionist/RecepHandoffs.tsx`
   - `web/src/pages/admin/AdminKnowledge.tsx`
+- **Docs (1):**
+  - `docs/AI_RECEPTIONIST_AUDIT.md`
 
 #### File dùng chung đã sửa (tối thiểu, giữ nguyên format & line-ending)
-- `.gitignore` *(thêm `EXE.zip`, `pnpm-lock.yaml`)*
-- `.github/workflows/ci.yml` *(thêm step chạy `ai-receptionist-*.test.js`)*
-- `backend/.env.example` & `backend/package.json` *(thêm env mẫu & script `eval:chat`)*
-- `backend/src/config/config.service.js` *(thêm getters cho cấu hình AI Receptionist)*
-- `backend/src/constants/enums.js` *(bổ sung `AUDIT_ACTIONS` & enum handoff)*
+
+- `.gitignore` *(chỉ thêm `EXE.zip`; bỏ `pnpm-lock.yaml`)*
+- `.github/workflows/ci.yml` *(bổ sung 3 file `tests/ai-receptionist-*.test.js` và `AI_PROCESSING_ENABLED: 'false'` vào step test backend hiện có)*
+- `backend/.env.example`, `backend/package.json` *(thêm env mẫu & script `eval:chat`)*, `backend/src/seed/seed.js` *(bổ sung `discountType` cho seed voucher, đổi email demo sang `@example.com`, gọi `seedDemoKnowledge`)*
+- `backend/src/config/config.service.js`, `backend/src/constants/enums.js`
 - `backend/src/models/index.js`, `auditLog.model.js`, `appointment.model.js`, `waitlist.model.js`
-- `backend/src/services/audit.service.js` & `appointmentState.service.js` *(hỗ trợ `actorType`)*
-- `backend/src/services/waitlist.service.js`, `receptionistAppointment.service.js`, `patientAppointment.service.js` *(tách core reschedule, thêm patient reschedule, nối waitlist khi release slot)*
-- `backend/src/services/gemini.client.js` & `chatbotSlot.service.js` *(tool calling loop & filter slot tiếng Việt + `ClockService`)*
-- `backend/src/services/chatbot.service.js`, `chatbot.controller.js`, `routes/index.js` *(rẽ nhánh sau `FEATURE_AI_RECEPTIONIST`)*
-- `backend/src/services/adminAnalytics.service.js`, `adminAnalytics.controller.js`, `adminAnalytics.routes.js` *(thống kê AI Lễ tân)*
-- `backend/tests/chatbot-eval.json`, `backend/tests/security-phase5-chatbot.test.js`
+- `backend/src/services/audit.service.js`, `appointmentState.service.js`
+- `backend/src/services/waitlist.service.js`, `receptionistAppointment.service.js`, `patientAppointment.service.js`
+- `backend/src/services/gemini.client.js` *(đếm budget theo từng HTTP call thực tới Gemini API)*, `chatbotSlot.service.js`
+- `backend/src/services/chatbot.service.js`, `chatbot.controller.js`, `routes/index.js`
+- `backend/src/services/adminAnalytics.service.js`, `adminAnalytics.controller.js`, `adminAnalytics.routes.js`
 - `web/src/api/chatbot.ts`, `web/src/components/chatbot/Chatbot.tsx`, `web/src/pages/guest/ChatbotPage.tsx`, `web/src/pages/authentication/Login.tsx`
 - `web/src/components/layout/receplayouts/RecepSidebar.tsx`, `AdminSidebar.tsx`, `web/src/routes/Index.tsx`, `web/src/pages/admin/AdminDashboard.tsx`
-- `docs/SECURITY_MATRIX.md`, `docs/AI_DATA_FLOW.md`, `docs/AI_RECEPTIONIST_AUDIT.md`
+- `docs/SECURITY_MATRIX.md`, `docs/AI_DATA_FLOW.md`, `docs/BACKEND_AGENT_GUIDE.md`, `README.md`, `docs/AI_RECEPTIONIST_AUDIT.md`
+
+> *(Không sửa hay xóa bất kỳ file test cũ nào trong `backend/tests/`.)*
 
 ### 6.5. Biến môi trường mới (`.env.example`)
+
 - `FEATURE_AI_RECEPTIONIST=false`
 - `AI_RECEPTIONIST_DAILY_BUDGET=500`
 - `CHAT_MAX_ACTIONS_PER_DAY=5`
@@ -332,7 +355,7 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 - `PENDING_ACTION_TTL_MINUTES=10`
 - `HANDOFF_NOTIFY_EMAILS=`
 
-### 6.6. Trạng thái Git & Kiểm thử nghiệm thu
-- **Nhánh hiện tại:** `feat/ai-receptionist` (tạo từ `exe/main` tại commit `12286fb`).
-- **Xung đột rebase:** Đã rebase sạch lên `exe/main` (`12286fb`), không phát sinh xung đột.
+### 6.6. Trạng thái Git
 
+- **Nhánh hiện tại:** `feat/ai-receptionist` (trên `exe/main` commit `12286fb`, **CHƯA push, CHƯA merge**).
+- **Trạng thái chờ quyết định:** Cần chốt dùng remote gốc `exe` hay `origin` để push/mở PR.

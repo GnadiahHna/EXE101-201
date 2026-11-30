@@ -210,11 +210,11 @@ Sau khi chạy lệnh `npm run seed`, hệ thống đã có sẵn các tài kho�
 
 | Vai trò (Role) | Email đăng nhập | Mật khẩu | Mô tả |
 |---|---|---|---|
-| **Admin** | `admin@clinicbooking.com` | `123456` | Quản trị hệ thống, duyệt tài khoản, thống kê |
-| **Tiếp tân (Receptionist)** | `receptionist1@gmail.com` | `123456` | Tiếp nhận và quản lý lịch hẹn |
+| **Admin** | `admin.demo@example.com` | `123456` | Quản trị hệ thống, duyệt tài khoản, thống kê |
+| **Tiếp tân (Receptionist)** | `receptionist.demo@example.com` | `123456` | Tiếp nhận và quản lý lịch hẹn |
 | **Bác sĩ (Doctor)** | `bacsi.demo01@example.com` | `123456` | Bác sĩ CKII Nội tổng quát - Tôn Thất Việt Hùng |
 | **Bác sĩ (Doctor)** | `bacsi.demo02@example.com` | `123456` | Bác sĩ Tim mạch - Lâm Trọng Cơ |
-| **Bệnh nhân (Patient)** | `miraisan2512@gmail.com` | `123456` | Bệnh nhân mẫu Huy Quoc |
+| **Bệnh nhân (Patient)** | `patient.demo01@example.com` | `123456` | Bệnh nhân mẫu 01 (dữ liệu demo giả) |
 
 ---
 

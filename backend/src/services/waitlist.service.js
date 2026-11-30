@@ -73,6 +73,7 @@ async function processWaitlistForReleasedSlot({
   slotId,
   sourceAppointmentId = null,
   releasedSource = null,
+  excludePatientId = null,
 }) {
   if (!shiftId || !slotId) return { matched: false };
 
@@ -103,6 +104,9 @@ async function processWaitlistForReleasedSlot({
     $or: orMatch,
     preferredShift: { $in: [shiftType, 'ANY'] },
   };
+  if (excludePatientId !== null && excludePatientId !== undefined) {
+    filter.patientId = { $ne: Number(excludePatientId) };
+  }
 
   const candidate = await Waitlist.findOne(filter).sort({ createdAt: 1 });
   if (!candidate) return { matched: false };
@@ -161,6 +165,7 @@ async function processWaitlistForReleasedSlots({
   slotIds = [],
   sourceAppointmentId = null,
   releasedSource = null,
+  excludePatientId = null,
 }) {
   if (!shiftId || !Array.isArray(slotIds) || slotIds.length === 0) return [];
   const results = [];
@@ -170,6 +175,7 @@ async function processWaitlistForReleasedSlots({
       slotId: sId,
       sourceAppointmentId,
       releasedSource,
+      excludePatientId,
     }).catch(() => ({ matched: false }));
     if (res?.matched) {
       results.push(res.waitlistEntry);

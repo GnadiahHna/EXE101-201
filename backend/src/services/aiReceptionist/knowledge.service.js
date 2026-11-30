@@ -97,16 +97,24 @@ function expandTokensWithSynonyms(normQuery) {
   };
 }
 
+function paddedNorm(text = '') {
+  const n = normalizeQuestionForHash(text);
+  return n ? ` ${n} ` : ' ';
+}
+
 function scoreEntry(entry, normQuery, tokens, phrases, preferredSpecialtyId = null) {
-  const titleNorm = removeVietnameseTones(entry.title || '');
-  const tagsNorm = (entry.tags || []).map((t) => removeVietnameseTones(t));
-  const searchNorm = entry.searchText || removeVietnameseTones(`${entry.title} ${entry.answer}`);
+  const titleNorm = normalizeQuestionForHash(entry.title || '');
+  const titlePad = paddedNorm(entry.title || '');
+  const tagsNorm = (entry.tags || []).map((t) => normalizeQuestionForHash(t)).filter(Boolean);
+  const tagsPad = tagsNorm.map((t) => ` ${t} `);
+  const searchRaw = entry.searchText || `${entry.title} ${entry.answer}`;
+  const searchPad = paddedNorm(searchRaw);
 
   let score = 0;
   let meaningfulMatches = 0;
 
   // Direct phrase containment in query or title
-  if (normQuery.length >= 4 && (titleNorm.includes(normQuery) || searchNorm.includes(normQuery))) {
+  if (normQuery.length >= 4 && (titleNorm.includes(normQuery) || searchPad.includes(` ${normQuery} `))) {
     score += 4.0;
     meaningfulMatches += 2;
   }
@@ -119,24 +127,26 @@ function scoreEntry(entry, normQuery, tokens, phrases, preferredSpecialtyId = nu
   }
 
   for (const phrase of phrases) {
-    if (titleNorm.includes(phrase) || tagsNorm.some((t) => t.includes(phrase))) {
+    const phraseNeedle = ` ${phrase} `;
+    if (titlePad.includes(phraseNeedle) || tagsPad.some((tp) => tp.includes(phraseNeedle))) {
       score += 2.2;
       meaningfulMatches += 1;
-    } else if (searchNorm.includes(phrase)) {
+    } else if (searchPad.includes(phraseNeedle)) {
       score += 1.2;
       meaningfulMatches += 1;
     }
   }
 
   for (const tok of tokens) {
-    if (titleNorm.includes(tok)) {
-      score += 1.4;
+    const tokNeedle = ` ${tok} `;
+    if (titlePad.includes(tokNeedle)) {
+      score += 1.0;
       meaningfulMatches += 1;
-    } else if (tagsNorm.some((t) => t.includes(tok))) {
-      score += 1.2;
+    } else if (tagsPad.some((tp) => tp.includes(tokNeedle))) {
+      score += 0.9;
       meaningfulMatches += 1;
-    } else if (searchNorm.includes(tok)) {
-      score += 0.7;
+    } else if (searchPad.includes(tokNeedle)) {
+      score += 0.4;
       meaningfulMatches += 1;
     }
   }
@@ -145,9 +155,14 @@ function scoreEntry(entry, normQuery, tokens, phrases, preferredSpecialtyId = nu
     score += 0.8;
   }
 
-  // Require at least 2 matching signals when query has >= 4 meaningful tokens to prevent stray false positives
+  // Require stronger evidence when query has >= 4 meaningful tokens and no synonym phrase hit
   const minMatchesRequired = tokens.length >= 4 && phrases.length === 0 ? 2 : 1;
-  const minThreshold = tokens.length >= 4 ? 2.2 : tokens.length <= 1 && phrases.length === 0 ? 1.2 : 1.5;
+  const minThreshold =
+    tokens.length >= 4 && phrases.length === 0
+      ? 2.8
+      : tokens.length <= 1 && phrases.length === 0
+      ? 1.2
+      : 1.5;
   if (meaningfulMatches < minMatchesRequired || score < minThreshold) {
     return 0;
   }

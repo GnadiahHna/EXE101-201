@@ -3,6 +3,7 @@ const { User, Specialty } = require('../../models');
 const { configService } = require('../../config/config.service');
 const { ROLES, APPOINTMENT_STATUSES, HANDOFF_REASONS } = require('../../constants/enums');
 const { toClinicDateString } = require('../../utils/timezone');
+const { redactPII } = require('../../utils/chatText');
 const { parseViDateExpression, addDaysToDateStr } = require('../../utils/viDateParser');
 const { clock } = require('../clock.service');
 const patientAppointmentService = require('../patientAppointment.service');
@@ -39,27 +40,27 @@ const TOOL_SCHEMAS = {
     maxTime: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
     dateText: z.string().max(120).nullable().optional(),
     appointmentIndex: z.number().int().min(1).max(20).nullable().optional(),
-  }),
+  }).strict(),
   propose_reschedule: z.object({
     appointmentIndex: z.number().int().min(1).max(20),
     optionId: z.string().min(4).max(32),
     reason: z.string().max(300).optional(),
-  }),
+  }).strict(),
   propose_cancel: z.object({
     appointmentIndex: z.number().int().min(1).max(20),
     reason: z.string().max(300).optional(),
-  }),
+  }).strict(),
   search_knowledge: z.object({
     query: z.string().min(2).max(300),
     specialtyId: z.number().int().positive().nullable().optional(),
-  }),
-  get_clinic_info: z.object({}),
+  }).strict(),
+  get_clinic_info: z.object({}).strict(),
   handoff_to_receptionist: z.object({
     reason: z.enum(HANDOFF_REASONS),
     urgency: z.enum(['emergency', 'urgent', 'routine', 'info']).optional(),
     summary: z.string().min(3).max(500),
     appointmentIndex: z.number().int().min(1).max(20).nullable().optional(),
-  }),
+  }).strict(),
 };
 
 const GEMINI_FUNCTION_DECLARATIONS = [
@@ -359,7 +360,7 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
           targetOptionId: slotOpt.optionId,
           targetShiftId: slotOpt.shiftId,
           targetSlotIds: slotOpt.slotIds,
-          reason: args.reason || 'Bệnh nhân yêu cầu đổi lịch qua AI Lễ tân',
+          reason: redactPII(args.reason || 'Bệnh nhân yêu cầu đổi lịch qua AI Lễ tân'),
           preview: {
             appointmentNo: listedAppt.appointmentNo,
             fromDate: listedAppt.appointmentDate,
@@ -408,7 +409,7 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
         return wrapToolData(toolName, {
           deniedByPolicy: true,
           code: policyErr.code || 'POLICY_DENIED',
-          reason: policyErr.message,
+          reason: redactPII(policyErr.message),
           handoffCreated: true,
           handoffCode: ticket.code,
         });
@@ -458,7 +459,7 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
           userId: user.id,
           appointmentId: listedAppt.appointmentId,
           appointmentNo: listedAppt.appointmentNo,
-          reason: args.reason || 'Bệnh nhân yêu cầu hủy qua AI Lễ tân',
+          reason: redactPII(args.reason || 'Bệnh nhân yêu cầu hủy qua AI Lễ tân'),
           preview: {
             appointmentNo: listedAppt.appointmentNo,
             appointmentDate: listedAppt.appointmentDate,
@@ -501,7 +502,7 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
         return wrapToolData(toolName, {
           deniedByPolicy: true,
           code: policyErr.code || 'POLICY_DENIED',
-          reason: policyErr.message,
+          reason: redactPII(policyErr.message),
           handoffCreated: true,
           handoffCode: ticket.code,
         });

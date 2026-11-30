@@ -409,6 +409,21 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
         handoffTicket: collector.handoffTicket,
       });
     }
+  } else if (
+    llmRes?.budgetExhausted &&
+    (collector.pendingAction ||
+      collector.handoffTicket ||
+      collector.slotOptions.length > 0 ||
+      collector.kbResults.length > 0)
+  ) {
+    finalAnswer = buildStructuredFallbackAnswer({
+      kbResults: collector.kbResults,
+      slotOptions: collector.slotOptions,
+      appointments: collector.appointments,
+      clinicInfo: collector.clinicInfo,
+      pendingAction: collector.pendingAction,
+      handoffTicket: collector.handoffTicket,
+    });
   } else {
     const fallback = await runDeterministicFallback({
       rawInput: redactedInput,
