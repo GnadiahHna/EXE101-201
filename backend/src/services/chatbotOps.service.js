@@ -1,6 +1,7 @@
 const { Specialty, User, Voucher } = require('../models');
 const { configService } = require('../config/config.service');
 const { matchesWordBoundary } = require('../utils/chatText');
+const { normalizeScopeText } = require('./chatbotScope.service');
 
 /**
  * Handle operational questions about clinic location, hours, pricing, booking procedure, vouchers, and specialties.
@@ -11,9 +12,10 @@ const { matchesWordBoundary } = require('../utils/chatText');
  */
 async function answerClinicOperations(text) {
   if (!text) return null;
+  const expandedText = normalizeScopeText(text).expandedClean || text;
 
   // 1. Giờ làm việc / Giờ mở cửa
-  if (matchesWordBoundary(text, ['gio lam viec', 'gio mo cua', 'mo cua luc may gio', 'may gio dong cua', 'kham chu nhat khong', 'lich lam viec phong kham'])) {
+  if (matchesWordBoundary(expandedText, ['gio lam viec', 'gio mo cua', 'mo cua luc may gio', 'mo cua may gio', 'may gio dong cua', 'kham chu nhat khong', 'lich lam viec phong kham', 'gio kham cua phong kham'])) {
     return {
       urgency: 'info',
       intent: 'clinic_hours',
@@ -24,8 +26,8 @@ async function answerClinicOperations(text) {
     };
   }
 
-  // 2. Địa chỉ / Vị trí / Đường đi
-  if (matchesWordBoundary(text, ['dia chi', 'o dau', 'cho nao', 'vi tri phong kham', 'dia diem', 'duong di'])) {
+  // 2. Địa chỉ / Vị trí / Đậu xe
+  if (matchesWordBoundary(expandedText, ['dia chi', 'o dau', 'cho nao', 'vi tri phong kham', 'dia diem', 'duong di', 'dau xe', 'do xe', 'gui xe', 'bai xe', 'cho de xe'])) {
     return {
       urgency: 'info',
       intent: 'clinic_address',
@@ -39,7 +41,7 @@ async function answerClinicOperations(text) {
   }
 
   // 3. Bảng giá khám / Chi phí khám bệnh
-  if (matchesWordBoundary(text, ['bang gia', 'gia kham', 'chi phi kham', 'phi kham', 'kham ton bao nhieu', 'gia tien'])) {
+  if (matchesWordBoundary(expandedText, ['bang gia', 'gia kham', 'gia kahm', 'chi phi kham', 'phi kham', 'kham ton bao nhieu', 'gia tien', 'kham bao nhieu', 'bao nhieu tien'])) {
     // Lấy thông tin phí khám từ danh sách bác sĩ trong hệ thống
     const doctors = await User.find({ role: 'Doctor', isEnable: true, isDeleted: false })
       .select('consultationFee')
@@ -63,7 +65,7 @@ async function answerClinicOperations(text) {
   }
 
   // 4. Mã giảm giá / Voucher ưu đãi
-  if (matchesWordBoundary(text, ['voucher', 'ma giam gia', 'khuyen mai', 'uu dai', 'co giam gia khong'])) {
+  if (matchesWordBoundary(expandedText, ['voucher', 'ma giam gia', 'khuyen mai', 'uu dai', 'co giam gia khong'])) {
     const now = new Date();
     const activeVouchers = await Voucher.find({
       enable: true,
@@ -94,7 +96,7 @@ async function answerClinicOperations(text) {
   }
 
   // 5. Danh sách chuyên khoa
-  if (matchesWordBoundary(text, ['chuyen khoa', 'cac khoa', 'kham nhung khoa nao', 'co nhung chuyen khoa gi'])) {
+  if (matchesWordBoundary(expandedText, ['chuyen khoa', 'cac khoa', 'kham nhung khoa nao', 'co nhung chuyen khoa gi'])) {
     const specialties = await Specialty.find({ isEnable: true }).select('id name description').lean();
     let specList = 'Nội tổng quát, Ngoại khoa, Nhi khoa, Sản phụ khoa, Tai mũi họng, Răng hàm mặt, Da liễu, Mắt...';
     if (specialties.length > 0) {
@@ -112,7 +114,7 @@ async function answerClinicOperations(text) {
   }
 
   // 6. Quy trình đặt lịch và thanh toán
-  if (matchesWordBoundary(text, ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'thanh toan nhu the nao', 'hinh thuc thanh toan'])) {
+  if (matchesWordBoundary(expandedText, ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'thanh toan nhu the nao', 'hinh thuc thanh toan'])) {
     return {
       urgency: 'info',
       intent: 'clinic_booking_guide',

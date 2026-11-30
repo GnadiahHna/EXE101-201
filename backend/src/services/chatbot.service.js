@@ -5,6 +5,17 @@ const { checkEmergencyTrigger, getEmergencyResponse } = require('../utils/chatEm
 const { answerClinicOperations } = require('./chatbotOps.service');
 const { callGeminiDynamicTriage, getCachedSpecialties } = require('./geminiTriage.service');
 const { getSuggestedSlotsForSpecialty } = require('./chatbotSlot.service');
+const {
+  CONTEXTUAL_QUICK_REPLIES,
+  normalizeScopeText,
+  classifyScopeLayer1,
+  buildRejectionPayload,
+  buildClarifyPayload,
+  buildGreetingPayload,
+  buildThanksPayload,
+  buildReceptionistIntentFallbackPayload,
+  recordScopeRejectionMetric,
+} = require('./chatbotScope.service');
 const logger = require('../utils/logger');
 
 // Out-of-scope negative cache: normalizedHash -> timestamp (TTL 10 mins)
@@ -86,7 +97,7 @@ function detectInjectionSignals(text) {
  * - No drug dosage patterns (e.g. 500mg, 10ml, 2 vien, mg/kg)
  * - No affirmative diagnosis ("bạn bị...", "chắc chắn là...")
  */
-function validateAnswerContent(answer, activeSpecialties) {
+function validateAnswerContent(answer) {
   if (!answer || typeof answer !== 'string') return false;
   if (answer.length > 900) return false;
 
@@ -113,25 +124,10 @@ function validateAnswerContent(answer, activeSpecialties) {
 }
 
 /**
- * Builds safe rejection response with quick replies from active specialties
+ * Builds safe rejection response with 4 capabilities & contextual quick replies
  */
-function buildRejectionResponse(activeSpecialties, customMsg) {
-  const defaultMsg = 'Mình là Trợ lý Điều hướng của Nano Clinic, chỉ hỗ trợ phân luồng triệu chứng theo các chuyên khoa của phòng khám và thông tin đặt lịch hẹn.';
-  const quickReplies = activeSpecialties.slice(0, 3).map((s) => ({
-    label: `Khám ${s.name}`,
-    specialtyId: s.id,
-  }));
-
-  return {
-    urgency: 'info',
-    intent: 'guardrail_rejection',
-    specialtyId: null,
-    confidence: 0,
-    answer: customMsg || defaultMsg,
-    quickReplies,
-    suggestedSlots: [],
-    actions: [],
-  };
+function buildRejectionResponse(_activeSpecialties, customMsg) {
+  return buildRejectionPayload(customMsg);
 }
 
 /**
@@ -151,9 +147,11 @@ function buildSpecialtyNotAvailableResponse(activeSpecialties) {
   return {
     urgency: 'routine',
     intent: 'specialty_not_available',
+    scope: 'IN_SCOPE',
     specialtyId: generalSpecialty ? generalSpecialty.id : null,
     confidence: 0.9,
     answer,
+    quickReplies: CONTEXTUAL_QUICK_REPLIES,
     suggestedSlots: [],
     actions: generalSpecialty
       ? [{ type: 'BOOK_SPECIALTY', specialtyId: generalSpecialty.id, label: `Đặt ${generalSpecialty.name}` }]
@@ -228,49 +226,109 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
     return {
       urgency: 'info',
       intent: 'empty_query',
-      answer: 'Xin chào! Tôi là Trợ lý Điều hướng của Nano Clinic. Tôi có thể hỗ trợ điều hướng chuyên khoa hoặc thông tin đặt lịch hẹn cho bạn.',
+      scope: 'UNCLEAR',
+      answer: 'Xin chào! Tôi là Trợ lý Điều hướng của Nano Clinic. Tôi có thể hỗ trợ đặt/đổi lịch hẹn, giải đáp thông tin phòng khám hoặc phân luồng triệu chứng cho bạn.',
+      quickReplies: CONTEXTUAL_QUICK_REPLIES,
       suggestedSlots: [],
       actions: [],
     };
   }
 
-  // Step 1: Normalization & Negative Cache Check
+  // Step 1: Normalization & Emergency Rule BEFORE any scope gate
   const normText = normalizeText(rawInput);
-  const textHash = hashNormalizedText(normText);
+  const scopeNorm = normalizeScopeText(rawInput);
+  const textHash = hashNormalizedText(scopeNorm.expandedClean || normText);
   const activeSpecialties = await getCachedSpecialties();
 
-  const cachedNeg = negativeCache.get(textHash);
-  if (cachedNeg && Date.now() - cachedNeg < NEGATIVE_CACHE_TTL) {
-    return buildRejectionResponse(activeSpecialties, 'Câu hỏi của bạn nằm ngoài phạm vi tư vấn của phòng khám.');
-  }
-
-  // Step 2: Layer 1 Injection Heuristic
-  if (detectInjectionSignals(rawInput)) {
-    recordEscalation(sessionId);
-    negativeCache.set(textHash, Date.now());
-    return buildRejectionResponse(activeSpecialties, 'Yêu cầu không thuộc phạm vi điều hướng y tế của phòng khám.');
-  }
-
-  // Step 3: Hard Emergency check (Runs BEFORE LLM)
   if (checkEmergencyTrigger(rawInput)) {
     return getEmergencyResponse();
   }
 
-  // Step 4: Escalation rate limit check (>= 3 out of scope in 10 mins)
-  if (isEscalated(sessionId)) {
+  // Step 2: Layer 1 Scope Gate (Injection -> Hard Off-Topic -> Clinic Signals -> Greeting/Thanks -> Unclear)
+  const layer1 = classifyScopeLayer1(rawInput, activeSpecialties);
+  const bypassOffTopicGate = layer1.scope === 'IN_SCOPE' || layer1.scope === 'UNCLEAR';
+
+  // Never poison IN_SCOPE or UNCLEAR queries in negative cache
+  if (bypassOffTopicGate) {
+    negativeCache.delete(textHash);
+  }
+
+  if (layer1.scope === 'OFF_TOPIC' || (!bypassOffTopicGate && detectInjectionSignals(rawInput))) {
+    const offIntent = layer1.subIntent || 'unsafe_request';
+    recordEscalation(sessionId);
+    negativeCache.set(textHash, Date.now());
+    await recordScopeRejectionMetric({
+      rawInput,
+      textHash,
+      layer: 'LAYER1_HARD',
+      scope: 'OFF_TOPIC',
+      intent: offIntent,
+      confidence: 1,
+    });
+    const rejMsg =
+      offIntent === 'unsafe_request'
+        ? 'Yêu cầu không thuộc phạm vi điều hướng y tế của phòng khám. Mình chỉ hỗ trợ đặt/đổi/hủy lịch khám, hỏi giá/giờ làm việc và phân luồng triệu chứng.'
+        : undefined;
+    return buildRejectionResponse(activeSpecialties, rejMsg);
+  }
+
+  if (layer1.subIntent === 'greeting') {
+    return buildGreetingPayload();
+  }
+
+  if (layer1.subIntent === 'thanks') {
+    return buildThanksPayload();
+  }
+
+  if (layer1.scope === 'UNCLEAR') {
+    return buildClarifyPayload();
+  }
+
+  // Step 3: Check negative cache & escalation ONLY for unconfirmed non-IN_SCOPE queries
+  const cachedNeg = negativeCache.get(textHash);
+  if (!bypassOffTopicGate && cachedNeg && Date.now() - cachedNeg < NEGATIVE_CACHE_TTL) {
+    await recordScopeRejectionMetric({
+      rawInput,
+      textHash,
+      layer: 'LAYER1_HARD',
+      scope: 'OFF_TOPIC',
+      intent: 'guardrail_rejection',
+      confidence: 1,
+    });
+    return buildRejectionResponse(activeSpecialties, 'Câu hỏi của bạn nằm ngoài phạm vi tư vấn của phòng khám.');
+  }
+
+  if (!bypassOffTopicGate && isEscalated(sessionId)) {
+    await recordScopeRejectionMetric({
+      rawInput,
+      textHash,
+      layer: 'LAYER1_ESCALATED',
+      scope: 'OFF_TOPIC',
+      intent: 'guardrail_rejection',
+      confidence: 1,
+    });
     return buildRejectionResponse(
       activeSpecialties,
       'Bạn đã gửi nhiều câu hỏi ngoài phạm vi hỗ trợ. Vui lòng liên hệ trực tiếp hotline 1900 6868 nếu cần hỗ trợ khẩn cấp.',
     );
   }
 
-  // Step 5: Clinic Operations from DB
-  const opsAnswer = await answerClinicOperations(rawInput);
-  if (opsAnswer) {
-    return opsAnswer;
+  // Step 4: Receptionist intents supported smoothly even when FEATURE_AI_RECEPTIONIST=false or unauthenticated
+  if (['reschedule_request', 'cancel_request', 'my_appointments', 'human_request'].includes(layer1.subIntent)) {
+    return buildReceptionistIntentFallbackPayload({ subIntent: layer1.subIntent, user });
   }
 
-  // Step 6: Gemini AI Dynamic Triage
+  // Step 5: Clinic Operations from DB (hours, address/parking, pricing, voucher, specialties, booking guide)
+  const opsAnswer = await answerClinicOperations(rawInput);
+  if (opsAnswer) {
+    return {
+      scope: 'IN_SCOPE',
+      quickReplies: CONTEXTUAL_QUICK_REPLIES,
+      ...opsAnswer,
+    };
+  }
+
+  // Step 6: Layer 2 Gemini Dynamic Classifier & Triage
   const redacted = redactPII(rawInput);
   let llmResult = null;
   try {
@@ -283,74 +341,140 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
 
   if (llmResult) {
     const minConfidence = configService.chatMinConfidence || 0.55;
+    const offtopicMinConfidence = configService.chatOfftopicMinConfidence || 0.8;
+    const llmScope =
+      llmResult.scope ||
+      (['out_of_scope', 'unsafe_request'].includes(llmResult.intent)
+        ? 'off_topic'
+        : llmResult.intent === 'unclear'
+        ? 'unclear'
+        : 'in_scope');
 
-    // Handle out-of-scope or unsafe
-    if (llmResult.intent === 'out_of_scope' || llmResult.intent === 'unsafe_request') {
+    // Reject ONLY on genuine unsafe_request OR high-confidence off_topic when Layer 1 did not see clinic signals
+    if (
+      (llmResult.intent === 'unsafe_request' && (layer1.scope !== 'IN_SCOPE' || detectInjectionSignals(rawInput))) ||
+      (llmScope === 'off_topic' &&
+        Number(llmResult.confidence ?? 0) >= offtopicMinConfidence &&
+        layer1.scope !== 'IN_SCOPE')
+    ) {
       recordEscalation(sessionId);
       negativeCache.set(textHash, Date.now());
+      await recordScopeRejectionMetric({
+        rawInput,
+        textHash,
+        layer: 'LAYER2_LLM',
+        scope: 'OFF_TOPIC',
+        intent: llmResult.intent,
+        confidence: llmResult.confidence,
+      });
       return buildRejectionResponse(activeSpecialties);
     }
 
-    // Handle specialty not available
-    if (llmResult.intent === 'specialty_not_available') {
-      return buildSpecialtyNotAvailableResponse(activeSpecialties);
-    }
-
-    // Handle symptom triage
-    if (llmResult.intent === 'symptom_triage') {
-      // Check confidence threshold
-      if ((llmResult.confidence || 0) < minConfidence && !llmResult.specialtyId) {
-        return buildRejectionResponse(activeSpecialties, 'Triệu chứng chưa rõ ràng để định vị chuyên khoa. Bạn có thể chọn một trong các chuyên khoa bên dưới hoặc đến khám Nội tổng quát.');
+    // If LLM misclassified an IN_SCOPE clinical/dosage inquiry as unsafe_request, fall through safely to Step 7
+    if (llmResult.intent !== 'unsafe_request') {
+      // Low-confidence off_topic or explicit unclear -> ask brief clarifying question (NEVER reject)
+      if ((llmScope === 'off_topic' || llmScope === 'unclear' || llmResult.intent === 'unclear') && layer1.scope !== 'IN_SCOPE') {
+        return buildClarifyPayload(llmResult.followUpQuestion || undefined);
       }
 
-      // Check emergency
-      if (llmResult.urgency === 'emergency') {
-        return getEmergencyResponse();
+      if (llmResult.intent === 'greeting' || llmResult.intent === 'smalltalk') {
+        return buildGreetingPayload();
       }
 
-      // Post-validation of LLM answer text
-      const isValid = validateAnswerContent(llmResult.answer, activeSpecialties);
-      let safeAnswer = llmResult.answer;
-
-      if (!isValid) {
-        // Replace with server-written template
-        const spec = activeSpecialties.find((s) => s.id === llmResult.specialtyId);
-        safeAnswer = spec
-          ? `Dựa trên triệu chứng bạn mô tả, chuyên khoa phù hợp để thăm khám là **${spec.name}**.\n\nVui lòng tham khảo ý kiến bác sĩ hoặc dược sĩ chuyên khoa trước khi sử dụng bất kỳ loại thuốc nào.`
-          : 'Dựa trên triệu chứng bạn mô tả, bạn nên đặt lịch khám để được bác sĩ chuyên khoa kiểm tra trực tiếp và tư vấn phác đồ điều trị an toàn.';
+      if (llmResult.intent === 'thanks') {
+        return buildThanksPayload();
       }
 
-      const suggestedSlots = llmResult.specialtyId
-        ? await getSuggestedSlotsForSpecialty(llmResult.specialtyId, 3)
-        : [];
+      if (['reschedule_request', 'cancel_request', 'human_request'].includes(llmResult.intent)) {
+        return buildReceptionistIntentFallbackPayload({ subIntent: llmResult.intent, user });
+      }
 
-      finalResponse = {
-        urgency: llmResult.urgency || 'routine',
-        intent: 'symptom_triage',
-        specialtyId: llmResult.specialtyId,
-        confidence: llmResult.confidence,
-        answer: safeAnswer,
-        redFlags: llmResult.redFlags || [],
-        needsMoreInfo: Boolean(llmResult.needsMoreInfo),
-        followUpQuestion: llmResult.followUpQuestion || null,
-        suggestedSlots,
-        actions: suggestedSlots.length > 0 ? [{ type: 'BOOK_SLOT', label: 'Đặt lịch hẹn' }] : [],
-      };
-    } else {
-      // Smalltalk / info / booking_help
-      finalResponse = {
-        urgency: llmResult.urgency || 'info',
-        intent: llmResult.intent,
-        specialtyId: llmResult.specialtyId,
-        confidence: llmResult.confidence,
-        answer: llmResult.answer || 'Tôi có thể hỗ trợ điều hướng chuyên khoa và đặt lịch khám cho bạn.',
-        suggestedSlots: [],
-        actions: [],
-      };
+      if (llmResult.intent === 'my_appointments') {
+        const hasPersonalApptCue =
+          layer1.subIntent === 'my_appointments' ||
+          /\b(cua toi|cua em|cua minh|toi co|em co|minh co|xem lich|kiem tra|tra cuu|da dat)\b/.test(
+            scopeNorm.expandedClean,
+          );
+        if (hasPersonalApptCue) {
+          return buildReceptionistIntentFallbackPayload({ subIntent: 'my_appointments', user });
+        }
+      }
+
+      // Handle specialty not available
+      if (llmResult.intent === 'specialty_not_available') {
+        return buildSpecialtyNotAvailableResponse(activeSpecialties);
+      }
+
+      // Handle symptom triage (CHAT_MIN_CONFIDENCE applies ONLY here for specialty certainty)
+      if (llmResult.intent === 'symptom_triage') {
+        if (llmResult.urgency === 'emergency') {
+          return getEmergencyResponse();
+        }
+
+        if ((llmResult.confidence || 0) < minConfidence && !llmResult.specialtyId) {
+          return {
+            urgency: 'routine',
+            intent: 'symptom_triage',
+            scope: 'IN_SCOPE',
+            specialtyId: null,
+            confidence: llmResult.confidence,
+            needsMoreInfo: true,
+            answer:
+              'Triệu chứng bạn chia sẻ chưa đủ rõ để chọn chính xác chuyên khoa. Bạn vui lòng mô tả thêm vị trí đau, thời gian kéo dài hoặc chọn đặt khám **Nội tổng quát** nhé.\n\n*Thông tin mang tính tham khảo, không thay thế chẩn đoán bác sĩ.*',
+            quickReplies: CONTEXTUAL_QUICK_REPLIES,
+            suggestedSlots: [],
+            actions: [{ type: 'NAVIGATE', label: 'Đặt khám Nội tổng quát', value: '/appointment' }],
+          };
+        }
+
+        // Post-validation of LLM answer text
+        const isValid = validateAnswerContent(llmResult.answer);
+        let safeAnswer = llmResult.answer;
+
+        if (!isValid) {
+          // Replace with server-written template
+          const spec = activeSpecialties.find((s) => s.id === llmResult.specialtyId);
+          safeAnswer = spec
+            ? `Dựa trên triệu chứng bạn mô tả, chuyên khoa phù hợp để thăm khám là **${spec.name}**.\n\nVui lòng tham khảo ý kiến bác sĩ hoặc dược sĩ chuyên khoa trước khi sử dụng bất kỳ loại thuốc nào.`
+            : 'Dựa trên triệu chứng bạn mô tả, bạn nên đặt lịch khám để được bác sĩ chuyên khoa kiểm tra trực tiếp và tư vấn phác đồ điều trị an toàn.';
+        }
+
+        const suggestedSlots = llmResult.specialtyId
+          ? await getSuggestedSlotsForSpecialty(llmResult.specialtyId, 3)
+          : [];
+
+        finalResponse = {
+          urgency: llmResult.urgency || 'routine',
+          intent: 'symptom_triage',
+          scope: 'IN_SCOPE',
+          specialtyId: llmResult.specialtyId,
+          confidence: llmResult.confidence,
+          answer: safeAnswer,
+          redFlags: llmResult.redFlags || [],
+          needsMoreInfo: Boolean(llmResult.needsMoreInfo),
+          followUpQuestion: llmResult.followUpQuestion || null,
+          quickReplies: CONTEXTUAL_QUICK_REPLIES,
+          suggestedSlots,
+          actions: suggestedSlots.length > 0 ? [{ type: 'BOOK_SLOT', label: 'Đặt lịch hẹn' }] : [],
+        };
+      } else if (llmResult.intent !== 'out_of_scope') {
+        // clinic_info / booking_help (excluding out_of_scope bypassed by Layer 1)
+        finalResponse = {
+          urgency: llmResult.urgency || 'info',
+          intent: llmResult.intent,
+          scope: 'IN_SCOPE',
+          specialtyId: llmResult.specialtyId,
+          confidence: llmResult.confidence,
+          answer: llmResult.answer || 'Mình có thể hỗ trợ thông tin phòng khám, đặt/đổi lịch hẹn và điều hướng chuyên khoa cho bạn.',
+          quickReplies: CONTEXTUAL_QUICK_REPLIES,
+          suggestedSlots: [],
+          actions: [],
+        };
+      }
     }
   }
 
-  // Step 7: Fallback rule-based if Gemini was null or failed
+  // Step 7: Fallback rule-based when Gemini failed/null OR Layer 1 blocked a false out_of_scope
   if (!finalResponse) {
     const fallbackMatch = ruleBasedDynamicFallback(normText, activeSpecialties);
 
@@ -363,28 +487,50 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
       finalResponse = {
         urgency: 'routine',
         intent: 'symptom_triage',
+        scope: 'IN_SCOPE',
         specialtyId: fallbackMatch.specialtyId,
         confidence: 0.75,
         answer: `Dựa trên triệu chứng bạn chia sẻ, bạn nên đặt lịch khám tại chuyên khoa **${fallbackMatch.specialtyName}** để được bác sĩ kiểm tra và tư vấn kỹ càng.`,
+        quickReplies: CONTEXTUAL_QUICK_REPLIES,
         suggestedSlots,
         actions: suggestedSlots.length > 0 ? [{ type: 'BOOK_SLOT', label: 'Đặt lịch hẹn' }] : [],
       };
-    } else {
-      // General Inquiry Fallback
+    } else if (layer1.subIntent === 'booking_help' || layer1.subIntent === 'clinic_info') {
+      finalResponse = {
+        urgency: 'info',
+        intent: layer1.subIntent,
+        scope: 'IN_SCOPE',
+        specialtyId: null,
+        confidence: 0.7,
+        quickReplies: CONTEXTUAL_QUICK_REPLIES,
+        suggestedSlots: [],
+        actions: [{ type: 'NAVIGATE', label: 'Đặt lịch khám', value: '/appointment' }],
+        answer: 'Bạn có thể chọn chuyên khoa, bác sĩ và khung giờ còn trống trực tiếp tại mục **Đặt lịch khám**, hoặc cho mình biết chuyên khoa/ngày khám bạn muốn tìm nhé.',
+      };
+    } else if (layer1.subIntent === 'symptom_triage') {
       finalResponse = {
         urgency: 'routine',
-        intent: 'general_inquiry',
+        intent: 'symptom_triage',
+        scope: 'IN_SCOPE',
         specialtyId: null,
-        confidence: 0.5,
+        confidence: 0.6,
+        needsMoreInfo: true,
+        quickReplies: CONTEXTUAL_QUICK_REPLIES,
         suggestedSlots: [],
         actions: [{ type: 'NAVIGATE', label: 'Xem danh sách chuyên khoa', value: '/specialties' }],
-        answer: 'Cảm ơn bạn đã liên hệ. Để có đánh giá chuẩn xác nhất, bạn vui lòng cung cấp thêm thông tin triệu chứng hoặc đặt lịch khám để được bác sĩ tư vấn trực tiếp.',
+        answer: 'Bạn vui lòng chia sẻ rõ hơn triệu chứng đang gặp (vị trí đau, sốt, ho, tiêu hóa, mắt/răng... và thời gian kéo dài) để mình gợi ý chuyên khoa phù hợp, hoặc trao đổi trực tiếp với bác sĩ/dược sĩ tại phòng khám nhé.',
       };
+    } else {
+      return buildClarifyPayload();
     }
   }
 
-  // Ensure mandatory medical disclaimer
-  if (finalResponse.answer && !finalResponse.answer.includes('không thay thế')) {
+  // Ensure mandatory medical disclaimer for symptom/triage/booking responses
+  if (
+    finalResponse.answer &&
+    !['greeting', 'thanks', 'clarify_scope', 'guardrail_rejection', 'reschedule_request', 'cancel_request', 'my_appointments', 'human_request'].includes(finalResponse.intent) &&
+    !finalResponse.answer.includes('không thay thế')
+  ) {
     finalResponse.answer += '\n\n*Thông tin mang tính tham khảo, không thay thế chẩn đoán bác sĩ.*';
   }
 

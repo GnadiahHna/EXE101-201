@@ -10,10 +10,10 @@ import '../../styles/chatbot.css';
 const CHAT_SESSION_STORAGE_KEY = 'clinic_chatbot_session_id';
 
 const QUICK_PROMPTS = [
-  { icon: '🩺', text: 'Đặt lịch khám nhanh thế nào?' },
-  { icon: '👨‍⚕️', text: 'Bác sĩ chuyên khoa nổi bật' },
-  { icon: '⏰', text: 'Giờ làm việc của phòng khám' },
-  { icon: '🎟️', text: 'Ưu đãi và voucher hiện có' },
+  { icon: '📅', label: 'Đặt lịch khám', text: 'Tôi muốn đặt lịch khám' },
+  { icon: '🔄', label: 'Đổi/hủy lịch hẹn', text: 'Tôi muốn đổi hoặc hủy lịch hẹn' },
+  { icon: '💳', label: 'Giá khám & giờ làm việc', text: 'Giá khám và giờ làm việc thế nào?' },
+  { icon: '🩺', label: 'Mô tả triệu chứng', text: 'Tôi muốn mô tả triệu chứng để tìm chuyên khoa' },
 ];
 
 export default function Chatbot() {
@@ -388,7 +388,7 @@ export default function Chatbot() {
                           onClick={() => handlePromptClick(p.text)}
                         >
                           <span className="chip-icon">{p.icon}</span>
-                          <span>{p.text}</span>
+                          <span>{p.label}</span>
                         </button>
                       ))}
                     </div>
@@ -419,7 +419,7 @@ export default function Chatbot() {
                   ref={inputRef}
                   type="text"
                   className="chatbot-input"
-                  placeholder="Nhập câu hỏi y tế hoặc đặt khám..."
+                  placeholder="Hỏi về đặt/đổi lịch, giá khám, giờ làm việc hoặc triệu chứng…"
                   value={inputValue}
                   maxLength={1000}
                   onChange={(e) => setInputValue(e.target.value)}

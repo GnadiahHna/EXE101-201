@@ -54,6 +54,7 @@ module.exports = {
   KnowledgeEntry: require('./knowledgeEntry.model'),
   UnansweredQuestion: require('./unansweredQuestion.model'),
   HandoffTicket: require('./handoffTicket.model'),
+  ScopeMiss: require('./scopeMiss.model'),
   Notification: require('./notification.model'),
   Waitlist: require('./waitlist.model'),
 };

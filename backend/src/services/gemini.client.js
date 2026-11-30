@@ -62,33 +62,50 @@ function recordFailure(purpose) {
 async function consumeDailyBudget(purpose, maxDailyBudget) {
   const todayStr = getClinicTodayKey(); // "YYYY-MM-DD" in clinic timezone
   const key = `${purpose}:${todayStr}`;
+  const limit = Number(maxDailyBudget || 0);
+  if (limit <= 0) return false;
 
   try {
-    const updated = await AiUsage.findOneAndUpdate(
-      {
-        key,
-        count: { $lt: maxDailyBudget },
-      },
-      {
-        $inc: { count: 1 },
-        $setOnInsert: { purpose, date: todayStr },
-      },
-      {
-        upsert: true,
-        returnDocument: 'after',
-        setDefaultsOnInsert: true,
-      },
+    // 1. Atomic conditional increment if existing doc is strictly under budget
+    const incExisting = await AiUsage.findOneAndUpdate(
+      { key, count: { $lt: limit } },
+      { $inc: { count: 1 } },
+      { returnDocument: 'after' },
     );
+    if (incExisting) return true;
 
-    if (!updated) {
-      logger.warn({ purpose, todayStr, maxDailyBudget }, '[gemini.client] Daily AI budget exhausted');
+    // 2. Check if document already exists at/above limit without relying on E11000 upsert failure
+    const existing = await AiUsage.findOne({ key }).select('count').lean();
+    if (existing) {
+      if (existing.count < limit) {
+        const retryInc = await AiUsage.findOneAndUpdate(
+          { key, count: { $lt: limit } },
+          { $inc: { count: 1 } },
+          { returnDocument: 'after' },
+        );
+        return Boolean(retryInc);
+      }
+      logger.warn({ purpose, todayStr, maxDailyBudget: limit }, '[gemini.client] Daily AI budget exhausted');
       return false;
     }
-    return true;
+
+    // 3. First call of the day: create atomically (handles concurrent first-insert race cleanly)
+    try {
+      await AiUsage.create({ key, purpose, date: todayStr, count: 1 });
+      return true;
+    } catch (insertErr) {
+      if (insertErr?.code === 11000) {
+        const raced = await AiUsage.findOneAndUpdate(
+          { key, count: { $lt: limit } },
+          { $inc: { count: 1 } },
+          { returnDocument: 'after' },
+        );
+        return Boolean(raced);
+      }
+      throw insertErr;
+    }
   } catch (err) {
-    // If upsert hit duplicate key race condition or count >= limit
     logger.warn({ err: err.message, purpose }, '[gemini.client] Daily budget check exception');
-    // If error is duplicate key E11000, it means it already reached max or concurrent check failed
     return false;
   }
 }

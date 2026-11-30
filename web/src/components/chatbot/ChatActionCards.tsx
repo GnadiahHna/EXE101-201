@@ -344,6 +344,8 @@ export default function ChatActionCards({
               onClick={() => {
                 if (qr.type === 'LOGIN') {
                   handleLoginRedirect();
+                } else if (qr.type === 'NAVIGATE' && qr.value) {
+                  navigate(qr.value);
                 } else if (qr.query) {
                   onQuickReply(qr.query);
                 } else {

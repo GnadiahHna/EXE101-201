@@ -11,11 +11,10 @@ import '../../styles/chatbot-page.css';
 const CHAT_SESSION_STORAGE_KEY = 'clinic_chatbot_session_id';
 
 const TOPIC_QUESTIONS = [
-  { icon: '📅', text: 'Hướng dẫn quy trình đặt lịch khám bệnh' },
-  { icon: '👨‍⚕️', text: 'Phòng khám có những chuyên khoa nào?' },
-  { icon: '⏰', text: 'Thời gian làm việc của phòng khám' },
-  { icon: '💳', text: 'Bảng giá và chi phí khám bệnh' },
-  { icon: '🎟️', text: 'Ưu đãi và voucher giảm giá hiện có' },
+  { icon: '📅', label: 'Đặt lịch khám', text: 'Tôi muốn đặt lịch khám' },
+  { icon: '🔄', label: 'Đổi/hủy lịch hẹn', text: 'Tôi muốn đổi hoặc hủy lịch hẹn' },
+  { icon: '💳', label: 'Giá khám & giờ làm việc', text: 'Giá khám và giờ làm việc thế nào?' },
+  { icon: '🩺', label: 'Mô tả triệu chứng', text: 'Tôi muốn mô tả triệu chứng để tìm chuyên khoa' },
 ];
 
 export default function ChatbotPage() {
@@ -298,7 +297,7 @@ export default function ChatbotPage() {
               onClick={() => sendMessage(topic.text)}
               disabled={isLoading}
             >
-              <span>{topic.icon}</span> {topic.text}
+              <span>{topic.icon}</span> {topic.label}
             </button>
           ))}
         </div>
@@ -309,7 +308,7 @@ export default function ChatbotPage() {
             ref={inputRef}
             type="text"
             className="cb-input-field"
-            placeholder="Mô tả triệu chứng hoặc câu hỏi về phòng khám (tối đa 1000 ký tự)..."
+            placeholder="Hỏi về đặt/đổi lịch, giá khám, giờ làm việc hoặc triệu chứng…"
             value={inputValue}
             maxLength={1000}
             onChange={(e) => setInputValue(e.target.value)}

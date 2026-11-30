@@ -38,6 +38,7 @@ describe('AI Receptionist Unit Tests: viDateParser, Clock TZ, Per-Call Budget, G
       await mongoose.connect(TEST_DB_URI);
     }
     await mongoose.connection.dropDatabase();
+    await AiUsage.init();
     await seedDemoKnowledge();
   });
 

@@ -337,6 +337,10 @@ class ConfigService {
     return this.getNumber('CHAT_MIN_CONFIDENCE', 0.55);
   }
 
+  get chatOfftopicMinConfidence() {
+    return this.getNumber('CHAT_OFFTOPIC_MIN_CONFIDENCE', 0.8);
+  }
+
   get clinicName() {
     return this.getString('CLINIC_NAME', 'Phòng khám Đa khoa Quốc tế Nano Clinic');
   }
@@ -434,6 +438,8 @@ class ConfigService {
       geminiApiKey: this.geminiApiKey,
       geminiModels: this.geminiModels,
       chatDailyBudget: this.chatDailyBudget,
+      chatMinConfidence: this.chatMinConfidence,
+      chatOfftopicMinConfidence: this.chatOfftopicMinConfidence,
       clinicName: this.clinicName,
       clinicAddress: this.clinicAddress,
       clinicHotline: this.clinicHotline,

@@ -11,6 +11,7 @@
     "docker:down": "docker compose down",
     "seed": "node src/seed/seed.js",
     "eval:chat": "node scripts/eval-chatbot.js",
+    "eval:scope": "node scripts/eval-scope.js",
     "import:doctor-data": "node scripts/import-doctors-from-dump.js",
     "import:doctors": "node scripts/import-doctors-from-dump.js",
     "test": "node --require ./tests/hermetic.setup.js --test tests/*.test.js",

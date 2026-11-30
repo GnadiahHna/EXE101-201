@@ -38,6 +38,7 @@ export interface QuickReplyItem {
   query?: string;
   type?: string;
   specialtyId?: number;
+  value?: string;
 }
 
 export interface ChatAction {
