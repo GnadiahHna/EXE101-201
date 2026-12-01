@@ -464,7 +464,7 @@ async function cancelAppointmentByStaff(actor, appointmentId, { reason } = {}) {
 
   const actorUserId = Number(actor.userId ?? actor.id);
   if (actorRole === ROLES.DOCTOR && Number(appointment.doctorId) !== actorUserId) {
-    throw new ApiError(403, 'Bác sĩ chỉ có quyền hủy lịch hẹn của chính mình', 'FORBIDDEN_DOCTOR_APPOINTMENT');
+    throw new ApiError(404, `Không tìm thấy lịch hẹn với định danh: ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
   }
 
   // 4. Idempotency: if already CANCELLED, return 200 idempotent
@@ -672,7 +672,7 @@ async function rescheduleAppointmentByStaff(
 
   const actorUserId = Number(actor.userId ?? actor.id);
   if (actorRole === ROLES.DOCTOR && Number(oldAppointment.doctorId) !== actorUserId) {
-    throw new ApiError(403, 'Bác sĩ chỉ có quyền dời lịch hẹn của chính mình', 'FORBIDDEN_DOCTOR_APPOINTMENT');
+    throw new ApiError(404, `Không tìm thấy lịch hẹn với định danh: ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
   }
 
   // 5. Terminal state check

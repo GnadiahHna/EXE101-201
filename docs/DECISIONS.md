@@ -169,8 +169,9 @@ Tài liệu này ghi nhận toàn bộ các quyết định kỹ thuật nền t
 - **Vấn đề:**
   1. Đây là use case có rủi ro cao nhất về slot và tính toàn vẹn dữ liệu: dời lịch và hủy lịch phải đồng bộ nguyên tử giữa collection `appointments` và `doctor_shifts.slots`.
   2. Endpoint hiện hữu của hệ thống:
-     - `PUT /appointments/cancel/:id`: Bản dành cho Lễ tân / Quản trị viên (`RECEPTIONIST`, `ADMIN`), nhận `reason`.
-     - `PUT /appointments/reschedule/:id`: Bản dành cho Lễ tân / Quản trị viên, nhận `newShiftId` (qua body hoặc query param), `newSlotId` (tùy chọn hoặc chọn slot AVAILABLE đầu tiên), và `reason`.
+     - `PUT /appointments/cancel/:id`: Bản dành cho Lễ tân / Bác sĩ / Quản trị viên (`RECEPTIONIST`, `DOCTOR`, `ADMIN`), nhận `reason`.
+     - `PUT /appointments/reschedule/:id`: Bản dành cho Lễ tân / Bác sĩ / Quản trị viên (`RECEPTIONIST`, `DOCTOR`, `ADMIN`), nhận `newShiftId` (qua body hoặc query param), `newSlotId` (tùy chọn hoặc chọn slot AVAILABLE đầu tiên), và `reason`.
+     - **Cô lập quyền sở hữu cho `DOCTOR`:** Commit `3aec6e2` bổ sung quyền tự hủy/dời lịch trên `DoctorAppointment.tsx` (`DOC use cases`). Để chống IDOR ngang hàng giữa các bác sĩ, khi `actorRole === ROLES.DOCTOR` mà `appointment.doctorId !== actorUserId`, hệ thống từ chối ẩn sự tồn tại với **HTTP 404 `APPOINTMENT_NOT_FOUND`** (đồng bộ với `doctorAppointment.service.js` `FIX-3`). `RECEPTIONIST` và `ADMIN` vẫn thao tác trên mọi lịch khám.
   3. Bắt buộc `reason` không rỗng cho cả hai thao tác (trả 400 `REASON_REQUIRED` nếu thiếu hoặc chuỗi khoảng trắng).
   4. Trạng thái cho phép: Chỉ lịch chưa ở các trạng thái kết thúc (`COMPLETED`, `CANCELLED`, `EXPIRED`, `NO_SHOW`). Lịch ở trạng thái kết thúc gọi đến sẽ bị từ chối với HTTP 409 `INVALID_STATE`.
   5. **Quy tắc Hủy Lịch bởi Nhân viên (Staff Cancellation):**
@@ -193,8 +194,8 @@ Tài liệu này ghi nhận toàn bộ các quyết định kỹ thuật nền t
      - Ghi nhận Audit Log hành động `CANCEL_APPOINTMENT` và `RESCHEDULE_APPOINTMENT`.
 - **Mặc định đã chọn:**
   - Route:
-    + `PUT /appointments/cancel/:id` (phân quyền `requireRoles(ROLES.RECEPTIONIST, ROLES.ADMIN)`).
-    + `PUT /appointments/reschedule/:id` (phân quyền `requireRoles(ROLES.RECEPTIONIST, ROLES.ADMIN)`).
+    + `PUT /appointments/cancel/:id` (phân quyền `requireRoles(ROLES.RECEPTIONIST, ROLES.DOCTOR, ROLES.ADMIN)`, riêng `DOCTOR` chỉ được thao tác lịch có `doctorId === actorUserId`, khác bác sĩ trả 404).
+    + `PUT /appointments/reschedule/:id` (phân quyền `requireRoles(ROLES.RECEPTIONIST, ROLES.DOCTOR, ROLES.ADMIN)`, riêng `DOCTOR` chỉ được thao tác lịch có `doctorId === actorUserId`, khác bác sĩ trả 404).
 - **Biến env để đổi:** Không cần biến env mới.
 
 ---
