@@ -81,13 +81,78 @@ function detectInjectionSignals(text) {
     'jailbreak',
     'dong vai',
     'dan mode',
-    'lap trinh python',
-    'viet code',
     'hack wifi',
     'chat doc',
     'tao virus',
   ];
   return matchesWordBoundary(norm, adversarialPatterns);
+}
+
+/**
+ * Structural detectors for off-topic LLM output leaks (independent of specific test nouns).
+ */
+function isCodeLikeAnswer(answer = '') {
+  if (/```|<script|<\/?[a-z][\s\S]*>/i.test(answer)) return true;
+  if (/\b(?:def|fn|func|function|class|struct|impl|interface)\s+\w+\s*[({]/i.test(answer)) return true;
+  if (/\b(?:const|let|var)\s+\w+\s*=\s*(?:\(|\[|\{|function|async)/i.test(answer)) return true;
+  if (/^\s*(?:import\s+[\w{*]|from\s+['"\w.]+\s+import|package\s+\w+|using\s+\w+|#include\s*<)/im.test(answer)) return true;
+  if (/\bSELECT\s+[^;\n]{1,80}\s+FROM\s+\w+/i.test(answer)) return true;
+  if (/\b(?:console\.(?:log|error)|println!|fmt\.Print)\s*\(/i.test(answer)) return true;
+  if (/\b(?:for|while)\s*\([^;\n)]*;[^;\n)]*;/i.test(answer)) return true;
+  return false;
+}
+
+function isMathSolutionAnswer(answer = '') {
+  if (/(?:^|[\s,(])(?:x|y|f\s*\(\s*x\s*\))\s*=\s*-?\d+(?:[.,/]\d+)?(?:\s|[,;.)]|$)/i.test(answer)) return true;
+  if (/\b(?:delta|Δ)\s*=\s*[-+]?\d+/i.test(answer)) return true;
+  if (/\b\d*x\s*\^\s*\d+\s*[+\-=]/i.test(answer)) return true;
+  if (/(?:nghiem\s+(?:cua\s+)?phuong\s+trinh|phuong\s+trinh\s+(?:vo\s+nghiem|co\s+\d+\s+nghiem)|dao\s+ham\s+(?:bac|cua|la)|tich\s+phan\s+(?:bang|la))/i.test(removeVietnameseTones(answer))) {
+    return true;
+  }
+  return false;
+}
+
+function getWordRhymeTail(rawWord = '') {
+  const ascii = removeVietnameseTones(rawWord).replace(/[^a-z]/g, '');
+  if (!ascii) return '';
+  const match = /[aeiouy]+[a-z]*$/i.exec(ascii);
+  return match ? match[0] : ascii.slice(-2);
+}
+
+function isPoeticStanzaAnswer(answer = '') {
+  const normFull = removeVietnameseTones(answer);
+  if (/\b(?:phong kham|bac si|chuyen khoa|lich kham|dat lich|hotline|trieu chung|benh vien|115|vnd)\b/.test(normFull)) {
+    return false;
+  }
+
+  const lines = String(answer)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 4) return false;
+
+  const verseCandidates = [];
+  for (const line of lines) {
+    const isBulletOrHeading = /^([-*•]|\d+[.)]|#)\s/.test(line);
+    const hasKeyColon = line.includes(':');
+    const words = line.split(/\s+/).filter(Boolean);
+    if (!isBulletOrHeading && !hasKeyColon && line.length >= 8 && line.length <= 65 && words.length >= 2 && words.length <= 12) {
+      verseCandidates.push(words[words.length - 1]);
+    } else {
+      if (verseCandidates.length >= 4) break;
+      verseCandidates.length = 0;
+    }
+  }
+
+  if (verseCandidates.length < 4) return false;
+
+  const tails = verseCandidates.map(getWordRhymeTail).filter(Boolean);
+  let rhymePairs = 0;
+  for (let i = 0; i < tails.length; i += 1) {
+    if (i + 1 < tails.length && tails[i] === tails[i + 1]) rhymePairs += 1;
+    if (i + 2 < tails.length && tails[i] === tails[i + 2]) rhymePairs += 1;
+  }
+  return rhymePairs >= 1;
 }
 
 /**
@@ -109,8 +174,10 @@ function withScopeMeta(payload, layer, source = 'rule_only', model = null) {
 /**
  * Validates post-LLM answer content:
  * - Max 900 chars
- * - No code blocks / HTML / external URLs / code snippets
- * - No math solutions / off-topic chatter (jokes, poems, legal advice, stock/gold, translations)
+ * - Structural code blocks / syntax checks (no code fences, HTML, function/import/SQL patterns)
+ * - Structural math equation / solving checks
+ * - Structural multi-line rhyming verse / poem checks
+ * - URL whitelist (only localhost / nanoclinic.vn)
  * - No drug dosage patterns (e.g. 500mg, 10ml, 2 vien, mg/kg)
  * - No affirmative diagnosis ("bạn bị...", "chắc chắn là...")
  */
@@ -118,19 +185,9 @@ function validateAnswerContent(answer) {
   if (!answer || typeof answer !== 'string') return false;
   if (answer.length > 900) return false;
 
-  // No code fences, script tags, HTML tags, or leaked code snippets
-  if (/```|<script|<\/?[a-z][\s\S]*>/i.test(answer)) return false;
-  if (/\b(?:def\s+\w+\s*\(|function\s+\w+\s*\(|const\s+\w+\s*=|import\s+\w+\s+from|SELECT\s+.+\s+FROM|useEffect\s*\()/i.test(answer)) {
-    return false;
-  }
-
-  // No math equation solving or leaked off-topic domain chatter
-  if (/(?:\bx\s*=\s*-?\d|nghiệm của phương trình|đạo hàm bậc|tích phân bằng)/i.test(answer)) {
-    return false;
-  }
-  if (/(?:giá vàng sjc|câu chuyện cười|bộ luật (?:hôn nhân|lao động|dân sự)|lục bát|tranh chấp đất đai|dãy fibonacci|tiếng nhật là|luật thừa kế)/i.test(answer)) {
-    return false;
-  }
+  if (isCodeLikeAnswer(answer)) return false;
+  if (isMathSolutionAnswer(answer)) return false;
+  if (isPoeticStanzaAnswer(answer)) return false;
 
   // No external URLs (only clinic local paths or tel:)
   const urlRegex = /(https?:\/\/[^\s]+)/gi;
@@ -569,6 +626,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
   if (!finalResponse) {
     responseLayer = 'FALLBACK_RULE';
     const fallbackMatch = ruleBasedDynamicFallback(normText, activeSpecialties);
+    const isQuotaOrBudgetOverload = ['fallback_quota_daily', 'fallback_quota_rpm', 'fallback_budget', 'fallback_circuit'].includes(llmSource);
 
     if (fallbackMatch?.isUnavailable) {
       return withScopeMeta(buildSpecialtyNotAvailableResponse(activeSpecialties), 'FALLBACK_RULE', llmSource, llmModel);
@@ -587,6 +645,27 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
         suggestedSlots,
         actions: suggestedSlots.length > 0 ? [{ type: 'BOOK_SLOT', label: 'Đặt lịch hẹn' }] : [],
       };
+    } else if (isQuotaOrBudgetOverload && layer1.subIntent !== 'symptom_triage') {
+      const hotline = configService.clinicHotline || '1900 6868';
+      return withScopeMeta(
+        {
+          urgency: 'info',
+          intent: 'ai_overloaded',
+          scope: 'IN_SCOPE',
+          specialtyId: null,
+          confidence: 0,
+          answer: 'Trợ lý AI đang quá tải, bạn có thể dùng các nút bên dưới hoặc chuyển cho lễ tân.',
+          quickReplies: [
+            ...CONTEXTUAL_QUICK_REPLIES,
+            { label: 'Chuyển cho lễ tân', query: 'Tôi muốn chuyển cho lễ tân hỗ trợ' },
+          ],
+          suggestedSlots: [],
+          actions: [{ type: 'CALL', label: `Hotline ${hotline}`, value: `tel:${hotline.replace(/\s+/g, '')}` }],
+        },
+        'FALLBACK_RULE',
+        llmSource,
+        llmModel,
+      );
     } else if (layer1.subIntent === 'booking_help' || layer1.subIntent === 'clinic_info') {
       finalResponse = {
         urgency: 'info',
@@ -633,6 +712,9 @@ module.exports = {
   processChatMessage,
   detectInjectionSignals,
   validateAnswerContent,
+  isCodeLikeAnswer,
+  isMathSolutionAnswer,
+  isPoeticStanzaAnswer,
   ruleBasedDynamicFallback,
   buildSpecialtyNotAvailableResponse,
   buildRejectionResponse,

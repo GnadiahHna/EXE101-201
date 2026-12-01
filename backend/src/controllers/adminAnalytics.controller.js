@@ -49,12 +49,21 @@ async function getAiReceptionistAnalytics(_req, res) {
   });
 }
 
+async function getAiUsageSummary(_req, res) {
+  const data = await adminAnalyticsService.getAiUsageSummary();
+  return sendSuccess(res, {
+    message: 'Lấy thống kê lượt gọi AI hôm nay thành công',
+    data,
+  });
+}
+
 module.exports = {
   getAnalyticsOverview,
   getUserGrowthAnalytics,
   getTopDoctorsAnalytics,
   getOperationalKpis,
   getAiReceptionistAnalytics,
+  getAiUsageSummary,
   getMetricDefinitions,
 };
 

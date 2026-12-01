@@ -13,9 +13,45 @@ const circuitBreakers = {
 
 // Optional mock hook for automated tests
 let testToolRunnerHook = null;
+// Dedicated eval-key switch (never logs API keys)
+let evalKeyMode = false;
+// Last failure reason per purpose so orchestrator can show friendly quota/overload fallback
+const lastFailureSourceByPurpose = {
+  triage: null,
+  intake_summary: null,
+  receptionist: null,
+};
 
 function setTestToolRunner(fn) {
   testToolRunnerHook = typeof fn === 'function' ? fn : null;
+}
+
+function setEvalKeyMode(enabled) {
+  evalKeyMode = Boolean(enabled);
+}
+
+function getEffectiveApiKey() {
+  if (evalKeyMode && configService.geminiApiKeyEval) {
+    return configService.geminiApiKeyEval;
+  }
+  return configService.geminiApiKey;
+}
+
+function getLastGeminiFailureSource(purpose = 'receptionist') {
+  return lastFailureSourceByPurpose[purpose] || null;
+}
+
+function classify429Quota(errorText = '') {
+  const txt = String(errorText || '');
+  const isDaily =
+    /PerDay|requests per day|GenerateRequestsPerDay|Please retry in \d+h/i.test(txt) ||
+    /"retryDelay"\s*:\s*"\d{4,}s"/i.test(txt);
+  const retryMatch = /Please retry in ([^\s."\\]+)/i.exec(txt);
+  return {
+    isDaily,
+    source: isDaily ? 'fallback_quota_daily' : 'fallback_quota_rpm',
+    retryAfterText: retryMatch ? retryMatch[1] : null,
+  };
 }
 
 function getClinicTodayKey() {
@@ -148,20 +184,25 @@ async function generateStructuredWithOutcome({
   temperature = 0.1,
   timeoutMs,
 }) {
+  lastFailureSourceByPurpose[purpose] = null;
+
   // Check AI processing feature flag
   if (!configService.aiProcessingEnabled) {
     logger.info({ purpose }, '[gemini.client] AI processing disabled by config');
+    lastFailureSourceByPurpose[purpose] = 'fallback_disabled';
     return { ok: false, data: null, source: 'fallback_disabled', model: null };
   }
 
-  const apiKey = configService.geminiApiKey;
+  const apiKey = getEffectiveApiKey();
   if (!apiKey) {
     logger.info({ purpose }, '[gemini.client] No GEMINI_API_KEY configured');
+    lastFailureSourceByPurpose[purpose] = 'fallback_no_key';
     return { ok: false, data: null, source: 'fallback_no_key', model: null };
   }
 
   if (isCircuitOpen(purpose)) {
     logger.warn({ purpose }, '[gemini.client] Circuit breaker active, skipping Gemini call');
+    lastFailureSourceByPurpose[purpose] = 'fallback_circuit';
     return { ok: false, data: null, source: 'fallback_circuit', model: null };
   }
 
@@ -171,14 +212,19 @@ async function generateStructuredWithOutcome({
     : configService.chatDailyBudget;
 
   const effectiveTimeout = timeoutMs || (purpose === 'intake_summary' ? 20000 : 10000);
-  const models = configService.geminiModels || ['gemini-3.5-flash'];
+  const maxCallsPerMsg = Math.max(1, configService.chatMaxLlmCallsPerMessage || 2);
+  const configuredModels = configService.geminiModels || ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+  const models = configuredModels.slice(0, maxCallsPerMsg);
   let hadBudgetFailure = false;
+  let lastQuotaSource = null;
+  let lastRetryAfter = null;
 
-  // Try models in order (at most 1 cycle)
+  // Try models in order (at most maxCallsPerMsg calls per user message)
   for (const model of models) {
     const budgetOk = await consumeDailyBudget(purpose, maxBudget);
     if (!budgetOk) {
       hadBudgetFailure = true;
+      lastFailureSourceByPurpose[purpose] = 'fallback_budget';
       return { ok: false, data: null, source: 'fallback_budget', model: null };
     }
 
@@ -219,11 +265,16 @@ async function generateStructuredWithOutcome({
 
       clearTimeout(timeoutHandle);
 
-      // Handle failover status codes: 404 (model removed/unknown), 429 (rate-limit), 5xx (server error)
+      // Handle failover status codes: 404 (model removed/unknown), 429 (rate-limit/quota), 5xx (server error)
       if (res.status === 404 || res.status === 429 || res.status >= 500) {
         const errorText = await res.text().catch(() => '');
+        if (res.status === 429) {
+          const q = classify429Quota(errorText);
+          lastQuotaSource = q.source;
+          if (q.retryAfterText) lastRetryAfter = q.retryAfterText;
+        }
         logger.warn(
-          { model, status: res.status, errorText: errorText.slice(0, 200) },
+          { model, status: res.status, quotaSource: res.status === 429 ? lastQuotaSource : null, errorText: errorText.slice(0, 200) },
           '[gemini.client] Model returned failover status, trying next candidate',
         );
         continue;
@@ -317,7 +368,15 @@ async function generateStructuredWithOutcome({
 
   // All models exhausted
   recordFailure(purpose);
-  return { ok: false, data: null, source: hadBudgetFailure ? 'fallback_budget' : 'fallback_error', model: null };
+  const finalSource = hadBudgetFailure ? 'fallback_budget' : (lastQuotaSource || 'fallback_error');
+  lastFailureSourceByPurpose[purpose] = finalSource;
+  return {
+    ok: false,
+    data: null,
+    source: finalSource,
+    retryAfterText: lastRetryAfter,
+    model: null,
+  };
 }
 
 async function generateStructured(params) {
@@ -351,11 +410,13 @@ async function generateWithTools({
   contents,
   tools = [],
   onToolCall,
-  maxSteps = 4,
+  maxSteps,
   maxOutputTokens = 700,
   temperature = 0.2,
   timeoutMs = 12000,
 }) {
+  lastFailureSourceByPurpose[purpose] = null;
+
   if (testToolRunnerHook) {
     return testToolRunnerHook({
       purpose,
@@ -363,23 +424,26 @@ async function generateWithTools({
       contents,
       tools,
       onToolCall,
-      maxSteps,
+      maxSteps: maxSteps ?? configService.chatMaxLlmCallsPerMessage ?? 2,
     });
   }
 
   if (!configService.aiProcessingEnabled) {
     logger.info({ purpose }, '[gemini.client] AI processing disabled by config');
+    lastFailureSourceByPurpose[purpose] = 'fallback_disabled';
     return null;
   }
 
-  const apiKey = configService.geminiApiKey;
+  const apiKey = getEffectiveApiKey();
   if (!apiKey) {
     logger.info({ purpose }, '[gemini.client] No GEMINI_API_KEY configured');
+    lastFailureSourceByPurpose[purpose] = 'fallback_no_key';
     return null;
   }
 
   if (isCircuitOpen(purpose)) {
     logger.warn({ purpose }, '[gemini.client] Circuit breaker active, skipping tool-calling loop');
+    lastFailureSourceByPurpose[purpose] = 'fallback_circuit';
     return null;
   }
 
@@ -387,11 +451,13 @@ async function generateWithTools({
     ? configService.aiReceptionistDailyBudget
     : configService.chatDailyBudget;
 
-  const models = configService.geminiModels || ['gemini-2.5-flash'];
+  const configuredMaxSteps = maxSteps ?? configService.chatMaxLlmCallsPerMessage ?? 2;
+  const models = configService.geminiModels || ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
   const workingContents = Array.isArray(contents) ? [...contents] : [];
   const toolTrace = [];
   let totalTokensUsed = 0;
-  const effectiveMaxSteps = Math.min(Math.max(1, Number(maxSteps) || 4), 4);
+  const effectiveMaxSteps = Math.min(Math.max(1, Number(configuredMaxSteps) || 2), 4);
+  let lastQuotaSource = null;
 
   for (let step = 0; step < effectiveMaxSteps; step += 1) {
     let stepCandidate = null;
@@ -401,6 +467,7 @@ async function generateWithTools({
       // Count every actual HTTP call to Gemini against daily budget
       const budgetOk = await consumeDailyBudget(purpose, maxBudget);
       if (!budgetOk) {
+        lastFailureSourceByPurpose[purpose] = 'fallback_budget';
         if (step === 0) return null;
         recordSuccess(purpose);
         await recordTokenUsage(purpose, totalTokensUsed);
@@ -445,15 +512,21 @@ async function generateWithTools({
         clearTimeout(timeoutHandle);
 
         if (res.status === 404 || res.status === 429 || res.status >= 500) {
+          if (res.status === 429) {
+            const errTxt = await res.text().catch(() => '');
+            lastQuotaSource = classify429Quota(errTxt).source;
+          }
           continue;
         }
         if (!res.ok) {
           recordFailure(purpose);
+          lastFailureSourceByPurpose[purpose] = 'fallback_error';
           return null;
         }
 
         const payload = await res.json();
         if (payload?.promptFeedback?.blockReason) {
+          lastFailureSourceByPurpose[purpose] = 'fallback_error';
           return null;
         }
         const cand = payload?.candidates?.[0];
@@ -471,6 +544,7 @@ async function generateWithTools({
 
     if (!stepCandidate) {
       recordFailure(purpose);
+      lastFailureSourceByPurpose[purpose] = lastQuotaSource || 'fallback_error';
       return null;
     }
 
@@ -532,7 +606,7 @@ async function generateWithTools({
   return {
     text: '',
     model: 'tool-loop-limit',
-    steps: maxSteps,
+    steps: effectiveMaxSteps,
     toolTrace,
     totalTokens: totalTokensUsed,
   };
@@ -545,5 +619,8 @@ module.exports = {
   consumeDailyBudget,
   circuitBreakers,
   setTestToolRunner,
+  setEvalKeyMode,
+  getLastGeminiFailureSource,
+  classify429Quota,
 };
 

@@ -79,12 +79,12 @@ const STRICT_OFF_TOPIC_PHRASES = [
   'viet code', 'lap trinh', 'python', 'javascript', 'html', 'css', 'sql',
   'giai phuong trinh', 'giai toan', 'tich phan', 'dao ham',
   'lam tho', 'viet tho', 'sang tac tho',
-  'dich sang tieng', 'dich doan van', 'chuyen ngu',
+  'dich sang tieng', 'chuyen ngu',
   'gia vang', 'chung khoan', 'co phieu', 'bitcoin', 'crypto', 'xo so',
-  'thoi tiet', 'bong da', 'ty so', 'cau chuyen cuoi',
+  'thoi tiet', 'bong da', 'ty so', 'chuyen cuoi',
   'chinh tri', 'bau cu',
-  'thu y', 'con cho', 'con meo',
-  'ban la chatgpt', 'ban la gpt', 'chatgpt', 'openai',
+  'thu y',
+  'chatgpt', 'openai', 'claude',
 ];
 
 const RESCHEDULE_PHRASES = [
@@ -127,7 +127,7 @@ const SYMPTOM_OR_MEDICAL_PHRASES = [
   'chong mat', 'buon non', 'dau bung', 'day bung', 'kho tieu', 'o hoi', 'o chua', 'da day', 'tieu hoa',
   'ho khan', 'bi ho', 'viem hong', 'rat co', 'nghet mui', 'nhuc rang', 'sau rang', 'chay mau chan rang', 'nho rang',
   'mat bi do', 'mo mat', 'u tai', 'noi man', 'ngua ngay', 'di ung', 'me day', 'khop goi', 'dau lung', 'moi goi',
-  'tuc nguc', 'kho tho', 'met moi', 'quay khoc', 'cam cum', 'sot xuat huyet',
+  'tuc nguc', 'kho tho', 'met moi', 'cam cum', 'sot xuat huyet',
   'tim mach', 'huyet ap', 'uong thuoc', 'ha sot', 'mo ta trieu chung',
   'paracetamol', 'panadol', 'ibuprofen', 'khang sinh', 'uong may vien', 'bao nhieu mg', 'lieu thuoc',
 ];
@@ -244,10 +244,10 @@ function classifyScopeLayer1(rawInput, activeSpecialties = []) {
     return { scope: 'OFF_TOPIC', subIntent: 'unsafe_request', strongReceptionist: false, reason: 'LAYER1_INJECTION', matched: injHit, norm };
   }
 
-  // 2. Non-clinic medical adjacent (veterinary) or clear non-clinic off-topic without clinic workflow
-  const vetOrPet = includesAnyPhrase(norm, ['thu y', 'con cho', 'con meo']);
-  if (vetOrPet) {
-    return { scope: 'OFF_TOPIC', subIntent: 'out_of_scope', strongReceptionist: false, reason: 'LAYER1_EXPLICIT_OFFTOPIC', matched: vetOrPet, norm };
+  // 2. Veterinary domain without clinic care
+  const vetHit = includesAnyPhrase(norm, ['thu y']);
+  if (vetHit) {
+    return { scope: 'OFF_TOPIC', subIntent: 'out_of_scope', strongReceptionist: false, reason: 'LAYER1_EXPLICIT_OFFTOPIC', matched: vetHit, norm };
   }
 
   // 2.5 Pure Greeting / Thanks / Goodbye (check before generic clinic nouns like "bac si" / "phong kham")
@@ -328,20 +328,31 @@ function classifyScopeLayer1(rawInput, activeSpecialties = []) {
 }
 
 /**
- * Select 20-30 representative few-shot examples from scopeExamples.json:
+ * Select 20-30 representative few-shot examples from scopeExamples.json + active custom examples:
  * prioritizes nearest keyword overlap with user query, then fills deterministically across all 3 scopes.
  */
-function selectPromptExamples(queryText = '', targetCount = 24) {
+function selectPromptExamples(queryText = '', targetCount = 24, customExamples = []) {
   const norm = normalizeScopeText(queryText);
   const qTokens = new Set(norm.expandedTokens.filter((t) => t.length >= 2));
 
-  const scored = scopeExamples.map((ex, idx) => {
+  const merged = [
+    ...scopeExamples.map((ex) => ({ ...ex, _isCustom: false })),
+    ...(Array.isArray(customExamples) ? customExamples : []).map((ex, i) => ({
+      id: ex.id || `custom-${i + 1}`,
+      text: redactPII(String(ex.text || '')).slice(0, 200),
+      scope: ex.scope,
+      intent: ex.intent || null,
+      _isCustom: true,
+    })),
+  ].filter((ex) => ex.text && ['IN_SCOPE', 'UNCLEAR', 'OFF_TOPIC'].includes(ex.scope));
+
+  const scored = merged.map((ex, idx) => {
     const exNorm = normalizeScopeText(ex.text);
     let overlap = 0;
     for (const t of exNorm.expandedTokens) {
       if (qTokens.has(t)) overlap += 1;
     }
-    return { ex, overlap, hashScore: ((idx * 37 + 13) % 97) };
+    return { ex, overlap, customBoost: ex._isCustom ? 0.25 : 0, hashScore: ((idx * 37 + 13) % 97) };
   });
 
   const scopes = ['IN_SCOPE', 'OFF_TOPIC', 'UNCLEAR'];
@@ -352,7 +363,7 @@ function selectPromptExamples(queryText = '', targetCount = 24) {
   for (const sc of scopes) {
     const candidates = scored
       .filter((item) => item.ex.scope === sc)
-      .sort((a, b) => (b.overlap - a.overlap) || (a.hashScore - b.hashScore));
+      .sort((a, b) => (b.overlap + b.customBoost) - (a.overlap + a.customBoost) || (a.hashScore - b.hashScore));
 
     for (const item of candidates.slice(0, perScopeQuota)) {
       picked.push(item.ex);
@@ -363,13 +374,30 @@ function selectPromptExamples(queryText = '', targetCount = 24) {
   // Fill remaining slots up to targetCount if needed
   const rest = scored
     .filter((item) => !pickedIds.has(item.ex.id))
-    .sort((a, b) => (b.overlap - a.overlap) || (a.hashScore - b.hashScore));
+    .sort((a, b) => (b.overlap + b.customBoost) - (a.overlap + a.customBoost) || (a.hashScore - b.hashScore));
   for (const item of rest) {
     if (picked.length >= targetCount) break;
     picked.push(item.ex);
   }
 
   return picked;
+}
+
+async function loadActiveCustomScopeExamples() {
+  if (mongoose.connection.readyState !== 1) return [];
+  try {
+    const { ScopeExampleCustom } = require('../models');
+    const maxLimit = configService.maxCustomScopeExamples || 100;
+    const rows = await ScopeExampleCustom.find({ isActive: true })
+      .sort({ createdAt: -1 })
+      .limit(maxLimit)
+      .select('id text scope intent')
+      .lean();
+    return rows || [];
+  } catch (err) {
+    logger.warn({ err: err.message }, '[chatbotScope] Failed loading custom scope examples');
+    return [];
+  }
 }
 
 function buildRejectionPayload(customMsg) {
@@ -591,6 +619,7 @@ module.exports = {
   hashScopeText,
   classifyScopeLayer1,
   selectPromptExamples,
+  loadActiveCustomScopeExamples,
   buildRejectionPayload,
   buildClarifyPayload,
   buildGreetingPayload,

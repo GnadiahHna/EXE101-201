@@ -15,7 +15,7 @@ const scopeMissSchema = new mongoose.Schema(
     },
     layer: {
       type: String,
-      enum: ['LAYER1_HARD', 'LAYER1_ESCALATED', 'LAYER2_LLM', 'FALLBACK'],
+      enum: ['LAYER1_HARD', 'LAYER1_ESCALATED', 'LAYER2_LLM', 'LAYER2_VETO', 'FALLBACK'],
       required: true,
     },
     scope: {

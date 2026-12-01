@@ -23,7 +23,12 @@ import {
   type AdminUser,
 } from '../../api/admin';
 import { fetchDoctorsAll, type Doctor } from '../../api/doctor';
-import { fetchAiReceptionistAnalytics, type AiReceptionistAnalyticsData } from '../../api/aiReceptionist';
+import {
+  fetchAdminAiUsage,
+  fetchAiReceptionistAnalytics,
+  type AdminAiUsageData,
+  type AiReceptionistAnalyticsData,
+} from '../../api/aiReceptionist';
 import { useAuth } from '../../hooks/useAuth';
 
 type EnhancedUser = AdminUser & {
@@ -42,6 +47,7 @@ export default function AdminDashboard() {
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [receptionists, setReceptionists] = useState<AdminUser[]>([]);
   const [aiStats, setAiStats] = useState<AiReceptionistAnalyticsData | null>(null);
+  const [aiUsage, setAiUsage] = useState<AdminAiUsageData | null>(null);
 
   // Modal & filter state
   const [showAllUsersModal, setShowAllUsersModal] = useState(false);
@@ -63,16 +69,18 @@ export default function AdminDashboard() {
 
   const loadDashboardData = async () => {
     try {
-      const [allUsersData, doctorsData, receptionistsData, aiAnalyticsData] = await Promise.all([
+      const [allUsersData, doctorsData, receptionistsData, aiAnalyticsData, aiUsageData] = await Promise.all([
         fetchAllUsersIncludingDisabled(),
         fetchDoctorsAll(),
         fetchAdminReceptionists(),
         fetchAiReceptionistAnalytics().catch(() => null),
+        fetchAdminAiUsage().catch(() => null),
       ]);
       setUsers(allUsersData ?? []);
       setDoctors(doctorsData ?? []);
       setReceptionists(receptionistsData ?? []);
       setAiStats(aiAnalyticsData);
+      setAiUsage(aiUsageData);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Không thể tải dữ liệu tổng quan';
       setError(message);
@@ -451,6 +459,46 @@ export default function AdminDashboard() {
                 </Card.Body>
               </Card>
             </Col>
+
+            {/* Thống kê AI Usage & Quota hôm nay */}
+            {aiUsage && (
+              <Col xl={12}>
+                <Card className="shadow-sm border-0">
+                  <Card.Header className="d-flex justify-content-between align-items-center py-3">
+                    <div>
+                      <Card.Title as="h5" className="mb-0">
+                        Hạn mức AI hôm nay ({aiUsage.date})
+                      </Card.Title>
+                      <div className="small text-muted">
+                        Tối đa {aiUsage.maxCallsPerMessage} lệnh/tin • Tổng: {aiUsage.totals.count}/{aiUsage.totals.budget} lượt ({aiUsage.totals.usagePercent}%)
+                      </div>
+                    </div>
+                    <Button size="sm" variant="outline-secondary" onClick={() => navigate('/admin/scope-misses')}>
+                      Rà soát Scope Misses &amp; Few-Shot
+                    </Button>
+                  </Card.Header>
+                  <Card.Body>
+                    <Row className="g-3">
+                      {aiUsage.purposes.map((item) => (
+                        <Col key={item.purpose} md={4} sm={12}>
+                          <div className="p-2 rounded border bg-light h-100">
+                            <div className="d-flex justify-content-between align-items-center mb-1">
+                              <span className="small fw-semibold">{item.label}</span>
+                              <Badge bg={item.exhausted ? 'danger' : item.usagePercent >= 80 ? 'warning' : 'success'}>
+                                {item.count}/{item.budget}
+                              </Badge>
+                            </div>
+                            <div className="small text-muted">
+                              Còn lại: <strong>{item.remaining}</strong> lượt • Tokens: {item.totalTokens.toLocaleString()}
+                            </div>
+                          </div>
+                        </Col>
+                      ))}
+                    </Row>
+                  </Card.Body>
+                </Card>
+              </Col>
+            )}
 
             {/* Thống kê AI Lễ tân 24/7 */}
             {aiStats && (

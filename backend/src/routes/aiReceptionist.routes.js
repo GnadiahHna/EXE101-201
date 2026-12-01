@@ -120,4 +120,47 @@ router.patch(
   controller.updateUnansweredStatus,
 );
 
+// --- Admin-only Scope Misses & Custom Few-Shot Learning Loop ---
+router.get(
+  '/admin/scope-misses',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.listScopeMisses,
+);
+
+router.patch(
+  '/admin/scope-misses/:id',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.updateScopeMissReview,
+);
+
+router.post(
+  '/admin/scope-misses/:id/promote',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.promoteScopeMiss,
+);
+
+router.post(
+  '/admin/scope-examples',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.createCustomScopeExample,
+);
+
+router.get(
+  '/admin/scope-examples/export',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.exportScopeExamples,
+);
+
+router.delete(
+  '/admin/scope-examples/:id',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.deleteCustomScopeExample,
+);
+
 module.exports = router;

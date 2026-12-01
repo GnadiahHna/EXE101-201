@@ -155,5 +155,6 @@ backend/uploads/
 # Codex backups
 .codex-backups/
 
-# Local archives
+# Local archives & eval checkpoints
 EXE.zip
+backend/scripts/.eval-state/

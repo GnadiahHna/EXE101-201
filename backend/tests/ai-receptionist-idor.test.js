@@ -16,7 +16,7 @@ function buildIsolatedMongoUri(defaultDb) {
 const TEST_DB_URI = process.env.MONGO_TEST_URI_AI_IDOR || buildIsolatedMongoUri('clinic_ai_receptionist_idor_test');
 
 const app = require('../src/app');
-const { User, ChatSession, HandoffTicket } = require('../src/models');
+const { User, ChatSession, HandoffTicket, ScopeMiss, ScopeExampleCustom, AuditLog } = require('../src/models');
 const { ROLES } = require('../src/constants/enums');
 const { signAccessToken } = require('../src/utils/jwt');
 
@@ -273,5 +273,81 @@ describe('AI Receptionist IDOR & RBAC Security Suite', () => {
       token: adminToken,
     });
     assert.equal(analyticsAsAdm.status, 200);
+  });
+
+  it('6. Part 3 & 5 RBAC + Audit + Caps: /admin/ai-usage & /admin/scope-misses allow Admin only and enforce 200-char + max examples caps', async () => {
+    // 1. /admin/ai-usage strictly Admin
+    const usageGuest = await apiRequest('GET', '/admin/ai-usage');
+    assert.equal(usageGuest.status, 401);
+    const usagePat = await apiRequest('GET', '/admin/ai-usage', { token: patientAToken });
+    assert.equal(usagePat.status, 403);
+    const usageRecep = await apiRequest('GET', '/admin/ai-usage', { token: receptionistToken });
+    assert.equal(usageRecep.status, 403);
+    const usageAdm = await apiRequest('GET', '/admin/ai-usage', { token: adminToken });
+    assert.equal(usageAdm.status, 200);
+    assert.ok(Array.isArray(usageAdm.body.data.purposes));
+    assert.equal(usageAdm.body.data.purposes.length, 3);
+
+    // 2. /admin/scope-misses & /promote & /export strictly Admin (blocks Patient & Receptionist)
+    const missDoc = await ScopeMiss.create({
+      questionHash: 'hash_rbac_test_1',
+      redactedText: 'hỏi chính sách bảo lãnh viện phí công ty abc',
+      layer: 'LAYER2_LLM',
+      scope: 'OFF_TOPIC',
+      intent: 'out_of_scope',
+      count: 3,
+      reviewedStatus: 'NEW',
+    });
+
+    assert.equal((await apiRequest('GET', '/admin/scope-misses', { token: patientAToken })).status, 403);
+    assert.equal((await apiRequest('GET', '/admin/scope-misses', { token: receptionistToken })).status, 403);
+    assert.equal(
+      (await apiRequest('POST', `/admin/scope-misses/${missDoc._id}/promote`, {
+        token: receptionistToken,
+        body: { scope: 'IN_SCOPE' },
+      })).status,
+      403,
+    );
+    assert.equal((await apiRequest('GET', '/admin/scope-examples/export', { token: receptionistToken })).status, 403);
+
+    // 3. Admin promotes miss -> stored in scope_examples_custom + AuditLog created
+    const promoteOk = await apiRequest('POST', `/admin/scope-misses/${missDoc._id}/promote`, {
+      token: adminToken,
+      body: { scope: 'IN_SCOPE', intent: 'clinic_info' },
+    });
+    assert.equal(promoteOk.status, 201);
+    assert.equal(promoteOk.body.data.scope, 'IN_SCOPE');
+
+    const auditEntry = await AuditLog.findOne({ action: 'SCOPE_EXAMPLE_CREATE' }).lean();
+    assert.ok(auditEntry, 'SCOPE_EXAMPLE_CREATE must be audited');
+
+    // 4. Enforce 200-char limit & MAX_CUSTOM_SCOPE_EXAMPLES limit
+    const tooLongRes = await apiRequest('POST', '/admin/scope-examples', {
+      token: adminToken,
+      body: { scope: 'OFF_TOPIC', text: 'a'.repeat(205) },
+    });
+    assert.equal(tooLongRes.status, 400);
+
+    const prevMax = process.env.MAX_CUSTOM_SCOPE_EXAMPLES;
+    process.env.MAX_CUSTOM_SCOPE_EXAMPLES = '1';
+    try {
+      const capBlocked = await apiRequest('POST', '/admin/scope-examples', {
+        token: adminToken,
+        body: { scope: 'OFF_TOPIC', text: 'ví dụ thứ hai vượt trần' },
+      });
+      assert.equal(capBlocked.status, 409);
+    } finally {
+      if (prevMax === undefined) delete process.env.MAX_CUSTOM_SCOPE_EXAMPLES;
+      else process.env.MAX_CUSTOM_SCOPE_EXAMPLES = prevMax;
+    }
+
+    // 5. Export JSON returns combined base + custom examples
+    const exportRes = await apiRequest('GET', '/admin/scope-examples/export', { token: adminToken });
+    assert.equal(exportRes.status, 200);
+    assert.ok(exportRes.body.data.customCount >= 1);
+    assert.ok(exportRes.body.data.totalCount > exportRes.body.data.customCount);
+
+    await ScopeExampleCustom.deleteMany({});
+    await ScopeMiss.deleteMany({});
   });
 });

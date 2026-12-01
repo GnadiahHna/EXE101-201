@@ -55,6 +55,7 @@ module.exports = {
   UnansweredQuestion: require('./unansweredQuestion.model'),
   HandoffTicket: require('./handoffTicket.model'),
   ScopeMiss: require('./scopeMiss.model'),
+  ScopeExampleCustom: require('./scopeExampleCustom.model'),
   Notification: require('./notification.model'),
   Waitlist: require('./waitlist.model'),
 };

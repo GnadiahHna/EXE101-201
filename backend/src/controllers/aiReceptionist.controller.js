@@ -7,6 +7,7 @@ const ApiError = require('../utils/ApiError');
 const actionConfirmService = require('../services/aiReceptionist/actionConfirm.service');
 const handoffService = require('../services/aiReceptionist/handoff.service');
 const knowledgeService = require('../services/aiReceptionist/knowledge.service');
+const scopeLearningService = require('../services/aiReceptionist/scopeLearning.service');
 const sessionService = require('../services/aiReceptionist/session.service');
 const { createToolExecutor } = require('../services/aiReceptionist/tools.service');
 
@@ -331,6 +332,85 @@ async function updateUnansweredStatus(req, res, next) {
   }
 }
 
+// --- Admin Scope Misses & Custom Few-Shot Learning Loop (Admin Only) ---
+async function listScopeMisses(req, res, next) {
+  try {
+    const data = await scopeLearningService.listScopeMisses(req.query || {});
+    return sendSuccess(res, { statusCode: 200, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateScopeMissReview(req, res, next) {
+  try {
+    const actor = getPrincipal(req);
+    const updated = await scopeLearningService.updateScopeMissReview(actor, req.params.id, req.body || {}, req);
+    return sendSuccess(res, {
+      statusCode: 200,
+      message: 'Cập nhật nhãn scope_miss thành công',
+      data: updated,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function promoteScopeMiss(req, res, next) {
+  try {
+    const actor = getPrincipal(req);
+    const created = await scopeLearningService.promoteScopeMissToExample(actor, req.params.id, req.body || {}, req);
+    return sendSuccess(res, {
+      statusCode: 201,
+      message: 'Đã thêm vào bộ ví dụ few-shot tùy chỉnh',
+      data: created,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createCustomScopeExample(req, res, next) {
+  try {
+    const actor = getPrincipal(req);
+    const created = await scopeLearningService.promoteScopeMissToExample(actor, null, req.body || {}, req);
+    return sendSuccess(res, {
+      statusCode: 201,
+      message: 'Đã tạo ví dụ few-shot tùy chỉnh',
+      data: created,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteCustomScopeExample(req, res, next) {
+  try {
+    const actor = getPrincipal(req);
+    const data = await scopeLearningService.deleteCustomScopeExample(actor, req.params.id, req);
+    return sendSuccess(res, {
+      statusCode: 200,
+      message: 'Đã xóa ví dụ few-shot tùy chỉnh',
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function exportScopeExamples(_req, res, next) {
+  try {
+    const data = await scopeLearningService.exportScopeExamplesJson();
+    return sendSuccess(res, {
+      statusCode: 200,
+      message: 'Xuất danh sách ví dụ few-shot thành công',
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   ensureFeatureEnabled,
   proposeRescheduleFromSelection,
@@ -348,4 +428,10 @@ module.exports = {
   deleteKnowledge,
   listUnanswered,
   updateUnansweredStatus,
+  listScopeMisses,
+  updateScopeMissReview,
+  promoteScopeMiss,
+  createCustomScopeExample,
+  deleteCustomScopeExample,
+  exportScopeExamples,
 };

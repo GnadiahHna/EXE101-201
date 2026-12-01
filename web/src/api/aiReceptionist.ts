@@ -197,3 +197,103 @@ export async function fetchAiReceptionistAnalytics() {
   const res = await http.get('/admin/analytics/ai-receptionist');
   return res.data?.data as AiReceptionistAnalyticsData;
 }
+
+export interface AiUsagePurposeItem {
+  purpose: string;
+  label: string;
+  count: number;
+  budget: number;
+  remaining: number;
+  totalTokens: number;
+  usagePercent: number;
+  exhausted: boolean;
+}
+
+export interface AdminAiUsageData {
+  date: string;
+  clinicTimeZone: string;
+  aiProcessingEnabled: boolean;
+  featureAiReceptionist: boolean;
+  maxCallsPerMessage: number;
+  modelsConfigured: string[];
+  purposes: AiUsagePurposeItem[];
+  totals: {
+    count: number;
+    budget: number;
+    remaining: number;
+    totalTokens: number;
+    usagePercent: number;
+  };
+}
+
+export async function fetchAdminAiUsage() {
+  const res = await http.get('/admin/ai-usage');
+  return res.data?.data as AdminAiUsageData;
+}
+
+export interface ScopeMissItem {
+  _id: string;
+  questionHash: string;
+  redactedText: string;
+  layer: string;
+  scope: 'OFF_TOPIC' | 'UNCLEAR';
+  intent: string;
+  confidence: number | null;
+  count: number;
+  reviewedStatus: 'NEW' | 'LABELED' | 'IGNORED';
+  suggestedLabel?: { scope?: string; intent?: string } | null;
+  lastSeenAt: string;
+}
+
+export interface CustomScopeExampleItem {
+  id: number;
+  text: string;
+  scope: 'IN_SCOPE' | 'UNCLEAR' | 'OFF_TOPIC';
+  intent?: string | null;
+  createdAt?: string;
+}
+
+export interface ScopeMissListResponse {
+  misses: ScopeMissItem[];
+  customExamples: CustomScopeExampleItem[];
+  customCount: number;
+  maxCustomExamples: number;
+  maxExampleLength: number;
+}
+
+export async function fetchScopeMisses(params: { reviewedStatus?: string; scope?: string; search?: string } = {}) {
+  const res = await http.get('/admin/scope-misses', { params });
+  return res.data?.data as ScopeMissListResponse;
+}
+
+export async function updateScopeMissReview(
+  id: string,
+  payload: { reviewedStatus?: 'NEW' | 'LABELED' | 'IGNORED'; suggestedLabel?: { scope: string; intent?: string } },
+) {
+  const res = await http.patch(`/admin/scope-misses/${id}`, payload);
+  return res.data?.data as ScopeMissItem;
+}
+
+export async function promoteScopeMissToExample(
+  id: string,
+  payload: { scope: 'IN_SCOPE' | 'UNCLEAR' | 'OFF_TOPIC'; intent?: string; text?: string },
+) {
+  const res = await http.post(`/admin/scope-misses/${id}/promote`, payload);
+  return res.data?.data as CustomScopeExampleItem;
+}
+
+export async function deleteCustomScopeExample(id: number) {
+  const res = await http.delete(`/admin/scope-examples/${id}`);
+  return res.data?.data;
+}
+
+export async function exportScopeExamplesJson() {
+  const res = await http.get('/admin/scope-examples/export');
+  return res.data?.data as {
+    exportedAt: string;
+    customCount: number;
+    baseCount: number;
+    totalCount: number;
+    examples: Array<{ id: string; text: string; scope: string; intent: string | null; source: string }>;
+  };
+}

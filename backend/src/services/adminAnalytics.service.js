@@ -1143,6 +1143,66 @@ async function getAiReceptionistAnalytics() {
   };
 }
 
+async function getAiUsageSummary() {
+  const { AiUsage } = require('../models');
+  const { configService } = require('../config/config.service');
+  const { clock } = require('./clock.service');
+  const { toClinicDateString } = require('../utils/timezone');
+
+  const timeZone = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
+  const todayStr = toClinicDateString(clock.now(), timeZone);
+  const docs = await AiUsage.find({ date: todayStr }).lean();
+  const byPurpose = new Map(docs.map((d) => [d.purpose, d]));
+
+  const tracked = [
+    { purpose: 'triage', label: 'Chatbot Phân luồng & Scope Gate', budget: configService.chatDailyBudget },
+    { purpose: 'receptionist', label: 'AI Lễ tân 24/7 (Tool Calling)', budget: configService.aiReceptionistDailyBudget },
+    { purpose: 'intake_summary', label: 'Tóm tắt Khám (Intake Summary)', budget: configService.intakeSummaryDailyBudget },
+  ];
+
+  const purposes = tracked.map((item) => {
+    const doc = byPurpose.get(item.purpose);
+    const count = Number(doc?.count || 0);
+    const totalTokens = Number(doc?.totalTokens || 0);
+    const budget = Number(item.budget || 0);
+    const remaining = Math.max(0, budget - count);
+    const usagePercent = budget > 0 ? Math.min(100, Math.round((count / budget) * 10000) / 100) : 0;
+    return {
+      purpose: item.purpose,
+      label: item.label,
+      count,
+      budget,
+      remaining,
+      totalTokens,
+      usagePercent,
+      exhausted: budget > 0 && count >= budget,
+    };
+  });
+
+  const totals = purposes.reduce(
+    (acc, p) => {
+      acc.count += p.count;
+      acc.budget += p.budget;
+      acc.totalTokens += p.totalTokens;
+      return acc;
+    },
+    { count: 0, budget: 0, totalTokens: 0 },
+  );
+  totals.remaining = Math.max(0, totals.budget - totals.count);
+  totals.usagePercent = totals.budget > 0 ? Math.min(100, Math.round((totals.count / totals.budget) * 10000) / 100) : 0;
+
+  return {
+    date: todayStr,
+    clinicTimeZone: timeZone,
+    aiProcessingEnabled: configService.aiProcessingEnabled,
+    featureAiReceptionist: configService.featureAiReceptionist,
+    maxCallsPerMessage: configService.chatMaxLlmCallsPerMessage,
+    modelsConfigured: configService.geminiModels,
+    purposes,
+    totals,
+  };
+}
+
 module.exports = {
   ANALYTICS_QUERY_LIMITS,
   METRIC_DEFINITIONS,
@@ -1151,6 +1211,7 @@ module.exports = {
   getTopDoctorsAnalytics,
   getOperationalKpiAnalytics,
   getAiReceptionistAnalytics,
+  getAiUsageSummary,
   getMetricCatalog,
 };
 

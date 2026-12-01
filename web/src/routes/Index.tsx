@@ -40,6 +40,7 @@ import AdminVouchers from '../pages/admin/AdminVouchers';
 import AdminNews from '../pages/admin/AdminNews';
 import AdminFeedback from '../pages/admin/AdminFeedback';
 import AdminKnowledge from '../pages/admin/AdminKnowledge';
+import AdminScopeMisses from '../pages/admin/AdminScopeMisses';
 //Trang doctor
 import DoctorLayout from '../components/layout/doctorlayouts/DoctorLayout';
 import DoctorDashboard from '../pages/doctor/DoctorDashboard';
@@ -131,6 +132,7 @@ export default function AppRoutes() {
             <Route path="/admin/vouchers" element={<AdminVouchers />} />
             <Route path="/admin/feedbacks" element={<AdminFeedback />} />
             <Route path="/admin/knowledge" element={<AdminKnowledge />} />
+            <Route path="/admin/scope-misses" element={<AdminScopeMisses />} />
           </Route>
         </Route>
       </Route>

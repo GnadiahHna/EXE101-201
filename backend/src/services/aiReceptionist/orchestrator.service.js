@@ -5,7 +5,7 @@ const { removeVietnameseTones, matchesWordBoundary, redactPII } = require('../..
 const { toClinicDateString, toClinicTimeString } = require('../../utils/timezone');
 const { parseViDateExpression } = require('../../utils/viDateParser');
 const { clock } = require('../clock.service');
-const { generateWithTools } = require('../gemini.client');
+const { generateWithTools, getLastGeminiFailureSource } = require('../gemini.client');
 const { getCachedSpecialties } = require('../geminiTriage.service');
 const logger = require('../../utils/logger');
 
@@ -102,6 +102,7 @@ async function runDeterministicFallback({
   activeSpecialties,
   executeTool,
   collector,
+  isOverloaded = false,
 }) {
   const isAuth = Boolean(user && user.userType === ROLES.PATIENT && user.id);
   const category = detectIntentCategory(normText, rawInput);
@@ -274,6 +275,17 @@ async function runDeterministicFallback({
     };
   }
 
+  if (isOverloaded) {
+    return {
+      intent: 'ai_overloaded',
+      answer: 'Trợ lý AI đang quá tải, bạn có thể dùng các nút bên dưới hoặc chuyển cho lễ tân.',
+      quickReplies: [
+        ...CONTEXTUAL_QUICK_REPLIES,
+        { label: 'Chuyển cho lễ tân', query: 'Tôi muốn chuyển cho lễ tân hỗ trợ' },
+      ],
+    };
+  }
+
   return {
     intent: 'no_answer',
     answer:
@@ -437,10 +449,16 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     contents,
     tools: GEMINI_FUNCTION_DECLARATIONS,
     onToolCall: executeTool,
-    maxSteps: 4,
+    maxSteps: configService.chatMaxLlmCallsPerMessage,
     maxOutputTokens: 700,
     temperature: 0.2,
   });
+
+  const geminiFailureSource = getLastGeminiFailureSource('receptionist');
+  const isOverloaded = Boolean(
+    llmRes?.budgetExhausted ||
+      ['fallback_quota_daily', 'fallback_quota_rpm', 'fallback_budget', 'fallback_circuit'].includes(geminiFailureSource),
+  );
 
   if (llmRes && llmRes.text) {
     // Grounding & safety validation against real tool evidence
@@ -489,6 +507,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
       activeSpecialties,
       executeTool,
       collector,
+      isOverloaded,
     });
     finalAnswer = fallback.answer;
     finalIntent = fallback.intent;

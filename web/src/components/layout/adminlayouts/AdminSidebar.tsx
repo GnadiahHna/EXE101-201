@@ -78,6 +78,10 @@ export default function AdminSidebar() {
             <span className="icon">{Icon.news}</span>
             Knowledge Base AI
           </Nav.Link>
+          <Nav.Link as={NavLink} to="/admin/scope-misses" className="item">
+            <span className="icon">{Icon.feedback}</span>
+            Scope Misses AI
+          </Nav.Link>
         </Nav>
       </div>
     </aside>

@@ -320,17 +320,30 @@ class ConfigService {
     return this.getString('GEMINI_API_KEY', '');
   }
 
+  get geminiApiKeyEval() {
+    return this.getString('GEMINI_API_KEY_EVAL', '');
+  }
+
   get geminiModels() {
-    const raw = this.getString('GEMINI_MODELS', 'gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.8-flash,gemini-3-flash-preview,gemini-flash-latest,gemini-2.5-flash-lite');
+    const raw = this.getString('GEMINI_MODELS', 'gemini-3.5-flash-lite,gemini-3.5-flash');
     return raw.split(',').map((s) => s.trim()).filter(Boolean);
   }
 
   get chatDailyBudget() {
-    return this.getNumber('CHAT_DAILY_BUDGET', 500); // Max daily Gemini calls for chat
+    return this.getNumber('CHAT_DAILY_BUDGET', 200); // Max daily Gemini calls for chat
   }
 
   get intakeSummaryDailyBudget() {
-    return this.getNumber('INTAKE_SUMMARY_DAILY_BUDGET', 200); // Max daily Gemini calls for intake summary
+    return this.getNumber('INTAKE_SUMMARY_DAILY_BUDGET', 100); // Max daily Gemini calls for intake summary
+  }
+
+  get chatMaxLlmCallsPerMessage() {
+    const raw = this.getNumber('CHAT_MAX_LLM_CALLS_PER_MESSAGE', 2);
+    return Math.min(4, Math.max(1, Number.isFinite(raw) ? raw : 2));
+  }
+
+  get maxCustomScopeExamples() {
+    return Math.max(1, this.getNumber('MAX_CUSTOM_SCOPE_EXAMPLES', 100));
   }
 
   get chatMinConfidence() {
@@ -367,7 +380,7 @@ class ConfigService {
   }
 
   get aiReceptionistDailyBudget() {
-    return this.getNumber('AI_RECEPTIONIST_DAILY_BUDGET', this.chatDailyBudget);
+    return this.getNumber('AI_RECEPTIONIST_DAILY_BUDGET', 150);
   }
 
   get chatMaxActionsPerDay() {
@@ -442,6 +455,9 @@ class ConfigService {
       geminiApiKey: this.geminiApiKey,
       geminiModels: this.geminiModels,
       chatDailyBudget: this.chatDailyBudget,
+      intakeSummaryDailyBudget: this.intakeSummaryDailyBudget,
+      chatMaxLlmCallsPerMessage: this.chatMaxLlmCallsPerMessage,
+      maxCustomScopeExamples: this.maxCustomScopeExamples,
       chatMinConfidence: this.chatMinConfidence,
       chatOfftopicMinConfidence: this.chatOfftopicMinConfidence,
       chatVetoMinConfidence: this.chatVetoMinConfidence,
