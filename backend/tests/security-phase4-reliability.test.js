@@ -75,17 +75,21 @@ test.describe('Phase 4: Multi-instance reliability, Leader Locking & Health Chec
     await JobLock.deleteMany({ jobName });
 
     let executions = 0;
+    let releaseTaskGate;
+    const taskGate = new Promise((resolve) => {
+      releaseTaskGate = resolve;
+    });
     const task = async () => {
-      executions++;
-      await new Promise((r) => setTimeout(r, 100)); // Simulate job run
+      executions += 1;
+      await Promise.race([taskGate, new Promise((r) => setTimeout(r, 4000))]);
       return 'done';
     };
 
-    // Instance 1 & Instance 2 attempt to acquire lock concurrently
-    const [res1, res2] = await Promise.all([
-      withJobLock(jobName, 5000, task, 'instance-worker-1'),
-      withJobLock(jobName, 5000, task, 'instance-worker-2')
-    ]);
+    // Instance 1 & Instance 2 attempt to acquire lock concurrently; hold winner until loser returns skipped
+    const p1 = withJobLock(jobName, 10000, task, 'instance-worker-1');
+    const p2 = withJobLock(jobName, 10000, task, 'instance-worker-2');
+    Promise.race([p1, p2]).then(() => releaseTaskGate());
+    const [res1, res2] = await Promise.all([p1, p2]);
 
     // Exactly one should succeed, the other skipped
     const executedCount = [res1, res2].filter((r) => r.executed).length;

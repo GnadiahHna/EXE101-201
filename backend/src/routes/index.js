@@ -27,9 +27,9 @@ const chatRoutes = require('./chat.routes');
 
 const router = Router();
 
-// --- 1. Dynamic Features Loader (Mount FIRST so Patient feature routes aren't blocked by role guards) ---
-const featuresDir = path.join(__dirname, 'features');
-if (fs.existsSync(featuresDir)) {
+function loadFeatureRoutes(targetRouter, featuresDir = path.join(__dirname, 'features')) {
+  if (!fs.existsSync(featuresDir)) return [];
+  const mounted = [];
   const featureFiles = fs
     .readdirSync(featuresDir)
     .filter((file) => file.endsWith('.routes.js'))
@@ -41,10 +41,15 @@ if (fs.existsSync(featuresDir)) {
     const featureRouter = featureModule.router || featureModule.default;
 
     if (basePath && featureRouter) {
-      router.use(basePath, featureRouter);
+      targetRouter.use(basePath, featureRouter);
+      mounted.push(basePath);
     }
   }
+  return mounted;
 }
+
+// --- 1. Dynamic Features Loader (Mount FIRST so Patient feature routes aren't blocked by role guards) ---
+loadFeatureRoutes(router);
 
 // --- 2. Core & Legacy Routers ---
 router.get('/health', getHealth);
@@ -80,4 +85,5 @@ router.use('/chat', chatRoutes);
 router.use('/notifications', require('./notification.routes'));
 router.use('/waitlist', require('./waitlist.routes'));
 
+router.loadFeatureRoutes = loadFeatureRoutes;
 module.exports = router;
