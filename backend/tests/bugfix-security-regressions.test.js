@@ -168,4 +168,47 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
       setClock(new RealClock());
     }
   });
+
+  it('2. Bugfix (clock): feedback.service creates timestamps using clock.now() so edit window enforces 7 days cleanly', async () => {
+    const fakeClock = createFakeClock(new Date('2026-11-01T10:00:00.000Z'));
+    setClock(fakeClock);
+    try {
+      const shift = await DoctorShift.create({
+        id: 8102,
+        doctorId: doctorA.id,
+        date: '2026-11-01',
+        shift: 'MORNING',
+        startTime: '08:00',
+        endTime: '10:00',
+        status: 'ACTIVE',
+        slots: [{ id: 1, slotNumber: 1, startTime: '08:00', endTime: '08:30', status: 'BOOKED' }],
+      });
+      const completedAppt = await Appointment.create({
+        id: 8201,
+        appointmentNo: 'FBCLOCK01',
+        patientId: patientA.id,
+        doctorId: doctorA.id,
+        specialtyId: specialty1.id,
+        shiftId: shift.id,
+        appointmentDate: '2026-11-01',
+        appointmentTime: '08:00',
+        status: APPOINTMENT_STATUSES.COMPLETED,
+      });
+
+      const fb = await feedbackService.createFeedback(patientA, {
+        appointmentId: completedAppt.id,
+        rating: 5,
+        comment: 'Rat tot',
+      });
+      assert.equal(fb.status, FEEDBACK_STATUSES.PENDING);
+
+      fakeClock.advanceByHours(8 * 24);
+      await assert.rejects(
+        () => feedbackService.updateFeedback(patientA, fb.id, { comment: 'Qua han' }),
+        (err) => err?.statusCode === 409 && err?.code === 'FEEDBACK_EDIT_WINDOW_CLOSED',
+      );
+    } finally {
+      setClock(new RealClock());
+    }
+  });
 });
