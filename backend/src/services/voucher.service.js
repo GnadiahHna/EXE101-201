@@ -10,6 +10,7 @@ const { parsePositiveInt, escapeRegex } = require('../utils/normalizers');
 const { ROLES, VOUCHER_TYPES, AUDIT_ACTIONS } = require('../constants/enums');
 const { recordAudit, buildAuditDiff, sanitizeSnapshot } = require('./audit.service');
 const { clock } = require('./clock.service');
+const logger = require('../utils/logger');
 
 const serializeVoucher = (voucher) => {
   const v = voucher.toJSON ? voucher.toJSON() : voucher;
@@ -423,31 +424,51 @@ const getUserVouchers = async (userIdParam, actor = null, req = null) => {
 };
 
 /**
- * Receptionist / Admin marks a user voucher as used.
+ * Shared atomic voucher redemption core for staff & named internal callers.
  */
-const useVoucher = async (actor, voucherIdParam, userIdParam, req) => {
-  if (actor) {
-    const actorRole = actor.role || actor.userType;
-    if (![ROLES.ADMIN, ROLES.RECEPTIONIST].includes(actorRole)) {
-      throw new ApiError(403, 'Chỉ Lễ tân hoặc Quản trị viên mới có quyền đánh dấu sử dụng voucher', 'FORBIDDEN_ROLE');
-    }
-  }
-
-  const paramId = parsePositiveInt(voucherIdParam, 'Voucher ID');
+const _executeVoucherRedemption = async ({
+  userVoucherId = null,
+  voucherId = null,
+  legacyId = null,
+  userIdParam,
+  actor,
+  auditReason = null,
+  req = null,
+}) => {
   const userId = parsePositiveInt(userIdParam, 'User ID');
-
   const user = await User.findOne({ id: userId }).lean();
   if (!user) {
     throw new ApiError(404, `Không tìm thấy người dùng #${userId}`);
   }
 
-  // Support both UserVoucher.id (sent by receptionist UI) and Voucher.id (legacy callers), scoped strictly by userId
-  let userVoucher = await UserVoucher.findOne({ id: paramId, userId });
-  if (!userVoucher) {
-    userVoucher = await UserVoucher.findOne({ voucherId: paramId, userId, used: false });
-  }
-  if (!userVoucher) {
-    userVoucher = await UserVoucher.findOne({ voucherId: paramId, userId });
+  let userVoucher = null;
+  let idLabel = '';
+
+  if (userVoucherId !== null && userVoucherId !== undefined && userVoucherId !== '') {
+    const parsedUvId = parsePositiveInt(userVoucherId, 'UserVoucher ID');
+    idLabel = `#${parsedUvId}`;
+    userVoucher = await UserVoucher.findOne({ id: parsedUvId, userId });
+  } else if (voucherId !== null && voucherId !== undefined && voucherId !== '') {
+    const parsedVId = parsePositiveInt(voucherId, 'Voucher ID');
+    idLabel = `#${parsedVId}`;
+    userVoucher = await UserVoucher.findOne({ voucherId: parsedVId, userId, used: false });
+    if (!userVoucher) {
+      userVoucher = await UserVoucher.findOne({ voucherId: parsedVId, userId });
+    }
+  } else {
+    const paramId = parsePositiveInt(legacyId, 'Voucher ID');
+    idLabel = `#${paramId}`;
+    logger.warn(
+      { caller: req?.originalUrl || 'service', paramId, userId },
+      '[voucher.service] DEPRECATED: ambiguous positional ID in useVoucher; pass explicit { userVoucherId } or { voucherId } instead',
+    );
+    userVoucher = await UserVoucher.findOne({ id: paramId, userId });
+    if (!userVoucher) {
+      userVoucher = await UserVoucher.findOne({ voucherId: paramId, userId, used: false });
+    }
+    if (!userVoucher) {
+      userVoucher = await UserVoucher.findOne({ voucherId: paramId, userId });
+    }
   }
 
   if (!userVoucher) {
@@ -469,7 +490,7 @@ const useVoucher = async (actor, voucherIdParam, userIdParam, req) => {
 
   const effectiveExpiry = voucher?.expiryDate || userVoucher.expiryDate;
   if (effectiveExpiry && new Date(effectiveExpiry).getTime() < now.getTime()) {
-    const label = voucher?.code || userVoucher.voucherCode || `#${paramId}`;
+    const label = voucher?.code || userVoucher.voucherCode || idLabel;
     throw new ApiError(400, `Voucher [${label}] đã hết hạn sử dụng`, 'VOUCHER_EXPIRED');
   }
 
@@ -483,20 +504,83 @@ const useVoucher = async (actor, voucherIdParam, userIdParam, req) => {
     throw new ApiError(400, `Người dùng #${userId} không sở hữu hoặc đã sử dụng voucher này`, 'VOUCHER_ALREADY_USED');
   }
 
-  if (actor) {
-    const codeLabel = voucher?.code || updatedUserVoucher.voucherCode || `#${updatedUserVoucher.voucherId || paramId}`;
-    await recordAudit({
+  const codeLabel = voucher?.code || updatedUserVoucher.voucherCode || `#${updatedUserVoucher.voucherId || idLabel}`;
+  await recordAudit({
+    actor,
+    action: AUDIT_ACTIONS.VOUCHER_REDEEM,
+    targetType: 'UserVoucher',
+    targetId: updatedUserVoucher.id,
+    reason: auditReason || `Sử dụng voucher [${codeLabel}] cho bệnh nhân #${userId} (${user.fullName})`,
+    changes: { after: { used: true, usedAt: updatedUserVoucher.usedAt } },
+    req,
+  });
+
+  return serializeUserVoucher(updatedUserVoucher, voucher, user);
+};
+
+/**
+ * Receptionist / Admin marks a user voucher as used (fail-closed RBAC).
+ * Accepts either explicit `{ userVoucherId }` / `{ voucherId }` or legacy single ID (deprecated).
+ */
+const useVoucher = async (actor, voucherTargetParam, userIdParam, req) => {
+  const actorRole = actor?.role || actor?.userType;
+  const actorId = actor?.id ?? actor?.userId;
+  if (!actor || !actorId || ![ROLES.ADMIN, ROLES.RECEPTIONIST].includes(actorRole)) {
+    throw new ApiError(403, 'Chỉ Lễ tân hoặc Quản trị viên mới có quyền đánh dấu sử dụng voucher', 'FORBIDDEN_ROLE');
+  }
+
+  if (voucherTargetParam && typeof voucherTargetParam === 'object' && !Array.isArray(voucherTargetParam)) {
+    const hasUvId = voucherTargetParam.userVoucherId !== undefined && voucherTargetParam.userVoucherId !== null && voucherTargetParam.userVoucherId !== '';
+    const hasVId = voucherTargetParam.voucherId !== undefined && voucherTargetParam.voucherId !== null && voucherTargetParam.voucherId !== '';
+    if (hasUvId && hasVId) {
+      throw new ApiError(400, 'Chỉ truyền một trong hai: userVoucherId hoặc voucherId', 'INVALID_VOUCHER_TARGET');
+    }
+    if (!hasUvId && !hasVId && (voucherTargetParam.legacyId === undefined || voucherTargetParam.legacyId === null || voucherTargetParam.legacyId === '')) {
+      throw new ApiError(400, 'Thiếu định danh voucher (userVoucherId hoặc voucherId)', 'INVALID_VOUCHER_TARGET');
+    }
+    return _executeVoucherRedemption({
+      userVoucherId: hasUvId ? voucherTargetParam.userVoucherId : null,
+      voucherId: hasVId ? voucherTargetParam.voucherId : null,
+      legacyId: !hasUvId && !hasVId ? voucherTargetParam.legacyId : null,
+      userIdParam,
       actor,
-      action: AUDIT_ACTIONS.VOUCHER_REDEEM,
-      targetType: 'UserVoucher',
-      targetId: updatedUserVoucher.id,
-      reason: `Sử dụng voucher [${codeLabel}] cho bệnh nhân #${userId} (${user.fullName})`,
-      changes: { after: { used: true, usedAt: updatedUserVoucher.usedAt } },
       req,
     });
   }
 
-  return serializeUserVoucher(updatedUserVoucher, voucher, user);
+  return _executeVoucherRedemption({
+    legacyId: voucherTargetParam,
+    userIdParam,
+    actor,
+    req,
+  });
+};
+
+/**
+ * Named internal path for automated system flows (never mounted directly as HTTP route).
+ */
+const useVoucherInternal = async ({
+  userVoucherId = null,
+  voucherId = null,
+  userId,
+  reason = 'Hệ thống đánh dấu sử dụng voucher nội bộ',
+  actor = null,
+  req = null,
+} = {}) => {
+  const hasUvId = userVoucherId !== undefined && userVoucherId !== null && userVoucherId !== '';
+  const hasVId = voucherId !== undefined && voucherId !== null && voucherId !== '';
+  if (hasUvId === hasVId) {
+    throw new ApiError(400, 'Đường nội bộ yêu cầu truyền chính xác một trong hai: userVoucherId hoặc voucherId', 'INVALID_VOUCHER_TARGET');
+  }
+
+  return _executeVoucherRedemption({
+    userVoucherId: hasUvId ? userVoucherId : null,
+    voucherId: hasVId ? voucherId : null,
+    userIdParam: userId,
+    actor: actor || { userId: 'SYSTEM', id: 'SYSTEM', role: 'SYSTEM' },
+    auditReason: reason,
+    req,
+  });
 };
 
 /**
@@ -738,6 +822,7 @@ module.exports = {
   getVoucherOwners,
   getUserVouchers,
   useVoucher,
+  useVoucherInternal,
   markVoucherUsedForUser: useVoucher,
   calculateVoucherDiscount,
   consumeVoucherForBooking,

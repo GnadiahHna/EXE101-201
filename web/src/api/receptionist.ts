@@ -215,7 +215,7 @@ export async function fetchUserVouchersForReception(userId: number): Promise<Use
   return pickArray(res.data).map(normalizeUserVoucher);
 }
 
-export async function redeemVoucherForUserReception(voucherId: number, userId: number): Promise<UserVoucher> {
-  const res = await http.post(`/vouchers/${voucherId}/use`, undefined, { params: { userId } });
+export async function redeemVoucherForUserReception(userVoucherId: number, userId: number): Promise<UserVoucher> {
+  const res = await http.post(`/vouchers/${userVoucherId}/use`, { userId, userVoucherId }, { params: { userId, userVoucherId } });
   return normalizeUserVoucher(pickObject(res.data));
 }
