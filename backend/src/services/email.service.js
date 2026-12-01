@@ -1,6 +1,12 @@
 const path = require('path');
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 const nodemailer = require('nodemailer');
+const { ensureHermeticTestEnv } = require('../config/testHermetic');
+
+if (process.env.NODE_ENV === 'test') {
+  ensureHermeticTestEnv();
+} else {
+  require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
+}
 const env = require('../config/env');
 
 let transporter = null;
@@ -22,12 +28,25 @@ const DEFAULT_ANTI_SPAM_HEADERS = {
 };
 
 function getTransporter() {
-  if (transporter) return transporter;
-
   const host = process.env.SMTP_HOST || env.smtpHost;
   const port = Number(process.env.SMTP_PORT || env.smtpPort || 587);
   const user = process.env.SMTP_USER || env.smtpUser;
   const pass = process.env.SMTP_PASS || env.smtpPass;
+
+  if (process.env.NODE_ENV === 'test') {
+    ensureHermeticTestEnv();
+    if (host && user && pass) {
+      return nodemailer.createTransport({
+        host,
+        port,
+        secure: port === 465,
+        auth: { user, pass },
+      });
+    }
+    return null;
+  }
+
+  if (transporter) return transporter;
 
   if (host && user && pass) {
     transporter = nodemailer.createTransport({
