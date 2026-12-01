@@ -1,8 +1,10 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const express = require('express');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const nodemailer = require('nodemailer');
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'bugfix_security_regression_jwt_secret_key_32chars';
@@ -18,8 +20,11 @@ const { createRateLimiter } = require('../src/middlewares/rateLimiter.middleware
 const { clock, setClock, createFakeClock, RealClock } = require('../src/services/clock.service');
 const { bookAppointment, cancelPatientAppointment } = require('../src/services/patientAppointment.service');
 const { feedbackService } = require('../src/services/feedback.service');
+const voucherService = require('../src/services/voucher.service');
+const emailService = require('../src/services/email.service');
+const logger = require('../src/utils/logger');
 const { signAccessToken } = require('../src/utils/jwt');
-const { ROLES, APPOINTMENT_STATUSES, FEEDBACK_STATUSES } = require('../src/constants/enums');
+const { ROLES, APPOINTMENT_STATUSES, FEEDBACK_STATUSES, AUDIT_ACTIONS } = require('../src/constants/enums');
 const {
   User,
   Specialty,
@@ -28,6 +33,7 @@ const {
   Feedback,
   Voucher,
   UserVoucher,
+  AuditLog,
 } = require('../src/models');
 
 let server;
@@ -326,7 +332,7 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
     assert.equal(resOwner.body.data.used, true);
   });
 
-  it('5. Security (iv): Doctor can only cancel/reschedule own appointments; targeting another doctor appointment returns 403', async () => {
+  it('5. Security (iv): Doctor can only cancel/reschedule own appointments; targeting another doctor appointment returns 404 (fix-3 parity)', async () => {
     const shiftA1 = await DoctorShift.create({
       id: 8301,
       doctorId: doctorA.id,
@@ -365,21 +371,21 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
       status: APPOINTMENT_STATUSES.CONFIRMED,
     });
 
-    // Doctor B cannot reschedule Doctor A's appointment -> 403
+    // Doctor B cannot reschedule Doctor A's appointment -> 404 (hides existence across doctors like fix-3)
     const resOtherResched = await apiRequest('PUT', `/appointments/reschedule/${apptDoctorA.id}`, {
       token: doctorBToken,
       body: { newShiftId: shiftA2.id, reason: 'Bac si khac doi ho' },
     });
-    assert.equal(resOtherResched.status, 403);
-    assert.equal(resOtherResched.body.error?.code, 'FORBIDDEN_DOCTOR_APPOINTMENT');
+    assert.equal(resOtherResched.status, 404);
+    assert.equal(resOtherResched.body.error?.code, 'APPOINTMENT_NOT_FOUND');
 
-    // Doctor B cannot cancel Doctor A's appointment -> 403
+    // Doctor B cannot cancel Doctor A's appointment -> 404
     const resOtherCancel = await apiRequest('PUT', `/appointments/cancel/${apptDoctorA.id}`, {
       token: doctorBToken,
       body: { reason: 'Bac si khac huy ho' },
     });
-    assert.equal(resOtherCancel.status, 403);
-    assert.equal(resOtherCancel.body.error?.code, 'FORBIDDEN_DOCTOR_APPOINTMENT');
+    assert.equal(resOtherCancel.status, 404);
+    assert.equal(resOtherCancel.body.error?.code, 'APPOINTMENT_NOT_FOUND');
 
     // Doctor A can reschedule their OWN appointment -> 200
     const resOwnResched = await apiRequest('PUT', `/appointments/reschedule/${apptDoctorA.id}`, {
@@ -390,7 +396,7 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
     const newApptId = resOwnResched.body.data?.id;
     assert.ok(newApptId, 'Reschedule response must return new appointment id');
 
-    // Doctor A can cancel their OWN appointment -> 200, and Doctor B calling cancel even on CANCELLED gets 403
+    // Doctor A can cancel their OWN appointment -> 200, and Doctor B calling cancel even on CANCELLED gets 404
     const resOwnCancel = await apiRequest('PUT', `/appointments/cancel/${newApptId}`, {
       token: doctorAToken,
       body: { reason: 'Bac si chinh chu huy lich' },
@@ -401,6 +407,277 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
       token: doctorBToken,
       body: { reason: 'Thu truy cap idempotent lich nguoi khac' },
     });
-    assert.equal(resOtherCancelCompleted.status, 403);
+    assert.equal(resOtherCancelCompleted.status, 404);
+    assert.equal(resOtherCancelCompleted.body.error?.code, 'APPOINTMENT_NOT_FOUND');
+  });
+
+  it('6. Voucher (1a, 1b, 1c): fail-closed actor check, named internal path, enable=false check, explicit IDs prevent UserVoucher.id==Voucher.id collision, deprecated positional warning', async () => {
+    const futureExpiry = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+
+    // Voucher A & Voucher B setup where UserVoucher #9200 (Voucher A) shares numeric id 9200 with Voucher B (id: 9200)!
+    const voucherA = await Voucher.create({
+      id: 9201,
+      code: 'COLLIDE_A_9201',
+      name: 'Voucher A Target',
+      discountValue: 40000,
+      type: 'SERVICE_TICKET',
+      enable: true,
+      expiryDate: futureExpiry,
+    });
+    const voucherB = await Voucher.create({
+      id: 9200,
+      code: 'COLLIDE_B_9200',
+      name: 'Voucher B Colliding Template ID',
+      discountValue: 75000,
+      type: 'SERVICE_TICKET',
+      enable: true,
+      expiryDate: futureExpiry,
+    });
+    const disabledVoucher = await Voucher.create({
+      id: 9250,
+      code: 'DISABLED_V_9250',
+      name: 'Disabled Voucher',
+      discountValue: 50000,
+      type: 'SERVICE_TICKET',
+      enable: false,
+      expiryDate: futureExpiry,
+    });
+
+    const uvA = await UserVoucher.create({
+      id: 9200, // collides with voucherB.id!
+      voucherId: voucherA.id,
+      userId: patientA.id,
+      voucherCode: voucherA.code,
+      voucherName: voucherA.name,
+      discountValue: voucherA.discountValue,
+      type: voucherA.type,
+      expiryDate: voucherA.expiryDate,
+      used: false,
+    });
+    const uvB = await UserVoucher.create({
+      id: 9299,
+      voucherId: voucherB.id,
+      userId: patientA.id,
+      voucherCode: voucherB.code,
+      voucherName: voucherB.name,
+      discountValue: voucherB.discountValue,
+      type: voucherB.type,
+      expiryDate: voucherB.expiryDate,
+      used: false,
+    });
+    const uvDisabled = await UserVoucher.create({
+      id: 9251,
+      voucherId: disabledVoucher.id,
+      userId: patientA.id,
+      voucherCode: disabledVoucher.code,
+      voucherName: disabledVoucher.name,
+      discountValue: disabledVoucher.discountValue,
+      type: disabledVoucher.type,
+      expiryDate: disabledVoucher.expiryDate,
+      used: false,
+    });
+    const uvInternal = await UserVoucher.create({
+      id: 9260,
+      voucherId: voucherA.id,
+      userId: patientA.id,
+      voucherCode: voucherA.code,
+      voucherName: voucherA.name,
+      discountValue: voucherA.discountValue,
+      type: voucherA.type,
+      expiryDate: voucherA.expiryDate,
+      used: false,
+    });
+    const uvDeprecated = await UserVoucher.create({
+      id: 9261,
+      voucherId: voucherA.id,
+      userId: patientA.id,
+      voucherCode: voucherA.code,
+      voucherName: voucherA.name,
+      discountValue: voucherA.discountValue,
+      type: voucherA.type,
+      expiryDate: voucherA.expiryDate,
+      used: false,
+    });
+
+    // (1a) Fail-closed when actor is missing / invalid / non-staff role
+    await assert.rejects(
+      () => voucherService.useVoucher(null, { userVoucherId: uvA.id }, patientA.id),
+      (err) => err?.statusCode === 403 && err?.code === 'FORBIDDEN_ROLE',
+    );
+    await assert.rejects(
+      () => voucherService.useVoucher({}, { userVoucherId: uvA.id }, patientA.id),
+      (err) => err?.statusCode === 403 && err?.code === 'FORBIDDEN_ROLE',
+    );
+    await assert.rejects(
+      () => voucherService.useVoucher(patientA, { userVoucherId: uvA.id }, patientA.id),
+      (err) => err?.statusCode === 403 && err?.code === 'FORBIDDEN_ROLE',
+    );
+
+    // Named internal path works with explicit target and records SYSTEM audit; rejects ambiguous dual IDs
+    await assert.rejects(
+      () => voucherService.useVoucherInternal({ userVoucherId: uvInternal.id, voucherId: voucherA.id, userId: patientA.id }),
+      (err) => err?.statusCode === 400 && err?.code === 'INVALID_VOUCHER_TARGET',
+    );
+    const internalRedeemed = await voucherService.useVoucherInternal({
+      userVoucherId: uvInternal.id,
+      userId: patientA.id,
+      reason: 'System test internal redemption',
+    });
+    assert.equal(internalRedeemed.used, true);
+    const sysAudit = await AuditLog.findOne({ action: AUDIT_ACTIONS.VOUCHER_REDEEM, targetId: uvInternal.id }).lean();
+    assert.equal(sysAudit?.actorId, 'SYSTEM');
+
+    // (1b) Schema field `enable: false` blocks redemption with 400 VOUCHER_DISABLED
+    const resDisabled = await apiRequest('POST', `/vouchers/${uvDisabled.id}/use?userId=${patientA.id}&userVoucherId=${uvDisabled.id}`, {
+      token: receptionistToken,
+    });
+    assert.equal(resDisabled.status, 400);
+    assert.equal(resDisabled.body.error?.code, 'VOUCHER_DISABLED');
+
+    // (1c) ID collision: UserVoucher.id === 9200 (Voucher A) vs Voucher.id === 9200 (Voucher B) on SAME user
+    // Passing explicit voucherId=9200 must redeem uvB (Voucher B) and NEVER touch uvA #9200!
+    const resExplicitVoucher = await apiRequest('POST', `/vouchers/9200/use?userId=${patientA.id}&voucherId=9200`, {
+      token: receptionistToken,
+    });
+    assert.equal(resExplicitVoucher.status, 200);
+    assert.equal(resExplicitVoucher.body.data.id, uvB.id);
+    assert.equal(resExplicitVoucher.body.data.voucherId, voucherB.id);
+    assert.equal((await UserVoucher.findOne({ id: uvA.id }).lean()).used, false, 'uvA must NOT be touched when voucherId=9200');
+
+    // Passing explicit userVoucherId=9200 must redeem uvA #9200 (Voucher A)
+    const resExplicitUv = await apiRequest('POST', `/vouchers/9200/use?userId=${patientA.id}&userVoucherId=9200`, {
+      token: receptionistToken,
+    });
+    assert.equal(resExplicitUv.status, 200);
+    assert.equal(resExplicitUv.body.data.id, uvA.id);
+    assert.equal(resExplicitUv.body.data.voucherId, voucherA.id);
+
+    // Deprecated positional single-ID call still succeeds for backwards compatibility and logs DEPRECATED warning
+    const warnCalls = [];
+    const origWarn = logger.warn.bind(logger);
+    logger.warn = (...warnArgs) => {
+      warnCalls.push(warnArgs);
+      return origWarn(...warnArgs);
+    };
+    try {
+      const legacyResult = await voucherService.useVoucher(receptionist, uvDeprecated.id, patientA.id);
+      assert.equal(legacyResult.used, true);
+      assert.ok(
+        warnCalls.some((args) => args.some((a) => typeof a === 'string' && a.includes('DEPRECATED'))),
+        'Positional single-ID call must emit DEPRECATED warning log',
+      );
+    } finally {
+      logger.warn = origWarn;
+    }
+  });
+
+  it('7. Hermetic test environment (3): scrubs real secret env vars and blocks external HTTP fetch & SMTP email sends', async () => {
+    assert.equal(process.env.NODE_ENV, 'test');
+    assert.equal(process.env.SMTP_HOST, undefined);
+    assert.equal(process.env.SMTP_USER, undefined);
+    assert.equal(process.env.SMTP_PASS, undefined);
+    assert.equal(process.env.GOOGLE_CLIENT_ID, undefined);
+    assert.equal(process.env.FACEBOOK_CLIENT_ID, undefined);
+    assert.equal(process.env.GEMINI_API_KEY_EVAL, undefined);
+    assert.equal(process.env.ADMIN_BOOTSTRAP_SECRET, undefined);
+
+    // Fake placeholders must be non-real deterministic test values
+    assert.equal(process.env.VNP_TMN_CODE, 'HERMETIC_TMN_CODE');
+    assert.equal(process.env.GEMINI_API_KEY, 'hermetic-dummy-gemini-key');
+
+    // Deliberate external HTTP fetch must be blocked while loopback works
+    await assert.rejects(
+      () => fetch('https://example.com/should-be-blocked'),
+      (err) => err?.code === 'ERR_HERMETIC_NETWORK_BLOCKED',
+    );
+
+    // Deliberate nodemailer SMTP sendMail must be blocked
+    const fakeTransport = nodemailer.createTransport({
+      host: 'smtp.example.com',
+      port: 587,
+      auth: { user: 'real@example.com', pass: 'secret' },
+    });
+    await assert.rejects(
+      () => fakeTransport.sendMail({ to: 'patient@example.com', subject: 'Blocked', text: 'Should fail' }),
+      (err) => err?.code === 'ERR_HERMETIC_EMAIL_BLOCKED',
+    );
+
+    // Deliberate emailService.sendGenericEmail when SMTP env vars are populated in test must also be blocked
+    process.env.SMTP_HOST = 'smtp.example.com';
+    process.env.SMTP_USER = 'test-smtp-user';
+    process.env.SMTP_PASS = 'test-smtp-pass';
+    try {
+      await assert.rejects(
+        () => emailService.sendGenericEmail({ to: 'patient@example.com', subject: 'Blocked', text: 'Test' }),
+        (err) => err?.code === 'ERR_HERMETIC_EMAIL_BLOCKED',
+      );
+    } finally {
+      delete process.env.SMTP_HOST;
+      delete process.env.SMTP_USER;
+      delete process.env.SMTP_PASS;
+    }
+  });
+
+  it('8. Deployment TRUST_PROXY (4): TRUST_PROXY=1 resolves client req.ip & separates rate limits; prod warns when X-Forwarded-For arrives with TRUST_PROXY=false', async () => {
+    const cfgTrustOne = new ConfigService({ TRUST_PROXY: '1' });
+    assert.equal(cfgTrustOne.trustProxy, 1);
+
+    const proxyApp = express();
+    proxyApp.set('trust proxy', cfgTrustOne.trustProxy);
+    const perClientLimiter = createRateLimiter({ windowMs: 60000, max: 1 });
+    proxyApp.get('/whoami', perClientLimiter, (req, res) => {
+      res.json({ ip: req.ip });
+    });
+
+    const proxyServer = await new Promise((resolve) => {
+      const s = proxyApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const port = proxyServer.address().port;
+      const url = `http://127.0.0.1:${port}/whoami`;
+
+      const resClientA1 = await fetch(url, {
+        headers: { 'X-Forwarded-For': '198.51.100.42', 'x-test-rate-limit': '1' },
+      });
+      assert.equal(resClientA1.status, 200);
+      assert.equal((await resClientA1.json()).ip, '198.51.100.42');
+
+      const resClientB1 = await fetch(url, {
+        headers: { 'X-Forwarded-For': '203.0.113.9', 'x-test-rate-limit': '1' },
+      });
+      assert.equal(resClientB1.status, 200);
+      assert.equal((await resClientB1.json()).ip, '203.0.113.9');
+
+      // Second request from 198.51.100.42 hits limiter separately from 203.0.113.9
+      const resClientA2 = await fetch(url, {
+        headers: { 'X-Forwarded-For': '198.51.100.42', 'x-test-rate-limit': '1' },
+      });
+      assert.equal(resClientA2.status, 429);
+    } finally {
+      await new Promise((resolve) => proxyServer.close(resolve));
+    }
+
+    // Production warning when X-Forwarded-For arrives while main app has TRUST_PROXY=false
+    const warnCalls = [];
+    const origWarn = logger.warn.bind(logger);
+    const savedNodeEnv = process.env.NODE_ENV;
+    logger.warn = (...warnArgs) => {
+      warnCalls.push(warnArgs);
+      return origWarn(...warnArgs);
+    };
+    app.locals.__resetUntrustedProxyWarning();
+    process.env.NODE_ENV = 'production';
+    try {
+      await apiRequest('GET', '/', {
+        headers: { 'X-Forwarded-For': '198.51.100.55' },
+      });
+      const hitWarn = warnCalls.find((args) =>
+        args.some((a) => typeof a === 'object' && a?.event === 'X_FORWARDED_FOR_WITH_TRUST_PROXY_OFF'),
+      );
+      assert.ok(hitWarn, 'Production mode with TRUST_PROXY=false and X-Forwarded-For must emit warning');
+    } finally {
+      process.env.NODE_ENV = savedNodeEnv;
+      logger.warn = origWarn;
+    }
   });
 });
