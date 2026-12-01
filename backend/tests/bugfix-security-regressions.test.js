@@ -1,4 +1,4 @@
-﻿const { describe, it, before, after } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const mongoose = require('mongoose');
@@ -324,5 +324,83 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
     });
     assert.equal(resOwner.status, 200);
     assert.equal(resOwner.body.data.used, true);
+  });
+
+  it('5. Security (iv): Doctor can only cancel/reschedule own appointments; targeting another doctor appointment returns 403', async () => {
+    const shiftA1 = await DoctorShift.create({
+      id: 8301,
+      doctorId: doctorA.id,
+      date: '2099-12-10',
+      shift: 'MORNING',
+      startTime: '08:00',
+      endTime: '12:00',
+      status: 'ACTIVE',
+      slots: [
+        { id: 1, slotNumber: 1, startTime: '08:00', endTime: '08:30', status: 'BOOKED', bookingRef: 'DOCOWN1' },
+      ],
+    });
+    const shiftA2 = await DoctorShift.create({
+      id: 8302,
+      doctorId: doctorA.id,
+      date: '2099-12-11',
+      shift: 'MORNING',
+      startTime: '08:00',
+      endTime: '12:00',
+      status: 'ACTIVE',
+      slots: [
+        { id: 1, slotNumber: 1, startTime: '08:00', endTime: '08:30', status: 'AVAILABLE', bookingRef: null },
+      ],
+    });
+
+    const apptDoctorA = await Appointment.create({
+      id: 8401,
+      appointmentNo: 'DOCOWN1',
+      patientId: patientA.id,
+      doctorId: doctorA.id,
+      specialtyId: specialty1.id,
+      shiftId: shiftA1.id,
+      slotIds: [1],
+      appointmentDate: shiftA1.date,
+      appointmentTime: '08:00',
+      status: APPOINTMENT_STATUSES.CONFIRMED,
+    });
+
+    // Doctor B cannot reschedule Doctor A's appointment -> 403
+    const resOtherResched = await apiRequest('PUT', `/appointments/reschedule/${apptDoctorA.id}`, {
+      token: doctorBToken,
+      body: { newShiftId: shiftA2.id, reason: 'Bac si khac doi ho' },
+    });
+    assert.equal(resOtherResched.status, 403);
+    assert.equal(resOtherResched.body.error?.code, 'FORBIDDEN_DOCTOR_APPOINTMENT');
+
+    // Doctor B cannot cancel Doctor A's appointment -> 403
+    const resOtherCancel = await apiRequest('PUT', `/appointments/cancel/${apptDoctorA.id}`, {
+      token: doctorBToken,
+      body: { reason: 'Bac si khac huy ho' },
+    });
+    assert.equal(resOtherCancel.status, 403);
+    assert.equal(resOtherCancel.body.error?.code, 'FORBIDDEN_DOCTOR_APPOINTMENT');
+
+    // Doctor A can reschedule their OWN appointment -> 200
+    const resOwnResched = await apiRequest('PUT', `/appointments/reschedule/${apptDoctorA.id}`, {
+      token: doctorAToken,
+      body: { newShiftId: shiftA2.id, reason: 'Bac si chinh chu doi lich' },
+    });
+    assert.equal(resOwnResched.status, 200);
+    const newApptId = resOwnResched.body.data?.id;
+    assert.ok(newApptId, 'Reschedule response must return new appointment id');
+
+    // Doctor A can cancel their OWN appointment -> 200, and Doctor B calling cancel even on CANCELLED gets 403
+    const resOwnCancel = await apiRequest('PUT', `/appointments/cancel/${newApptId}`, {
+      token: doctorAToken,
+      body: { reason: 'Bac si chinh chu huy lich' },
+    });
+    assert.equal(resOwnCancel.status, 200);
+
+    const resOtherCancelCompleted = await apiRequest('PUT', `/appointments/cancel/${newApptId}`, {
+      token: doctorBToken,
+      body: { reason: 'Thu truy cap idempotent lich nguoi khac' },
+    });
+    assert.equal(resOtherCancelCompleted.status, 403);
   });
 });
