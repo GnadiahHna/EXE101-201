@@ -267,4 +267,62 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
       else process.env.ADMIN_BOOTSTRAP_REQUIRE_SECRET = savedRequireSecret;
     }
   });
+
+  it('4. Security (iii): useVoucher rejects IDOR with 404 on BOTH Voucher.id and UserVoucher.id branches when user does not own voucher', async () => {
+    const voucherA = await Voucher.create({
+      id: 9010,
+      code: 'IDOR_VOUCHER_A',
+      name: 'Voucher cua A',
+      discountValue: 50000,
+      type: 'SERVICE_TICKET',
+      enable: true,
+      expiryDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    });
+    // Also create a second voucher whose Voucher.id matches UserVoucher.id below to prove Branch 1 + Branch 2 both enforce userId
+    await Voucher.create({
+      id: 9101,
+      code: 'IDOR_DECOY_9101',
+      name: 'Decoy Voucher 9101',
+      discountValue: 10000,
+      type: 'SERVICE_TICKET',
+      enable: true,
+      expiryDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    });
+
+    const uvA = await UserVoucher.create({
+      id: 9101,
+      voucherId: voucherA.id,
+      userId: patientA.id,
+      voucherCode: voucherA.code,
+      voucherName: voucherA.name,
+      discountValue: voucherA.discountValue,
+      type: voucherA.type,
+      expiryDate: voucherA.expiryDate,
+      used: false,
+    });
+
+    // Branch 1 IDOR: UserVoucher.id (9101) owned by A, targeted for userId = B -> 404
+    const resBranch1 = await apiRequest('POST', `/vouchers/${uvA.id}/use?userId=${patientB.id}`, {
+      token: receptionistToken,
+    });
+    assert.equal(resBranch1.status, 404);
+    assert.equal(resBranch1.body.error?.code, 'VOUCHER_NOT_FOUND');
+
+    // Branch 2 IDOR: Voucher.id (9010) owned by A, targeted for userId = B -> 404
+    const resBranch2 = await apiRequest('POST', `/vouchers/${voucherA.id}/use?userId=${patientB.id}`, {
+      token: receptionistToken,
+    });
+    assert.equal(resBranch2.status, 404);
+    assert.equal(resBranch2.body.error?.code, 'VOUCHER_NOT_FOUND');
+
+    // A's voucher remains untouched, and succeeds for A
+    const stillUnused = await UserVoucher.findOne({ id: uvA.id }).lean();
+    assert.equal(stillUnused.used, false);
+
+    const resOwner = await apiRequest('POST', `/vouchers/${uvA.id}/use?userId=${patientA.id}`, {
+      token: receptionistToken,
+    });
+    assert.equal(resOwner.status, 200);
+    assert.equal(resOwner.body.data.used, true);
+  });
 });
