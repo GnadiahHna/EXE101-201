@@ -362,8 +362,8 @@ Quy tắc chấm: mỗi hạng mục gắn tên test hoặc dòng code làm bằ
 ### 6.6. Trạng thái Git
 
 - **2 nhánh local (CHƯA push, CHƯA merge):**
-  - `feat/ai-receptionist` (trên `exe/main` `12286fb`): AI Lễ tân 24/7 + Scope Gate 3 mức + Generalized Sanitizer + Active Learning Scope Misses.
-  - `fix/stale-tests` (cắt riêng từ `exe/main` `12286fb`, commit `3cf2c1b`): Sửa toàn bộ 23 suite cũ lỗi sẵn & lỗi đồng hồ/voucher/rate-limiter/concurrency, bật full `npm test` trên `.github/workflows/ci.yml` (`46/46` file, `443/443` subtest pass, `0` fail).
+  - `fix/stale-tests` (cắt từ `exe/main` `12286fb`, commit `9484b89`): Tách 2 nhóm commit `(a)` 27 suite test cũ/cô lập DB + CI `npm test` + tài liệu, và `(b)` 5 lỗi `src/` (1 commit/lỗi kèm test chứng minh): `clock.now()` ở `patientAppointment` & `feedback`, `trustProxy=false` + `x-test-rate-limit` chỉ có hiệu lực ở `NODE_ENV==='test'`, `useVoucher` IDOR `404` ở cả 2 nhánh ID, `Doctor` chỉ hủy/đổi lịch của chính mình (`403`). Đạt `47/47` file (`448/448` subtest, `0 fail`).
+  - `feat/ai-receptionist` (đã rebase lên `fix/stale-tests` `9484b89`): AI Lễ tân 24/7 + Scope Gate 3 mức + Generalized Sanitizer + Active Learning `scope_misses` + dev set `scope-dev.json` & `--heldout-file` ngoài repo. Đạt `51/51` file (`496/496` subtest, `0 fail`).
 
 ---
 
