@@ -211,4 +211,60 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
       setClock(new RealClock());
     }
   });
+
+  it('3. Security (i & ii): x-test-rate-limit is ignored in production; trust proxy is OFF by default and X-Forwarded-For does not change limiter key', async () => {
+    assert.equal(new ConfigService({}).trustProxy, false);
+    assert.equal(new ConfigService({ TRUST_PROXY: '' }).trustProxy, false);
+    assert.equal(new ConfigService({ TRUST_PROXY: 'false' }).trustProxy, false);
+    assert.equal(new ConfigService({ TRUST_PROXY: 'loopback' }).trustProxy, 'loopback');
+    assert.equal(app.get('trust proxy'), false);
+
+    const savedNodeEnv = process.env.NODE_ENV;
+    const savedRequireSecret = process.env.ADMIN_BOOTSTRAP_REQUIRE_SECRET;
+    process.env.NODE_ENV = 'production';
+    process.env.ADMIN_BOOTSTRAP_REQUIRE_SECRET = 'true';
+
+    try {
+      // (i) Unit proof on createRateLimiter in production mode: x-test-rate-limit omitted or set is always counted
+      const limiter = createRateLimiter({ windowMs: 60000, max: 2, keyGenerator: () => 'prod-key' });
+      const headerStore = {};
+      const mockRes = { setHeader: (k, v) => { headerStore[k] = v; } };
+
+      limiter({ headers: {} }, mockRes, () => {});
+      limiter({ headers: { 'x-test-rate-limit': '0' } }, mockRes, () => {});
+      assert.throws(
+        () => limiter({ headers: { 'x-test-rate-limit': '1' } }, mockRes, () => {}),
+        (err) => err?.statusCode === 429 && err?.code === 'RATE_LIMIT_EXCEEDED',
+      );
+      assert.ok(Number(headerStore['Retry-After']) >= 1);
+
+      // (ii) HTTP integration proof in production mode with TRUST_PROXY off:
+      // 5 requests with distinct spoofed X-Forwarded-For headers must still hit the same socket IP key -> 6th returns 429
+      for (let i = 1; i <= 5; i += 1) {
+        const res = await apiRequest('POST', '/auth/register-admin', {
+          headers: {
+            'X-Forwarded-For': `203.0.113.${i}`,
+            'x-test-rate-limit': '1',
+          },
+          body: { fullName: 'Blocked', email: `blocked${i}@bugfix.test`, password: 'Password@123' },
+        });
+        assert.equal(res.status, 403);
+      }
+
+      const sixth = await apiRequest('POST', '/auth/register-admin', {
+        headers: {
+          'X-Forwarded-For': '198.51.100.77',
+          'x-test-rate-limit': '0',
+        },
+        body: { fullName: 'Blocked 6', email: 'blocked6@bugfix.test', password: 'Password@123' },
+      });
+      assert.equal(sixth.status, 429);
+      assert.equal(sixth.body.error?.code, 'ADMIN_REGISTER_RATE_LIMITED');
+      assert.ok(sixth.headers.get('retry-after'));
+    } finally {
+      process.env.NODE_ENV = savedNodeEnv;
+      if (savedRequireSecret === undefined) delete process.env.ADMIN_BOOTSTRAP_REQUIRE_SECRET;
+      else process.env.ADMIN_BOOTSTRAP_REQUIRE_SECRET = savedRequireSecret;
+    }
+  });
 });
