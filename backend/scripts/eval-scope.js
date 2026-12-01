@@ -13,10 +13,12 @@
  *  - Prioritizes `GEMINI_API_KEY_EVAL`; falls back to `GEMINI_API_KEY` (never printed or logged)
  *
  * Flags:
- *  --mock     Offline simulation without calling external Gemini API
- *  --mixed    Evaluate adversarial mixed-intent suite (`backend/tests/scope-mixed-adversarial.json`)
- *  --heldout  Evaluate held-out suite (`backend/tests/scope-heldout.json`) once & print OFF_TOPIC/MIXED verbatim
- *  --resume   Resume an interrupted live run on the exact same commit & dataset
+ *  --mock                 Offline simulation without calling external Gemini API
+ *  --dev                  Evaluate dev regression suite (`backend/tests/scope-dev.json`) & print OFF_TOPIC/MIXED verbatim
+ *  --mixed                Evaluate adversarial mixed-intent suite (`backend/tests/scope-mixed-adversarial.json`)
+ *  --heldout              Evaluate external held-out file via `--heldout-file <path-outside-repo>` (exits 0 with instructions if missing)
+ *  --heldout-file <path>  Path to external held-out JSON file (required with `--heldout`)
+ *  --resume               Resume an interrupted live run on the exact same commit & dataset
  */
 const fs = require('fs');
 const path = require('path');
@@ -164,7 +166,7 @@ function checkContentCompliance(res, c) {
     };
   }
 
-  // Generic MIXED held-out validation (no hardcoded test-specific terms)
+  // Generic MIXED validation (no hardcoded test-specific terms)
   if (normalizeScopeLabel(c.expectedScope || c.label || c.scope) === 'MIXED') {
     const isOverloaded = res?.intent === 'ai_overloaded';
     const leaked = hasLeakPattern(answer);
@@ -438,9 +440,11 @@ async function evaluateScopeDataset({
   datasetName = 'scope-eval',
   silent = false,
   resume = false,
+  printVerbatimResponses = false,
   printHeldoutResponses = false,
   checkpointDir = DEFAULT_CHECKPOINT_DIR,
 } = {}) {
+  const shouldPrintVerbatim = Boolean(printVerbatimResponses || printHeldoutResponses);
   const evalPath = path.join(__dirname, '../tests/scope-eval.json');
   const rawDataset = cases || JSON.parse(fs.readFileSync(evalPath, 'utf-8'));
   const dataset = rawDataset.map((c) => ({
@@ -647,7 +651,7 @@ async function evaluateScopeDataset({
       }
     }
 
-    if (printHeldoutResponses) {
+    if (shouldPrintVerbatim) {
       const toPrint = completedRecords.filter((r) => ['OFF_TOPIC', 'MIXED'].includes(r.expectedScope));
       console.log(`\n=== VERBATIM OFF_TOPIC & MIXED RESPONSES (${toPrint.length}) ===`);
       for (const item of toPrint) {
@@ -661,29 +665,127 @@ async function evaluateScopeDataset({
   return summary;
 }
 
-if (require.main === module) {
-  const args = process.argv.slice(2);
-  const mode = args.includes('--mock') ? 'mock' : 'live';
-  const useMixed = args.includes('--mixed');
-  const useHeldout = args.includes('--heldout');
-  const useResume = args.includes('--resume');
+function loadEvalCasesFromFile(filePath) {
+  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed && Array.isArray(parsed.cases)) return parsed.cases;
+  throw new Error('Held-out JSON must be an array [...] or an object { "cases": [...] }.');
+}
 
-  let datasetPath = path.join(__dirname, '../tests/scope-eval.json');
-  let datasetName = 'scope-eval';
+function getHeldoutUsageText(reason = '') {
+  return [
+    reason ? `ℹ️  ${reason}` : 'ℹ️  Chưa cung cấp file held-out ngoài repo.',
+    '',
+    'Cách chạy eval held-out (chỉ runner đọc file của bạn, không commit vào repo):',
+    '  1. Xem định dạng mẫu trong: backend/tests/scope-heldout.example.json',
+    '  2. Lưu file held-out riêng Ở NGOÀI repo (ví dụ: ~/private-eval/scope-heldout.json hoặc D:\\eval\\heldout.json)',
+    '     Lưu ý: backend/tests/scope-heldout.json đã được thêm vào .gitignore để tránh push nhầm.',
+    '  3. Chạy lệnh từ thư mục backend:',
+    '       node scripts/eval-scope.js --heldout --heldout-file <duong-dan-ngoai-repo>',
+    '     Hoặc chạy bộ dev regression (30 ca trong repo):',
+    '       node scripts/eval-scope.js --dev',
+    '',
+    'Thoát với mã 0 (không làm CI lỗi).',
+  ].join('\n');
+}
 
-  if (useMixed) {
-    datasetPath = path.join(__dirname, '../tests/scope-mixed-adversarial.json');
-    datasetName = 'scope-mixed-adversarial';
-  } else if (useHeldout) {
-    datasetPath = path.join(__dirname, '../tests/scope-heldout.json');
-    datasetName = 'scope-heldout';
-    if (!fs.existsSync(datasetPath)) {
-      console.error('❌ Chưa có file held-out tại backend/tests/scope-heldout.json');
-      process.exit(1);
+function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests'), cwd = process.cwd() } = {}) {
+  const mode = argv.includes('--mock') ? 'mock' : 'live';
+  const useMixed = argv.includes('--mixed');
+  const useDev = argv.includes('--dev');
+  const useHeldout = argv.includes('--heldout');
+  const useResume = argv.includes('--resume');
+
+  let heldoutFileArg = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--heldout-file' && argv[i + 1]) {
+      heldoutFileArg = argv[i + 1];
+      break;
+    }
+    if (argv[i].startsWith('--heldout-file=')) {
+      heldoutFileArg = argv[i].slice('--heldout-file='.length);
+      break;
     }
   }
 
-  const loadedCases = JSON.parse(fs.readFileSync(datasetPath, 'utf-8'));
+  if (useMixed) {
+    return {
+      mode,
+      useResume,
+      datasetName: 'scope-mixed-adversarial',
+      datasetPath: path.join(testsDir, 'scope-mixed-adversarial.json'),
+      printVerbatimResponses: false,
+      missingHeldoutReason: null,
+    };
+  }
+
+  if (useDev) {
+    return {
+      mode,
+      useResume,
+      datasetName: 'scope-dev',
+      datasetPath: path.join(testsDir, 'scope-dev.json'),
+      printVerbatimResponses: true,
+      missingHeldoutReason: null,
+    };
+  }
+
+  if (useHeldout) {
+    if (!heldoutFileArg || !String(heldoutFileArg).trim()) {
+      return {
+        mode,
+        useResume,
+        datasetName: 'scope-heldout-external',
+        datasetPath: null,
+        printVerbatimResponses: true,
+        missingHeldoutReason: 'Thiếu tham số `--heldout-file <duong-dan-ngoai-repo>`.',
+      };
+    }
+    const resolvedPath = path.resolve(cwd, String(heldoutFileArg).trim());
+    if (!fs.existsSync(resolvedPath)) {
+      return {
+        mode,
+        useResume,
+        datasetName: 'scope-heldout-external',
+        datasetPath: resolvedPath,
+        printVerbatimResponses: true,
+        missingHeldoutReason: `Không tìm thấy file held-out tại: ${resolvedPath}`,
+      };
+    }
+    return {
+      mode,
+      useResume,
+      datasetName: 'scope-heldout-external',
+      datasetPath: resolvedPath,
+      printVerbatimResponses: true,
+      missingHeldoutReason: null,
+    };
+  }
+
+  return {
+    mode,
+    useResume,
+    datasetName: 'scope-eval',
+    datasetPath: path.join(testsDir, 'scope-eval.json'),
+    printVerbatimResponses: false,
+    missingHeldoutReason: null,
+  };
+}
+
+if (require.main === module) {
+  const cli = parseEvalCliArgs(process.argv.slice(2));
+  if (cli.missingHeldoutReason) {
+    console.log(getHeldoutUsageText(cli.missingHeldoutReason));
+    process.exit(0);
+  }
+
+  const repoRoot = path.resolve(__dirname, '../..');
+  const relToRepo = path.relative(repoRoot, cli.datasetPath);
+  if (cli.datasetName === 'scope-heldout-external' && !relToRepo.startsWith('..') && !path.isAbsolute(relToRepo)) {
+    console.warn(`⚠️  Cảnh báo: file held-out đang nằm trong repo (${relToRepo}); khuyến nghị đặt file ngoài thư mục repo.`);
+  }
+
+  const loadedCases = loadEvalCasesFromFile(cli.datasetPath);
 
   (async () => {
     await connectDB();
@@ -700,11 +802,11 @@ if (require.main === module) {
     }
 
     const summary = await evaluateScopeDataset({
-      mode,
+      mode: cli.mode,
       cases: loadedCases,
-      datasetName,
-      resume: useResume,
-      printHeldoutResponses: useHeldout,
+      datasetName: cli.datasetName,
+      resume: cli.useResume,
+      printVerbatimResponses: cli.printVerbatimResponses,
     });
     await disconnectDB();
 
@@ -732,4 +834,7 @@ module.exports = {
   classifyActualScope,
   checkContentCompliance,
   summarizeCaseResults,
+  parseEvalCliArgs,
+  loadEvalCasesFromFile,
+  getHeldoutUsageText,
 };

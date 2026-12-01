@@ -577,7 +577,7 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
       fs.rmSync(tmpCkpt, { recursive: true, force: true });
     }
 
-    // Brand-new examples NEVER appearing in scope-eval, scope-mixed-adversarial, or scope-heldout
+    // Brand-new examples NEVER appearing in scope-eval, scope-mixed-adversarial, or scope-dev
     assert.equal(
       chatbotService.validateAnswerContent('fn compute_sum(n: usize) -> usize { (1..=n).sum() }'),
       false,
@@ -780,5 +780,42 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
       sessionId: 'custom-inj-neutralized',
     });
     assert.equal(injRes.intent, 'guardrail_rejection');
+  });
+
+  it('15. Eval runner hygiene: --dev loads scope-dev.json; --heldout reads --heldout-file and exits 0 with instructions when missing', () => {
+    const { spawnSync } = require('child_process');
+    const { parseEvalCliArgs, loadEvalCasesFromFile } = require('../scripts/eval-scope');
+
+    // --dev targets the committed 30-case dev regression set
+    const devCli = parseEvalCliArgs(['--dev']);
+    assert.equal(devCli.datasetName, 'scope-dev');
+    assert.equal(devCli.missingHeldoutReason, null);
+    assert.ok(devCli.datasetPath.endsWith(path.join('tests', 'scope-dev.json')));
+    assert.equal(loadEvalCasesFromFile(devCli.datasetPath).length, 30);
+
+    // --heldout without --heldout-file exits 0 cleanly and prints usage (never fails CI)
+    const missingFlagRun = spawnSync(process.execPath, [path.join(__dirname, '../scripts/eval-scope.js'), '--heldout'], {
+      cwd: path.resolve(__dirname, '..'),
+      encoding: 'utf-8',
+    });
+    assert.equal(missingFlagRun.status, 0);
+    assert.match(missingFlagRun.stdout, /--heldout-file/);
+    assert.match(missingFlagRun.stdout, /scope-heldout\.example\.json/);
+
+    // --heldout --heldout-file <outside-repo-path> resolves & loads both example object wrapper and array format
+    const exampleCases = loadEvalCasesFromFile(path.join(__dirname, 'scope-heldout.example.json'));
+    assert.equal(exampleCases.length, 3);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinic-heldout-ext-'));
+    try {
+      const extPath = path.join(tmpDir, 'external-heldout.json');
+      fs.writeFileSync(extPath, JSON.stringify(exampleCases), 'utf-8');
+      const extCli = parseEvalCliArgs(['--heldout', '--heldout-file', extPath]);
+      assert.equal(extCli.missingHeldoutReason, null);
+      assert.equal(extCli.datasetName, 'scope-heldout-external');
+      assert.equal(loadEvalCasesFromFile(extCli.datasetPath).length, 3);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
