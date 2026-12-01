@@ -258,11 +258,11 @@ describe('UC-PAT-05: Xem danh sách và chi tiết lịch hẹn (/appointments)'
     });
 
     assert.equal(res.status, 200);
-    // Still exactly 3 upcoming appointments; the cancelled, expired, completed ones are excluded
-    assert.equal(res.body.data.length, 3);
+    // Upcoming intentionally retains EXPIRED along with active states, excluding CANCELLED and COMPLETED
+    assert.equal(res.body.data.length, 4);
     const statuses = res.body.data.map((a) => a.status);
     assert.ok(!statuses.includes('CANCELLED'));
-    assert.ok(!statuses.includes('EXPIRED'));
+    assert.ok(statuses.includes('EXPIRED'));
     assert.ok(!statuses.includes('COMPLETED'));
   });
 

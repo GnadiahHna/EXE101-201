@@ -326,12 +326,9 @@ describe('UC-REC-06: Lễ tân duyệt yêu cầu hủy ca của bác sĩ', () =
     assert.equal(resApprove.body.data.status, 'APPROVED');
     assert.ok(resApprove.body.data.approvedAt);
 
-    // Verify Shift and slots in DB
+    // Verify Shift deleted atomically so doctor can re-register (commit 3aec6e2)
     const updatedShift = await DoctorShift.findOne({ id: shift.id });
-    assert.equal(updatedShift.status, 'CANCELLED');
-    for (const slot of updatedShift.slots) {
-      assert.equal(slot.status, 'CANCELLED');
-    }
+    assert.equal(updatedShift, null);
 
     // Verify AuditLog
     const audit = await AuditLog.findOne({
@@ -453,9 +450,9 @@ describe('UC-REC-06: Lễ tân duyệt yêu cầu hủy ca của bác sĩ', () =
     assert.equal(apptAfter.status, APPOINTMENT_STATUSES.CANCELLED);
     assert.ok(apptAfter.cancelledAt);
 
-    // Shift has been cancelled
+    // Shift deleted atomically after affected appointments cancelled (commit 3aec6e2)
     const shiftAfter = await DoctorShift.findOne({ id: shift.id });
-    assert.equal(shiftAfter.status, 'CANCELLED');
+    assert.equal(shiftAfter, null);
 
     // Outbox notification for patient
     const outboxPatient = await OutboxEvent.findOne({

@@ -81,6 +81,7 @@ describe('UC-REC-05: Lễ tân/Admin Hủy hoặc Đổi lịch hẹn', () => {
       isBookingLocked: false,
     });
     patient1Token = signAccessToken({
+      id: patient1.id,
       userId: patient1.id,
       userType: patient1.userType,
       email: patient1.email,
@@ -97,6 +98,7 @@ describe('UC-REC-05: Lễ tân/Admin Hủy hoặc Đổi lịch hẹn', () => {
       isEnable: true,
     });
     doctor1Token = signAccessToken({
+      id: doctor1.id,
       userId: doctor1.id,
       userType: doctor1.userType,
       email: doctor1.email,
@@ -112,6 +114,7 @@ describe('UC-REC-05: Lễ tân/Admin Hủy hoặc Đổi lịch hẹn', () => {
       isEnable: true,
     });
     receptionist1Token = signAccessToken({
+      id: receptionist1.id,
       userId: receptionist1.id,
       userType: receptionist1.userType,
       email: receptionist1.email,
@@ -127,6 +130,7 @@ describe('UC-REC-05: Lễ tân/Admin Hủy hoặc Đổi lịch hẹn', () => {
       isEnable: true,
     });
     admin1Token = signAccessToken({
+      id: admin1.id,
       userId: admin1.id,
       userType: admin1.userType,
       email: admin1.email,
@@ -311,12 +315,19 @@ describe('UC-REC-05: Lễ tân/Admin Hủy hoặc Đổi lịch hẹn', () => {
       status: APPOINTMENT_STATUSES.CONFIRMED,
     });
 
-    // Doctor calling staff cancel route
+    // Patient calling staff reschedule route must be rejected 403
+    const resPatient = await apiRequest('PUT', `/appointments/reschedule/${appt.id}`, {
+      token: patient1Token,
+      body: { newShiftId: activeShift1.id, reason: 'Bệnh nhân tự ý gọi staff reschedule' },
+    });
+    assert.equal(resPatient.status, 403);
+
+    // Doctor is allowed on staff cancel route per DOC use cases -> 200
     const resDoctor = await apiRequest('PUT', `/appointments/cancel/${appt.id}`, {
       token: doctor1Token,
-      body: { reason: 'Bác sĩ tự ý gọi staff cancel' },
+      body: { reason: 'Bác sĩ hủy lịch do bận đột xuất' },
     });
-    assert.equal(resDoctor.status, 403);
+    assert.equal(resDoctor.status, 200);
   });
 
   // ==========================================

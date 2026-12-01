@@ -193,7 +193,11 @@ describe('UC-ADM-01: Quản lý user và trạng thái', () => {
   });
 
   it('Main Flow: updates Doctor & Receptionist info and records field-level AuditLog diff', async () => {
-    const doctorsRes = await apiRequest('GET', '/admin/doctors'); // Public endpoint for Guest & Admin
+    const publicDoctorsRes = await apiRequest('GET', '/admin/doctors'); // Public DTO strips PII (email)
+    assert.equal(publicDoctorsRes.status, 200);
+    assert.ok(publicDoctorsRes.body.data.every((d) => d.email === undefined));
+
+    const doctorsRes = await apiRequest('GET', '/admin/doctors', { token: adminToken });
     assert.equal(doctorsRes.status, 200);
     const drTam = doctorsRes.body.data.find((d) => d.email === 'dr.tam@clinicbooking.com');
     assert.ok(drTam);
@@ -340,7 +344,7 @@ describe('UC-ADM-01: Quản lý user và trạng thái', () => {
 
   it('Exception: enforces relation checks when changing user role (blocks if linked to medical/shift/payment records, allows when clean)', async () => {
     // 1. Doctor WITH shift & appointment MUST BE BLOCKED from changing role
-    const doctors = (await apiRequest('GET', '/admin/doctors')).body.data;
+    const doctors = (await apiRequest('GET', '/admin/doctors', { token: adminToken })).body.data;
     const drWithHistory = doctors.find((d) => d.email === 'dr.tam@clinicbooking.com');
 
     const blockedDoctorRoleRes = await apiRequest(

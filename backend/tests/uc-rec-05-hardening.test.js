@@ -85,6 +85,7 @@ describe('UC-REC-05 Hardening: Củng cố Hủy và Đổi lịch hẹn', () =>
       isBookingLocked: false,
     });
     patientToken = signAccessToken({
+      id: patientUser.id,
       userId: patientUser.id,
       userType: patientUser.userType,
       email: patientUser.email,
@@ -101,6 +102,7 @@ describe('UC-REC-05 Hardening: Củng cố Hủy và Đổi lịch hẹn', () =>
       isEnable: true,
     });
     doctorToken = signAccessToken({
+      id: doctorUser.id,
       userId: doctorUser.id,
       userType: doctorUser.userType,
       email: doctorUser.email,
@@ -116,6 +118,7 @@ describe('UC-REC-05 Hardening: Củng cố Hủy và Đổi lịch hẹn', () =>
       isEnable: true,
     });
     receptionistToken = signAccessToken({
+      id: receptionistUser.id,
       userId: receptionistUser.id,
       userType: receptionistUser.userType,
       email: receptionistUser.email,
@@ -131,6 +134,7 @@ describe('UC-REC-05 Hardening: Củng cố Hủy và Đổi lịch hẹn', () =>
       isEnable: true,
     });
     adminToken = signAccessToken({
+      id: adminUser.id,
       userId: adminUser.id,
       userType: adminUser.userType,
       email: adminUser.email,
@@ -438,7 +442,7 @@ describe('UC-REC-05 Hardening: Củng cố Hủy và Đổi lịch hẹn', () =>
     assert.equal(resMissing.body.error?.code, 'REASON_REQUIRED');
   });
 
-  it('6. Role Doctor gọi endpoint hủy/đổi của staff bị từ chối 403 FORBIDDEN_ROLE', async () => {
+  it('6. Role Patient bị từ chối 403 khi gọi endpoint reschedule của staff; Doctor được phép trên staff cancel/reschedule', async () => {
     const appt = await Appointment.create({
       id: 1007,
       appointmentNo: 'OFFROLETEST',
@@ -453,24 +457,25 @@ describe('UC-REC-05 Hardening: Củng cố Hủy và Đổi lịch hẹn', () =>
       reason: 'Test role guard',
     });
 
-    // Doctor gọi /appointments/cancel/:id (endpoint của staff) -> 403
-    const resDocCancel = await apiRequest('PUT', `/appointments/cancel/${appt.id}`, {
-      token: doctorToken,
+    // Patient gọi /appointments/reschedule/:id (endpoint chỉ dành cho staff) -> 403
+    const resPatResched = await apiRequest('PUT', `/appointments/reschedule/${appt.id}`, {
+      token: patientToken,
       body: {
-        reason: 'Bác sĩ tự ý gọi staff cancel',
+        newShiftId: activeShiftB.id,
+        reason: 'Bệnh nhân tự gọi endpoint lễ tân',
       },
     });
-    assert.equal(resDocCancel.status, 403);
+    assert.equal(resPatResched.status, 403);
 
-    // Doctor gọi /appointments/reschedule/:id (endpoint của staff) -> 403
+    // Doctor gọi /appointments/reschedule/:id (hợp lệ theo DOC use cases) -> 200
     const resDocResched = await apiRequest('PUT', `/appointments/reschedule/${appt.id}`, {
       token: doctorToken,
       body: {
         newShiftId: activeShiftB.id,
-        reason: 'Bác sĩ tự gọi endpoint lễ tân',
+        reason: 'Bác sĩ chuyển ca giúp bệnh nhân',
       },
     });
-    assert.equal(resDocResched.status, 403);
+    assert.equal(resDocResched.status, 200);
   });
 
   it('7. Hủy lặp lại (idempotent): lịch đã CANCELLED gọi lại trả HTTP 200 idempotent mà không giải phóng slot 2 lần', async () => {

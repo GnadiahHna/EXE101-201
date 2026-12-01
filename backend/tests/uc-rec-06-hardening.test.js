@@ -307,13 +307,9 @@ describe('UC-REC-06 Hardening: Củng cố Duyệt/Từ chối yêu cầu hủy 
     assert.equal(String(updatedAppt.cancelledBy), String(receptionistUser1.id));
     assert.ok(updatedAppt.cancelledAt);
 
-    // Ca trực chuyển sang CANCELLED
+    // Ca trực đã được xóa atomic (commit 3aec6e2) để bác sĩ có thể đăng ký lại
     const updatedShift = await DoctorShift.findOne({ id: shift.id });
-    assert.equal(updatedShift.status, 'CANCELLED');
-
-    // Toàn bộ các slot chưa đặt hoặc vừa được giải phóng đều trở thành CANCELLED theo ca trực bị hủy
-    const slot11 = updatedShift.slots.find((s) => s.id === 11);
-    assert.equal(slot11.status, 'CANCELLED');
+    assert.equal(updatedShift, null);
 
     // Outbox notification cho bệnh nhân và bác sĩ
     const outboxDoctor = await OutboxEvent.findOne({
@@ -423,9 +419,9 @@ describe('UC-REC-06 Hardening: Củng cố Duyệt/Từ chối yêu cầu hủy 
     assert.equal(finalReq.status, 'APPROVED');
     assert.ok([receptionistUser1.id, receptionistUser2.id].includes(Number(finalReq.approvedBy)));
 
-    // Ca trực chuyển sang CANCELLED
+    // Ca trực đã được xóa atomic (commit 3aec6e2)
     const finalShift = await DoctorShift.findOne({ id: shift.id });
-    assert.equal(finalShift.status, 'CANCELLED');
+    assert.equal(finalShift, null);
   });
 
   // 5. Duyệt lặp hoặc từ chối lặp (Idempotent): đã APPROVED gọi lại approve trả HTTP 200 idempotent kèm state hiện tại
@@ -585,16 +581,8 @@ describe('UC-REC-06 Hardening: Củng cố Duyệt/Từ chối yêu cầu hủy 
     });
     assert.equal(resApprove.status, 200);
 
+    // Ca trực đã được xóa atomic khi phê duyệt (commit 3aec6e2)
     const updatedShift = await DoctorShift.findOne({ id: shift.id });
-    assert.equal(updatedShift.status, 'CANCELLED');
-
-    // Slot 31 AVAILABLE -> CANCELLED
-    const slot31 = updatedShift.slots.find((s) => s.id === 31);
-    assert.equal(slot31.status, 'CANCELLED');
-
-    // Slot 32 BOOKED -> vẫn giữ nguyên BOOKED và bookingRef
-    const slot32 = updatedShift.slots.find((s) => s.id === 32);
-    assert.equal(slot32.status, 'BOOKED');
-    assert.equal(slot32.bookingRef, 'SPECIAL_BOOKING_REF');
+    assert.equal(updatedShift, null);
   });
 });

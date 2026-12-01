@@ -9,9 +9,19 @@ const app = require('../src/app');
 
 let server;
 let baseUrl;
+let savedOauthEnv = {};
 
 describe('OAuth2 Social Login Route Tests', () => {
   before(async () => {
+    savedOauthEnv = {
+      GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+      FACEBOOK_CLIENT_ID: process.env.FACEBOOK_CLIENT_ID,
+      FACEBOOK_APP_ID: process.env.FACEBOOK_APP_ID,
+    };
+    delete process.env.GOOGLE_CLIENT_ID;
+    delete process.env.FACEBOOK_CLIENT_ID;
+    delete process.env.FACEBOOK_APP_ID;
+
     await new Promise((resolve) => {
       server = http.createServer(app);
       server.listen(0, () => {
@@ -23,6 +33,10 @@ describe('OAuth2 Social Login Route Tests', () => {
   });
 
   after(async () => {
+    for (const [key, val] of Object.entries(savedOauthEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }

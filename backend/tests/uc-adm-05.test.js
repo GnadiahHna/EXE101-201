@@ -32,6 +32,14 @@ let testPatientId;
 let createdVoucherId;
 let createdEventId;
 
+function futureDDMMYYYY(daysAhead, hhmm = '23:59') {
+  const d = new Date(Date.now() + daysAhead * 24 * 60 * 60 * 1000);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  return `${dd}/${mm}/${yyyy} ${hhmm}`;
+}
+
 async function apiRequest(method, path, { token, body } = {}) {
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -172,7 +180,7 @@ describe('UC-ADM-05: Quản lý event/voucher (Admin Event & Voucher Management)
           discountValue: 20,
           type: 'DISCOUNT',
           enable: true,
-          expiryDate: '30/11/2026 23:59',
+          expiryDate: futureDDMMYYYY(30),
         },
       });
 
@@ -262,8 +270,8 @@ describe('UC-ADM-05: Quản lý event/voucher (Admin Event & Voucher Management)
         token: adminToken,
         body: {
           title: 'Sự kiện sai ngày',
-          startDate: '20/11/2026 10:00',
-          endDate: '19/11/2026 10:00',
+          startDate: futureDDMMYYYY(20, '10:00'),
+          endDate: futureDDMMYYYY(19, '10:00'),
         },
       });
       assert.equal(res.status, 400);
@@ -277,8 +285,8 @@ describe('UC-ADM-05: Quản lý event/voucher (Admin Event & Voucher Management)
           title: 'Ngày hội Sức khỏe Gia đình 2026',
           description: 'Khám tầm soát miễn phí và tặng voucher giảm giá',
           location: 'Tầng 1 - Sảnh chính Phòng khám',
-          startDate: '15/11/2026 08:00',
-          endDate: '15/11/2026 17:00',
+          startDate: futureDDMMYYYY(15, '08:00'),
+          endDate: futureDDMMYYYY(15, '17:00'),
           isEnabled: true,
           voucherId: createdVoucherId,
         },
@@ -493,8 +501,8 @@ describe('UC-ADM-05: Quản lý event/voucher (Admin Event & Voucher Management)
         token: adminToken,
         body: {
           title: 'Sự kiện rỗng',
-          startDate: '25/11/2026 09:00',
-          endDate: '25/11/2026 12:00',
+          startDate: futureDDMMYYYY(25, '09:00'),
+          endDate: futureDDMMYYYY(25, '12:00'),
         },
       });
       assert.equal(newEvent.status, 201);

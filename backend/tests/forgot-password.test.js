@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
@@ -59,50 +60,50 @@ describe('Forgot & Reset Password API Tests', () => {
     await mongoose.disconnect();
   });
 
-  it('1. Báo lỗi 404 khi email không tồn tại trong hệ thống', async () => {
+  it('1. Không lộ email khi email không tồn tại trong hệ thống (trả 200 anti-enumeration)', async () => {
     const res = await apiRequest('POST', '/api/auth/forgot-password', { email: 'notfound@example.com' });
-    assert.strictEqual(res.status, 404);
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.body.success, true);
   });
 
-  it('2. Gửi yêu cầu quên mật khẩu thành công và tạo temporaryPassword', async () => {
+  it('2. Gửi yêu cầu quên mật khẩu thành công và tạo resetPasswordTokenHash (15 phút)', async () => {
     const res = await apiRequest('POST', '/api/auth/forgot-password', { email: 'user.forgot@example.com' });
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.body.success, true);
 
     const user = await User.findOne({ email: 'user.forgot@example.com' });
-    assert.ok(user.temporaryPassword);
-    assert.ok(user.temporaryPasswordExpiresAt);
+    assert.ok(user.resetPasswordTokenHash);
+    assert.ok(user.resetPasswordExpires instanceof Date);
+    assert.ok(user.resetPasswordExpires.getTime() > Date.now());
   });
 
-  it('3. Đặt lại mật khẩu với temporaryPassword không hợp lệ -> 400', async () => {
+  it('3. Đặt lại mật khẩu với token không hợp lệ -> 400', async () => {
     const res = await apiRequest('POST', '/api/auth/reset-password', {
-      email: 'user.forgot@example.com',
-      temporaryPassword: 'WRONG_PASSWORD',
-      newPassword: 'newPassword123',
-      confirmPassword: 'newPassword123',
+      token: 'WRONG_RESET_TOKEN',
+      newPassword: 'NewPassword@123',
+      confirmPassword: 'NewPassword@123',
     });
     assert.strictEqual(res.status, 400);
   });
 
-  it('4. Đặt lại mật khẩu thành công với đúng temporaryPassword', async () => {
-    // Generate known temporary password
+  it('4. Đặt lại mật khẩu thành công với đúng token reset (single-use)', async () => {
+    const rawToken = crypto.randomBytes(32).toString('hex');
     const user = await User.findOne({ email: 'user.forgot@example.com' });
-    user.temporaryPassword = await bcrypt.hash('TEMP1234', 10);
-    user.temporaryPasswordExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+    user.resetPasswordTokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000);
     await user.save();
 
     const res = await apiRequest('POST', '/api/auth/reset-password', {
-      email: 'user.forgot@example.com',
-      temporaryPassword: 'TEMP1234',
-      newPassword: 'myBrandNewPassword123',
-      confirmPassword: 'myBrandNewPassword123',
+      token: rawToken,
+      newPassword: 'MyBrandNewPassword@123',
+      confirmPassword: 'MyBrandNewPassword@123',
     });
     assert.strictEqual(res.status, 200);
 
     // Verify login with new password
     const loginRes = await apiRequest('POST', '/api/auth/login', {
       email: 'user.forgot@example.com',
-      password: 'myBrandNewPassword123',
+      password: 'MyBrandNewPassword@123',
     });
     assert.strictEqual(loginRes.status, 200);
     assert.strictEqual(loginRes.body.success, true);

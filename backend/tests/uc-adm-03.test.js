@@ -2,6 +2,7 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const sharp = require('sharp');
 
 // Isolate test database BEFORE loading app & models
 process.env.NODE_ENV = 'test';
@@ -313,10 +314,14 @@ describe('UC-ADM-03: Quản lý specialty và ảnh (Admin Specialty & Image Man
   // 8. Quản lý Ảnh Bác sĩ: Upload, Thay thế, Xóa ảnh
   // -------------------------------------------------------------------------
   it('Admin upload, cập nhật và xóa ảnh bác sĩ hợp lệ', async () => {
-    // 1. Upload ảnh bác sĩ (file hợp lệ)
+    // 1. Upload ảnh bác sĩ (file ảnh JPEG hợp lệ qua sharp)
     const formData = new FormData();
-    const fakeImageBuffer = Buffer.from('fake-jpeg-image-content-data');
-    formData.append('file', new Blob([fakeImageBuffer], { type: 'image/jpeg' }), 'avatar.jpg');
+    const realJpegBuffer = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: { r: 255, g: 0, b: 0 } },
+    })
+      .jpeg()
+      .toBuffer();
+    formData.append('file', new Blob([realJpegBuffer], { type: 'image/jpeg' }), 'avatar.jpg');
 
     const uploadRes = await apiRequest('POST', `/images/doctor/${testDoctorId}`, {
       token: adminToken,
@@ -339,7 +344,12 @@ describe('UC-ADM-03: Quản lý specialty và ảnh (Admin Specialty & Image Man
 
     // 3. Thay thế (cập nhật) ảnh bác sĩ (PUT)
     const newFormData = new FormData();
-    newFormData.append('file', new Blob([Buffer.from('new-image-content')], { type: 'image/png' }), 'new.png');
+    const realPngBuffer = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: { r: 0, g: 255, b: 0 } },
+    })
+      .png()
+      .toBuffer();
+    newFormData.append('file', new Blob([realPngBuffer], { type: 'image/png' }), 'new.png');
 
     const updateRes = await apiRequest('PUT', `/images/doctor/${testDoctorId}`, {
       token: adminToken,
@@ -370,7 +380,12 @@ describe('UC-ADM-03: Quản lý specialty và ảnh (Admin Specialty & Image Man
   // -------------------------------------------------------------------------
   it('Admin upload và xóa ảnh chuyên khoa hợp lệ', async () => {
     const formData = new FormData();
-    formData.append('file', new Blob([Buffer.from('specialty-image-data')], { type: 'image/png' }), 'spec.png');
+    const realPngBuffer = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: { r: 0, g: 0, b: 255 } },
+    })
+      .png()
+      .toBuffer();
+    formData.append('file', new Blob([realPngBuffer], { type: 'image/png' }), 'spec.png');
 
     const uploadRes = await apiRequest('POST', `/images/specialty/${targetMigrationSpecId}`, {
       token: adminToken,
@@ -409,7 +424,7 @@ describe('UC-ADM-03: Quản lý specialty và ảnh (Admin Specialty & Image Man
     });
 
     assert.equal(res.status, 400);
-    assert.match(res.body.message, /file ảnh định dạng/i);
+    assert.match(res.body.message, /Chỉ chấp nhận file ảnh.*định dạng/i);
   });
 
   it('Bắt lỗi khi upload file ảnh rỗng (0 bytes) -> 400', async () => {

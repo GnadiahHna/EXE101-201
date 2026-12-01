@@ -46,8 +46,10 @@ test('PREP: Baseline verification for UC-PAT-07..12 preparation', async (t) => {
     // Feedback statuses
     assert.deepEqual(FEEDBACK_STATUSES, {
       PENDING: 'PENDING',
+      APPROVED: 'APPROVED',
       PUBLISHED: 'PUBLISHED',
       HIDDEN: 'HIDDEN',
+      REJECTED: 'REJECTED',
     });
   });
 

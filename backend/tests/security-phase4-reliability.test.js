@@ -4,7 +4,6 @@ const http = require('node:http');
 const mongoose = require('mongoose');
 
 const app = require('../src/app');
-const configService = require('../src/config/config.service');
 const { acquireLock, releaseLock, withJobLock } = require('../src/utils/jobLock');
 const { JobLock } = require('../src/models');
 const { APPOINTMENT_STATUSES, SHIFT_STATUSES } = require('../src/constants/enums');
@@ -32,10 +31,12 @@ test.describe('Phase 4: Multi-instance reliability, Leader Locking & Health Chec
   }
 
   test.before(async () => {
-    const mongoUri = configService.mongoUri || process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/clinic_test';
+    const mongoUri = process.env.MONGO_TEST_URI_PHASE4 || 'mongodb://127.0.0.1:27017/clinic_booking_test_phase4';
     if (mongoose.connection.readyState === 0) {
       await mongoose.connect(mongoUri);
     }
+    await JobLock.syncIndexes();
+    await JobLock.deleteMany({});
     server = http.createServer(app);
     await new Promise((resolve) => {
       server.listen(0, '127.0.0.1', () => {

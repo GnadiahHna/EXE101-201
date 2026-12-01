@@ -19,7 +19,7 @@ const {
 const { ROLES, APPOINTMENT_STATUSES, AUDIT_ACTIONS } = require('../src/constants/enums');
 const { signAccessToken } = require('../src/utils/jwt');
 const env = require('../src/config/env');
-const { getAppointmentStartDateTime } = require('../src/services/patientAppointment.service');
+const { getAppointmentStartDateTime, cancelPatientAppointment } = require('../src/services/patientAppointment.service');
 
 let server;
 let baseUrl;
@@ -145,12 +145,18 @@ describe('UC-PAT-06: Cancel Appointment – Hủy lịch khám (/appointments/ca
     assert.strictEqual(res.status, 401);
   });
 
-  it('2. Trả về 403 Forbidden khi người gọi không có quyền hủy lịch (Doctor)', async () => {
+  it('2. Trả về 403 Forbidden khi Doctor gọi service hủy lịch của Patient (và route delegates sang staff -> 404 khi ID không tồn tại)', async () => {
+    await assert.rejects(
+      () => cancelPatientAppointment(doctor1, 100, { reason: 'Bác sĩ hủy' }),
+      (err) => err?.statusCode === 403,
+    );
+
+    // PUT /appointments/cancel/:id delegates non-Patient roles to receptionist/doctor staff router (allowed for Doctor)
     const resDoc = await apiRequest('PUT', '/appointments/cancel/100', {
       token: doctor1Token,
       body: { reason: 'Bác sĩ hủy' },
     });
-    assert.strictEqual(resDoc.status, 403);
+    assert.strictEqual(resDoc.status, 404);
   });
 
   it('3. Main Flow: Patient hủy thành công lịch hẹn cách xa hơn 24 giờ (> 24h)', async () => {

@@ -5,7 +5,6 @@ const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 
 const app = require('../src/app');
-const configService = require('../src/config/config.service');
 const env = require('../src/config/env');
 const {
   Appointment,
@@ -52,7 +51,7 @@ test.describe('Phase 6: Advanced Clinic Features & Safety Suite', () => {
   }
 
   test.before(async () => {
-    const mongoUri = configService.mongoUri || process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/clinic_test';
+    const mongoUri = process.env.MONGO_TEST_URI_PHASE6 || 'mongodb://127.0.0.1:27017/clinic_booking_test_phase6';
     if (mongoose.connection.readyState === 0) {
       await mongoose.connect(mongoUri);
     }

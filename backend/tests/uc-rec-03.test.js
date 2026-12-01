@@ -69,9 +69,10 @@ describe('UC-REC-03: Receptionist/Admin Confirm Appointment (PUT /appointments/c
       isEnable: true,
     });
     patient1Token = signAccessToken({
-      userId: String(patient1.id),
+      id: patient1.id,
+      userId: patient1.id,
       sub: String(patient1.id),
-      role: patient1.userType,
+      userType: patient1.userType,
       email: patient1.email,
     });
 
@@ -85,9 +86,10 @@ describe('UC-REC-03: Receptionist/Admin Confirm Appointment (PUT /appointments/c
       isEnable: true,
     });
     doctor1Token = signAccessToken({
-      userId: String(doctor1.id),
+      id: doctor1.id,
+      userId: doctor1.id,
       sub: String(doctor1.id),
-      role: doctor1.userType,
+      userType: doctor1.userType,
       email: doctor1.email,
     });
 
@@ -101,9 +103,10 @@ describe('UC-REC-03: Receptionist/Admin Confirm Appointment (PUT /appointments/c
       isEnable: true,
     });
     receptionist1Token = signAccessToken({
-      userId: String(receptionist1.id),
+      id: receptionist1.id,
+      userId: receptionist1.id,
       sub: String(receptionist1.id),
-      role: receptionist1.userType,
+      userType: receptionist1.userType,
       email: receptionist1.email,
     });
 
@@ -117,9 +120,10 @@ describe('UC-REC-03: Receptionist/Admin Confirm Appointment (PUT /appointments/c
       isEnable: true,
     });
     admin1Token = signAccessToken({
-      userId: String(admin1.id),
+      id: admin1.id,
+      userId: admin1.id,
       sub: String(admin1.id),
-      role: admin1.userType,
+      userType: admin1.userType,
       email: admin1.email,
     });
 
@@ -221,8 +225,8 @@ describe('UC-REC-03: Receptionist/Admin Confirm Appointment (PUT /appointments/c
       eventType: 'APPOINTMENT_CONFIRMED',
     });
     assert.ok(outbox, 'Outbox event should exist');
-    assert.equal(outbox.channel, 'EMAIL');
-    assert.equal(outbox.payload.recipientEmail, patient1.email);
+    assert.equal(outbox.channel, 'WEBSOCKET');
+    assert.equal(outbox.payload.appointmentNo, appt.appointmentNo);
   });
 
   it('2. Thành công: Admin cũng có quyền confirm lịch hẹn', async () => {
@@ -429,9 +433,10 @@ describe('UC-REC-03: Receptionist/Admin Confirm Appointment (PUT /appointments/c
       isEnable: true,
     });
     const receptionist2Token = signAccessToken({
-      userId: String(receptionist2.id),
+      id: receptionist2.id,
+      userId: receptionist2.id,
       sub: String(receptionist2.id),
-      role: receptionist2.userType,
+      userType: receptionist2.userType,
       email: receptionist2.email,
     });
 

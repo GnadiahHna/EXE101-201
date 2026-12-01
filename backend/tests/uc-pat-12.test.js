@@ -329,7 +329,7 @@ describe('UC-PAT-12: Patient gửi và xem feedback (/feedbacks)', () => {
     assert.ok(res.body.data.every((f) => f.appointmentId !== apptCompleted2.id));
   });
 
-  it('8. Sửa feedback của người khác -> 404 (chống enumeration)', async () => {
+  it('8. Sửa feedback của người khác -> 403 FORBIDDEN (khớp chính sách IDOR Phase 3)', async () => {
     // Lấy feedback của patient2
     const fb2 = await Feedback.findOne({ appointmentId: apptCompleted2.id }).lean();
     assert.ok(fb2);
@@ -342,8 +342,8 @@ describe('UC-PAT-12: Patient gửi và xem feedback (/feedbacks)', () => {
       },
     });
 
-    assert.equal(res.status, 404);
-    assert.equal(res.body.error?.code, 'FEEDBACK_NOT_FOUND');
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error?.code, 'FORBIDDEN');
   });
 
   it('9. Sửa feedback trong hạn: sửa bản PUBLISHED thì tự động quay về PENDING', async () => {

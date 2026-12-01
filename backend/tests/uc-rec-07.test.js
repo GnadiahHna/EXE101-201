@@ -74,6 +74,7 @@ describe('UC-REC-07: Lễ tân xác nhận người tham dự event', () => {
       isEnable: true,
     });
     receptionist1Token = signAccessToken({
+      id: receptionist1.id,
       userId: receptionist1.id,
       userType: receptionist1.userType,
       email: receptionist1.email,
@@ -89,6 +90,7 @@ describe('UC-REC-07: Lễ tân xác nhận người tham dự event', () => {
       isEnable: true,
     });
     receptionist2Token = signAccessToken({
+      id: receptionist2.id,
       userId: receptionist2.id,
       userType: receptionist2.userType,
       email: receptionist2.email,
@@ -104,6 +106,7 @@ describe('UC-REC-07: Lễ tân xác nhận người tham dự event', () => {
       isEnable: true,
     });
     admin1Token = signAccessToken({
+      id: admin1.id,
       userId: admin1.id,
       userType: admin1.userType,
       email: admin1.email,
@@ -119,6 +122,7 @@ describe('UC-REC-07: Lễ tân xác nhận người tham dự event', () => {
       isEnable: true,
     });
     doctor1Token = signAccessToken({
+      id: doctor1.id,
       userId: doctor1.id,
       userType: doctor1.userType,
       email: doctor1.email,
@@ -135,6 +139,7 @@ describe('UC-REC-07: Lễ tân xác nhận người tham dự event', () => {
       isEnable: true,
     });
     patient1Token = signAccessToken({
+      id: patient1.id,
       userId: patient1.id,
       userType: patient1.userType,
       email: patient1.email,
@@ -151,6 +156,7 @@ describe('UC-REC-07: Lễ tân xác nhận người tham dự event', () => {
       isEnable: true,
     });
     patient2Token = signAccessToken({
+      id: patient2.id,
       userId: patient2.id,
       userType: patient2.userType,
       email: patient2.email,

@@ -7,7 +7,7 @@ const { User, RefreshToken } = require('../src/models');
 const { signAccessToken } = require('../src/utils/jwt');
 const { validatePasswordStrength, needsRehash } = require('../src/utils/passwordSecurity');
 
-const TEST_DB_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/clinic_test';
+const TEST_DB_URI = process.env.MONGO_TEST_URI_PHASE2 || 'mongodb://127.0.0.1:27017/clinic_booking_test_phase2';
 let server;
 let baseUrl;
 
