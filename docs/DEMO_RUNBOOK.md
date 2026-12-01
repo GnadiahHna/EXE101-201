@@ -48,3 +48,21 @@ Tài liệu vận hành cho buổi demo trực tiếp nhằm tránh cạn quota 
    - Kiểm tra `/admin/dashboard` xem purpose nào bị chạm trần (`429` hay `AiUsage >= budget`).
    - Nếu chỉ chạm trần ngân sách nội bộ (`AiUsage`) mà key Google vẫn còn quota, nâng nhẹ `AI_RECEPTIONIST_DAILY_BUDGET` hoặc `CHAT_DAILY_BUDGET` và restart backend.
    - Nếu key demo thật bị Google trả `429` `PerDay`: chuyển sang `GEMINI_API_KEY` dự phòng (project/billing khác), hoặc đổi `FEATURE_AI_RECEPTIONIST=false` nếu chỉ muốn trình diễn chatbot triage/ops DB + các nút đặt/đổi lịch trực tiếp trên giao diện.
+
+---
+
+## 4. Cấu hình `TRUST_PROXY` khi triển khai sau Nginx / Docker / Cloud
+
+Mặc định của ứng dụng là `TRUST_PROXY=false` (an toàn khi chạy trực tiếp hoặc dev/test, tránh client giả mạo header `X-Forwarded-For` để qua mặt rate-limiter). Khi triển khai qua reverse proxy hoặc Load Balancer, cấu hình số hop tin cậy tương ứng:
+
+- **Chạy trực tiếp (`node` không qua proxy):** `TRUST_PROXY=false` (mặc định).
+- **Sau 1 lớp Nginx / Traefik / Docker Compose proxy:** `TRUST_PROXY=1`.
+- **Sau CDN / Cloud Load Balancer + Nginx:** `TRUST_PROXY=2` (hoặc đúng số hop reverse proxy trước Node).
+
+**Hệ quả nếu quên bật `TRUST_PROXY` sau proxy:**
+- Toàn bộ request đi qua proxy đều có `req.ip` là IP nội bộ của Nginx/LB (ví dụ `127.0.0.1` hoặc `172.17.0.1`), khiến mọi user dùng **chung một rate-limit bucket** và dính lỗi **`429 Too Many Requests` hàng loạt**.
+- `AuditLog` và log bảo mật sẽ ghi nhầm IP của proxy thay vì IP thật của người dùng cuối.
+- Trong `NODE_ENV=production`, server sẽ tự ghi log cảnh báo theo chu kỳ với `event: "X_FORWARDED_FOR_WITH_TRUST_PROXY_OFF"` nếu nhận thấy header `X-Forwarded-For` khi `trust proxy` vẫn đang tắt.
+
+> Chi tiết cấu hình Nginx mẫu, danh sách biến môi trường liên quan và checklist go-live xem tại [`docs/DEPLOYMENT.md`](file:///c:/Code/FA26/SDN302/ClinicBooking/docs/DEPLOYMENT.md).
+
