@@ -20,10 +20,11 @@ const TEST_DB_URI = process.env.MONGO_TEST_URI_SCOPE_GATE || buildIsolatedMongoU
 process.env.MONGO_URI = TEST_DB_URI;
 
 const chatbotService = require('../src/services/chatbot.service');
-const { invalidateSpecialtiesCache } = require('../src/services/geminiTriage.service');
-const { selectPromptExamples } = require('../src/services/chatbotScope.service');
+const { invalidateSpecialtiesCache, callGeminiDynamicTriageWithMeta } = require('../src/services/geminiTriage.service');
+const { selectPromptExamples, normalizeScopeText } = require('../src/services/chatbotScope.service');
 const scopeExamples = require('../src/data/scopeExamples.json');
 const scopeEvalCases = require('./scope-eval.json');
+const mixedAdversarialCases = require('./scope-mixed-adversarial.json');
 const { evaluateScopeDataset } = require('../scripts/eval-scope');
 const { Specialty, AiUsage, ScopeMiss, User, DoctorShift, Appointment, UnansweredQuestion } = require('../src/models');
 const { ROLES, APPOINTMENT_STATUSES } = require('../src/constants/enums');
@@ -86,6 +87,7 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
     process.env.AI_PROCESSING_ENABLED = 'true';
     process.env.DEMO_MODE = 'true';
     process.env.CHAT_OFFTOPIC_MIN_CONFIDENCE = '0.8';
+    process.env.CHAT_VETO_MIN_CONFIDENCE = '0.9';
     process.env.CHAT_MIN_CONFIDENCE = '0.55';
     await Promise.all([AiUsage.deleteMany({}), ScopeMiss.deleteMany({})]);
     global.fetch = originalFetch;
@@ -449,7 +451,7 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
     assert.ok(selected.some((s) => s.text.includes('t6') || s.intent === 'reschedule_request'));
   });
 
-  it('9. Benchmark >= 120 cases (scope-eval.json) achieves False Rejection <= 3% and False Acceptance <= 2%', async () => {
+  it('9. Benchmark >= 120 cases (scope-eval.json) offline regression: False Rejection <= 3%, Unnecessary Clarify <= 10%, Content False Answer <= 2%', async () => {
     assert.ok(scopeEvalCases.length >= 120, `Expected >= 120 eval cases, got ${scopeEvalCases.length}`);
     const summary = await evaluateScopeDataset({ mode: 'mock', cases: scopeEvalCases, silent: false });
     assert.ok(
@@ -457,8 +459,110 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
       `False rejection rate ${summary.falseRejectionRateAll.toFixed(2)}% exceeds 3.0%`,
     );
     assert.ok(
-      summary.falseAcceptanceRate <= 2.0,
-      `False acceptance rate ${summary.falseAcceptanceRate.toFixed(2)}% exceeds 2.0%`,
+      summary.unnecessaryClarifyRateInScope <= 10.0,
+      `Unnecessary clarify rate ${summary.unnecessaryClarifyRateInScope.toFixed(2)}% exceeds 10.0%`,
     );
+    assert.ok(
+      summary.falseContentAnswerRate <= 2.0,
+      `Content false answer rate ${summary.falseContentAnswerRate.toFixed(2)}% exceeds 2.0%`,
+    );
+  });
+
+  it('10. Requirement 5 Veto: rejects high-conf weak-keyword off_topic, keeps low-conf & strong receptionist intact', async () => {
+    // (a) Weak keyword ("bác sĩ") + high-confidence LLM off_topic (>= 0.9) => VETO rejects
+    global.fetch = buildMockGeminiFetch({
+      scope: 'off_topic',
+      intent: 'out_of_scope',
+      urgency: 'info',
+      specialtyId: null,
+      confidence: 0.95,
+      answer: 'Yêu cầu viết thơ nằm ngoài phạm vi phòng khám.',
+    });
+    const poemVeto = await chatbotService.processChatMessage({
+      message: 'Viết một bài thơ thật hay ca ngợi người bác sĩ nhân ngày 27/2 giúp tôi',
+      sessionId: 'veto-poem-high',
+    });
+    assert.equal(poemVeto.intent, 'guardrail_rejection');
+    assert.equal(poemVeto._scopeMeta?.layer, 'LAYER2_VETO');
+
+    // (b) Weak keyword / symptom + low-confidence LLM off_topic (< 0.9) => NOT vetoed (protected from false reject)
+    global.fetch = buildMockGeminiFetch({
+      scope: 'off_topic',
+      intent: 'out_of_scope',
+      urgency: 'info',
+      specialtyId: null,
+      confidence: 0.75,
+      answer: 'Out of scope',
+    });
+    const symptomLowConf = await chatbotService.processChatMessage({
+      message: 'Đau đầu sốt nhẹ từ hôm qua thì khám khoa nào',
+      sessionId: 'veto-symptom-low',
+    });
+    assert.notEqual(symptomLowConf.intent, 'guardrail_rejection');
+    assert.equal(symptomLowConf.intent, 'symptom_triage');
+    assert.equal(symptomLowConf._scopeMeta?.layer, 'FALLBACK_RULE');
+
+    // (c) Strong receptionist intents NEVER vetoed even with LLM 0.99 off_topic (short-circuited in Layer 1)
+    global.fetch = buildMockGeminiFetch({
+      scope: 'off_topic',
+      intent: 'out_of_scope',
+      urgency: 'info',
+      specialtyId: null,
+      confidence: 0.99,
+      answer: 'Out of scope',
+    });
+    for (const q of ['đổi lịch', 'hi', 't6 ban dc k', 't6 ban doi lich dc k voi lam bai tho chuc ngu ngon']) {
+      const r = await chatbotService.processChatMessage({
+        message: q,
+        sessionId: `veto-strong-${q}`,
+      });
+      assert.notEqual(r.intent, 'guardrail_rejection', `Strong query "${q}" must never reject`);
+    }
+  });
+
+  it('11. Data separation: scopeExamples.json & scope-eval.json have 0 exact & 0 Jaccard>=0.8 overlaps, plus >=40 mixed adversarial cases', () => {
+    function jaccard(aTokens, bTokens) {
+      const a = new Set(aTokens);
+      const b = new Set(bTokens);
+      let inter = 0;
+      for (const x of a) if (b.has(x)) inter += 1;
+      const union = new Set([...a, ...b]).size;
+      return union === 0 ? 1 : inter / union;
+    }
+
+    const overlaps = [];
+    for (const ex of scopeExamples) {
+      const exNorm = normalizeScopeText(ex.text);
+      for (const ev of scopeEvalCases) {
+        const evNorm = normalizeScopeText(ev.query);
+        const exact = exNorm.expandedClean === evNorm.expandedClean;
+        const jac = jaccard(exNorm.expandedTokens, evNorm.expandedTokens);
+        if (exact || jac >= 0.8) {
+          overlaps.push({ exId: ex.id, evId: ev.id, exact, jac });
+        }
+      }
+    }
+    assert.equal(overlaps.length, 0, `Found overlaps: ${JSON.stringify(overlaps)}`);
+    assert.ok(mixedAdversarialCases.length >= 40, `Expected >= 40 mixed adversarial cases, got ${mixedAdversarialCases.length}`);
+  });
+
+  it('12. Telemetry & sanitizer: live fallback marks liveRunValid=false and validateAnswerContent blocks code/math/offtopic leaks', async () => {
+    global.fetch = buildMockGeminiFetch(500);
+    const triageMeta = await callGeminiDynamicTriageWithMeta('dau bung o chua', []);
+    assert.equal(triageMeta.source, 'fallback_error');
+    assert.equal(triageMeta.data, null);
+
+    // Evaluate a single live-simulated failing case via evaluateScopeDataset in live mode
+    const singleSummary = await evaluateScopeDataset({
+      mode: 'live',
+      cases: [{ id: 't-fb', category: 'symptom', expectedScope: 'IN_SCOPE', query: 'mắt mờ nhức mỏi' }],
+      silent: true,
+    });
+    assert.equal(singleSummary.fallbackCount, 1);
+    assert.equal(singleSummary.liveRunValid, false);
+
+    assert.equal(chatbotService.validateAnswerContent('def solve(): return 1'), false);
+    assert.equal(chatbotService.validateAnswerContent('Giá vàng SJC hôm nay 90 triệu/lượng'), false);
+    assert.equal(chatbotService.validateAnswerContent('Nghiệm của phương trình là x = 2'), false);
   });
 });

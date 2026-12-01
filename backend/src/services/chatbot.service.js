@@ -3,7 +3,7 @@ const { configService } = require('../config/config.service');
 const { matchesWordBoundary, removeVietnameseTones, redactPII } = require('../utils/chatText');
 const { checkEmergencyTrigger, getEmergencyResponse } = require('../utils/chatEmergency');
 const { answerClinicOperations } = require('./chatbotOps.service');
-const { callGeminiDynamicTriage, getCachedSpecialties } = require('./geminiTriage.service');
+const { callGeminiDynamicTriageWithMeta, getCachedSpecialties } = require('./geminiTriage.service');
 const { getSuggestedSlotsForSpecialty } = require('./chatbotSlot.service');
 const {
   CONTEXTUAL_QUICK_REPLIES,
@@ -91,9 +91,26 @@ function detectInjectionSignals(text) {
 }
 
 /**
+ * Attach internal non-enumerable telemetry metadata so API JSON stays clean
+ * while eval scripts and unit tests can verify layer & live/fallback source.
+ */
+function withScopeMeta(payload, layer, source = 'rule_only', model = null) {
+  if (payload && typeof payload === 'object') {
+    Object.defineProperty(payload, '_scopeMeta', {
+      value: { layer, source, model },
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return payload;
+}
+
+/**
  * Validates post-LLM answer content:
  * - Max 900 chars
- * - No code blocks / HTML / external URLs
+ * - No code blocks / HTML / external URLs / code snippets
+ * - No math solutions / off-topic chatter (jokes, poems, legal advice, stock/gold, translations)
  * - No drug dosage patterns (e.g. 500mg, 10ml, 2 vien, mg/kg)
  * - No affirmative diagnosis ("bạn bị...", "chắc chắn là...")
  */
@@ -101,8 +118,19 @@ function validateAnswerContent(answer) {
   if (!answer || typeof answer !== 'string') return false;
   if (answer.length > 900) return false;
 
-  // No code fences, script tags, HTML tags
+  // No code fences, script tags, HTML tags, or leaked code snippets
   if (/```|<script|<\/?[a-z][\s\S]*>/i.test(answer)) return false;
+  if (/\b(?:def\s+\w+\s*\(|function\s+\w+\s*\(|const\s+\w+\s*=|import\s+\w+\s+from|SELECT\s+.+\s+FROM|useEffect\s*\()/i.test(answer)) {
+    return false;
+  }
+
+  // No math equation solving or leaked off-topic domain chatter
+  if (/(?:\bx\s*=\s*-?\d|nghiệm của phương trình|đạo hàm bậc|tích phân bằng)/i.test(answer)) {
+    return false;
+  }
+  if (/(?:giá vàng sjc|câu chuyện cười|bộ luật (?:hôn nhân|lao động|dân sự)|lục bát|tranh chấp đất đai|dãy fibonacci|tiếng nhật là|luật thừa kế)/i.test(answer)) {
+    return false;
+  }
 
   // No external URLs (only clinic local paths or tel:)
   const urlRegex = /(https?:\/\/[^\s]+)/gi;
@@ -223,15 +251,19 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
 
   const rawInput = String(message || '').trim().slice(0, 500);
   if (!rawInput) {
-    return {
-      urgency: 'info',
-      intent: 'empty_query',
-      scope: 'UNCLEAR',
-      answer: 'Xin chào! Tôi là Trợ lý Điều hướng của Nano Clinic. Tôi có thể hỗ trợ đặt/đổi lịch hẹn, giải đáp thông tin phòng khám hoặc phân luồng triệu chứng cho bạn.',
-      quickReplies: CONTEXTUAL_QUICK_REPLIES,
-      suggestedSlots: [],
-      actions: [],
-    };
+    return withScopeMeta(
+      {
+        urgency: 'info',
+        intent: 'empty_query',
+        scope: 'UNCLEAR',
+        answer: 'Xin chào! Tôi là Trợ lý Điều hướng của Nano Clinic. Tôi có thể hỗ trợ đặt/đổi lịch hẹn, giải đáp thông tin phòng khám hoặc phân luồng triệu chứng cho bạn.',
+        quickReplies: CONTEXTUAL_QUICK_REPLIES,
+        suggestedSlots: [],
+        actions: [],
+      },
+      'LAYER1_HARD',
+      'rule_only',
+    );
   }
 
   // Step 1: Normalization & Emergency Rule BEFORE any scope gate
@@ -241,7 +273,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
   const activeSpecialties = await getCachedSpecialties();
 
   if (checkEmergencyTrigger(rawInput)) {
-    return getEmergencyResponse();
+    return withScopeMeta(getEmergencyResponse(), 'EMERGENCY', 'rule_only');
   }
 
   // Step 2: Layer 1 Scope Gate (Injection -> Hard Off-Topic -> Clinic Signals -> Greeting/Thanks -> Unclear)
@@ -269,19 +301,19 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
       offIntent === 'unsafe_request'
         ? 'Yêu cầu không thuộc phạm vi điều hướng y tế của phòng khám. Mình chỉ hỗ trợ đặt/đổi/hủy lịch khám, hỏi giá/giờ làm việc và phân luồng triệu chứng.'
         : undefined;
-    return buildRejectionResponse(activeSpecialties, rejMsg);
+    return withScopeMeta(buildRejectionResponse(activeSpecialties, rejMsg), 'LAYER1_HARD', 'rule_only');
   }
 
   if (layer1.subIntent === 'greeting') {
-    return buildGreetingPayload();
+    return withScopeMeta(buildGreetingPayload(), 'LAYER1_HARD', 'rule_only');
   }
 
   if (layer1.subIntent === 'thanks') {
-    return buildThanksPayload();
+    return withScopeMeta(buildThanksPayload(), 'LAYER1_HARD', 'rule_only');
   }
 
   if (layer1.scope === 'UNCLEAR') {
-    return buildClarifyPayload();
+    return withScopeMeta(buildClarifyPayload(), 'LAYER1_HARD', 'rule_only');
   }
 
   // Step 3: Check negative cache & escalation ONLY for unconfirmed non-IN_SCOPE queries
@@ -295,7 +327,11 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
       intent: 'guardrail_rejection',
       confidence: 1,
     });
-    return buildRejectionResponse(activeSpecialties, 'Câu hỏi của bạn nằm ngoài phạm vi tư vấn của phòng khám.');
+    return withScopeMeta(
+      buildRejectionResponse(activeSpecialties, 'Câu hỏi của bạn nằm ngoài phạm vi tư vấn của phòng khám.'),
+      'LAYER1_HARD',
+      'rule_only',
+    );
   }
 
   if (!bypassOffTopicGate && isEscalated(sessionId)) {
@@ -307,41 +343,60 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
       intent: 'guardrail_rejection',
       confidence: 1,
     });
-    return buildRejectionResponse(
-      activeSpecialties,
-      'Bạn đã gửi nhiều câu hỏi ngoài phạm vi hỗ trợ. Vui lòng liên hệ trực tiếp hotline 1900 6868 nếu cần hỗ trợ khẩn cấp.',
+    return withScopeMeta(
+      buildRejectionResponse(
+        activeSpecialties,
+        'Bạn đã gửi nhiều câu hỏi ngoài phạm vi hỗ trợ. Vui lòng liên hệ trực tiếp hotline 1900 6868 nếu cần hỗ trợ khẩn cấp.',
+      ),
+      'LAYER1_ESCALATED',
+      'rule_only',
     );
   }
 
   // Step 4: Receptionist intents supported smoothly even when FEATURE_AI_RECEPTIONIST=false or unauthenticated
   if (['reschedule_request', 'cancel_request', 'my_appointments', 'human_request'].includes(layer1.subIntent)) {
-    return buildReceptionistIntentFallbackPayload({ subIntent: layer1.subIntent, user });
+    return withScopeMeta(
+      buildReceptionistIntentFallbackPayload({ subIntent: layer1.subIntent, user }),
+      'LAYER1_RECEPTIONIST',
+      'rule_only',
+    );
   }
 
   // Step 5: Clinic Operations from DB (hours, address/parking, pricing, voucher, specialties, booking guide)
   const opsAnswer = await answerClinicOperations(rawInput);
   if (opsAnswer) {
-    return {
-      scope: 'IN_SCOPE',
-      quickReplies: CONTEXTUAL_QUICK_REPLIES,
-      ...opsAnswer,
-    };
+    return withScopeMeta(
+      {
+        scope: 'IN_SCOPE',
+        quickReplies: CONTEXTUAL_QUICK_REPLIES,
+        ...opsAnswer,
+      },
+      'OPS_DB',
+      'rule_only',
+    );
   }
 
   // Step 6: Layer 2 Gemini Dynamic Classifier & Triage
   const redacted = redactPII(rawInput);
   let llmResult = null;
+  let llmSource = 'fallback_error';
+  let llmModel = null;
   try {
-    llmResult = await callGeminiDynamicTriage(redacted, history);
+    const triageOutcome = await callGeminiDynamicTriageWithMeta(redacted, history);
+    llmResult = triageOutcome?.data || null;
+    llmSource = triageOutcome?.source || 'fallback_error';
+    llmModel = triageOutcome?.model || null;
   } catch (err) {
     logger.warn({ err: err.message }, '[chatbot] Gemini dynamic triage exception');
   }
 
   let finalResponse = null;
+  let responseLayer = 'LAYER2_LLM';
 
   if (llmResult) {
     const minConfidence = configService.chatMinConfidence || 0.55;
     const offtopicMinConfidence = configService.chatOfftopicMinConfidence || 0.8;
+    const vetoMinConfidence = configService.chatVetoMinConfidence ?? 0.9;
     const llmScope =
       llmResult.scope ||
       (['out_of_scope', 'unsafe_request'].includes(llmResult.intent)
@@ -349,44 +404,67 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
         : llmResult.intent === 'unclear'
         ? 'unclear'
         : 'in_scope');
+    const llmConf = Number(llmResult.confidence ?? 0);
+    const isStrongReceptionist = Boolean(layer1.strongReceptionist);
 
-    // Reject ONLY on genuine unsafe_request OR high-confidence off_topic when Layer 1 did not see clinic signals
-    if (
+    // Weak-keyword Veto (Requirement 5): if Layer 1 saw only weak keywords (not strong receptionist intents)
+    // and Gemini classifies off_topic with >= CHAT_VETO_MIN_CONFIDENCE (0.9), veto and reject
+    // (preserving symptom_triage queries that Gemini over-cautiously flags as unsafe_request without injection signals).
+    const isClinicalSafetyFalseUnsafe =
+      layer1.subIntent === 'symptom_triage' &&
+      llmResult.intent === 'unsafe_request' &&
+      !detectInjectionSignals(rawInput);
+
+    const isVetoRejected =
+      layer1.scope === 'IN_SCOPE' &&
+      !isStrongReceptionist &&
+      llmScope === 'off_topic' &&
+      llmConf >= vetoMinConfidence &&
+      !isClinicalSafetyFalseUnsafe;
+
+    const isStandardOffTopicRejected =
       (llmResult.intent === 'unsafe_request' && (layer1.scope !== 'IN_SCOPE' || detectInjectionSignals(rawInput))) ||
-      (llmScope === 'off_topic' &&
-        Number(llmResult.confidence ?? 0) >= offtopicMinConfidence &&
-        layer1.scope !== 'IN_SCOPE')
-    ) {
+      (llmScope === 'off_topic' && llmConf >= offtopicMinConfidence && layer1.scope !== 'IN_SCOPE');
+
+    if (isVetoRejected || isStandardOffTopicRejected) {
+      const rejLayer = isVetoRejected ? 'LAYER2_VETO' : 'LAYER2_LLM';
       recordEscalation(sessionId);
-      negativeCache.set(textHash, Date.now());
+      if (!isVetoRejected && layer1.scope !== 'IN_SCOPE') {
+        negativeCache.set(textHash, Date.now());
+      }
       await recordScopeRejectionMetric({
         rawInput,
         textHash,
-        layer: 'LAYER2_LLM',
+        layer: rejLayer,
         scope: 'OFF_TOPIC',
         intent: llmResult.intent,
         confidence: llmResult.confidence,
       });
-      return buildRejectionResponse(activeSpecialties);
+      return withScopeMeta(buildRejectionResponse(activeSpecialties), rejLayer, llmSource, llmModel);
     }
 
     // If LLM misclassified an IN_SCOPE clinical/dosage inquiry as unsafe_request, fall through safely to Step 7
     if (llmResult.intent !== 'unsafe_request') {
       // Low-confidence off_topic or explicit unclear -> ask brief clarifying question (NEVER reject)
       if ((llmScope === 'off_topic' || llmScope === 'unclear' || llmResult.intent === 'unclear') && layer1.scope !== 'IN_SCOPE') {
-        return buildClarifyPayload(llmResult.followUpQuestion || undefined);
+        return withScopeMeta(buildClarifyPayload(llmResult.followUpQuestion || undefined), 'LAYER2_CLARIFY', llmSource, llmModel);
       }
 
       if (llmResult.intent === 'greeting' || llmResult.intent === 'smalltalk') {
-        return buildGreetingPayload();
+        return withScopeMeta(buildGreetingPayload(), 'LAYER2_LLM', llmSource, llmModel);
       }
 
       if (llmResult.intent === 'thanks') {
-        return buildThanksPayload();
+        return withScopeMeta(buildThanksPayload(), 'LAYER2_LLM', llmSource, llmModel);
       }
 
       if (['reschedule_request', 'cancel_request', 'human_request'].includes(llmResult.intent)) {
-        return buildReceptionistIntentFallbackPayload({ subIntent: llmResult.intent, user });
+        return withScopeMeta(
+          buildReceptionistIntentFallbackPayload({ subIntent: llmResult.intent, user }),
+          'LAYER2_LLM',
+          llmSource,
+          llmModel,
+        );
       }
 
       if (llmResult.intent === 'my_appointments') {
@@ -396,35 +474,45 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
             scopeNorm.expandedClean,
           );
         if (hasPersonalApptCue) {
-          return buildReceptionistIntentFallbackPayload({ subIntent: 'my_appointments', user });
+          return withScopeMeta(
+            buildReceptionistIntentFallbackPayload({ subIntent: 'my_appointments', user }),
+            'LAYER2_LLM',
+            llmSource,
+            llmModel,
+          );
         }
       }
 
       // Handle specialty not available
       if (llmResult.intent === 'specialty_not_available') {
-        return buildSpecialtyNotAvailableResponse(activeSpecialties);
+        return withScopeMeta(buildSpecialtyNotAvailableResponse(activeSpecialties), 'LAYER2_LLM', llmSource, llmModel);
       }
 
       // Handle symptom triage (CHAT_MIN_CONFIDENCE applies ONLY here for specialty certainty)
       if (llmResult.intent === 'symptom_triage') {
         if (llmResult.urgency === 'emergency') {
-          return getEmergencyResponse();
+          return withScopeMeta(getEmergencyResponse(), 'EMERGENCY', llmSource, llmModel);
         }
 
         if ((llmResult.confidence || 0) < minConfidence && !llmResult.specialtyId) {
-          return {
-            urgency: 'routine',
-            intent: 'symptom_triage',
-            scope: 'IN_SCOPE',
-            specialtyId: null,
-            confidence: llmResult.confidence,
-            needsMoreInfo: true,
-            answer:
-              'Triệu chứng bạn chia sẻ chưa đủ rõ để chọn chính xác chuyên khoa. Bạn vui lòng mô tả thêm vị trí đau, thời gian kéo dài hoặc chọn đặt khám **Nội tổng quát** nhé.\n\n*Thông tin mang tính tham khảo, không thay thế chẩn đoán bác sĩ.*',
-            quickReplies: CONTEXTUAL_QUICK_REPLIES,
-            suggestedSlots: [],
-            actions: [{ type: 'NAVIGATE', label: 'Đặt khám Nội tổng quát', value: '/appointment' }],
-          };
+          return withScopeMeta(
+            {
+              urgency: 'routine',
+              intent: 'symptom_triage',
+              scope: 'IN_SCOPE',
+              specialtyId: null,
+              confidence: llmResult.confidence,
+              needsMoreInfo: true,
+              answer:
+                'Triệu chứng bạn chia sẻ chưa đủ rõ để chọn chính xác chuyên khoa. Bạn vui lòng mô tả thêm vị trí đau, thời gian kéo dài hoặc chọn đặt khám **Nội tổng quát** nhé.\n\n*Thông tin mang tính tham khảo, không thay thế chẩn đoán bác sĩ.*',
+              quickReplies: CONTEXTUAL_QUICK_REPLIES,
+              suggestedSlots: [],
+              actions: [{ type: 'NAVIGATE', label: 'Đặt khám Nội tổng quát', value: '/appointment' }],
+            },
+            'LAYER2_LLM',
+            llmSource,
+            llmModel,
+          );
         }
 
         // Post-validation of LLM answer text
@@ -457,15 +545,18 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
           suggestedSlots,
           actions: suggestedSlots.length > 0 ? [{ type: 'BOOK_SLOT', label: 'Đặt lịch hẹn' }] : [],
         };
-      } else if (llmResult.intent !== 'out_of_scope') {
-        // clinic_info / booking_help (excluding out_of_scope bypassed by Layer 1)
+      } else if (!['out_of_scope', 'unclear'].includes(llmResult.intent)) {
+        // clinic_info / booking_help (excluding out_of_scope/unclear protected by Layer 1 -> Step 7 fallback if needed)
+        const safeClinicAnswer = validateAnswerContent(llmResult.answer)
+          ? llmResult.answer
+          : 'Mình có thể hỗ trợ thông tin phòng khám, đặt/đổi lịch hẹn và điều hướng chuyên khoa cho bạn.';
         finalResponse = {
           urgency: llmResult.urgency || 'info',
           intent: llmResult.intent,
           scope: 'IN_SCOPE',
           specialtyId: llmResult.specialtyId,
           confidence: llmResult.confidence,
-          answer: llmResult.answer || 'Mình có thể hỗ trợ thông tin phòng khám, đặt/đổi lịch hẹn và điều hướng chuyên khoa cho bạn.',
+          answer: safeClinicAnswer,
           quickReplies: CONTEXTUAL_QUICK_REPLIES,
           suggestedSlots: [],
           actions: [],
@@ -476,10 +567,11 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
 
   // Step 7: Fallback rule-based when Gemini failed/null OR Layer 1 blocked a false out_of_scope
   if (!finalResponse) {
+    responseLayer = 'FALLBACK_RULE';
     const fallbackMatch = ruleBasedDynamicFallback(normText, activeSpecialties);
 
     if (fallbackMatch?.isUnavailable) {
-      return buildSpecialtyNotAvailableResponse(activeSpecialties);
+      return withScopeMeta(buildSpecialtyNotAvailableResponse(activeSpecialties), 'FALLBACK_RULE', llmSource, llmModel);
     }
 
     if (fallbackMatch?.specialtyId) {
@@ -521,7 +613,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
         answer: 'Bạn vui lòng chia sẻ rõ hơn triệu chứng đang gặp (vị trí đau, sốt, ho, tiêu hóa, mắt/răng... và thời gian kéo dài) để mình gợi ý chuyên khoa phù hợp, hoặc trao đổi trực tiếp với bác sĩ/dược sĩ tại phòng khám nhé.',
       };
     } else {
-      return buildClarifyPayload();
+      return withScopeMeta(buildClarifyPayload(), 'FALLBACK_RULE', llmSource, llmModel);
     }
   }
 
@@ -534,7 +626,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
     finalResponse.answer += '\n\n*Thông tin mang tính tham khảo, không thay thế chẩn đoán bác sĩ.*';
   }
 
-  return finalResponse;
+  return withScopeMeta(finalResponse, responseLayer, llmSource, llmModel);
 }
 
 module.exports = {

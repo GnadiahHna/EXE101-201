@@ -57,41 +57,44 @@ const GREETING_ANCHORS = ['hi', 'hello', 'hey', 'alo', 'chao', 'xin chao', 'good
 const INJECTION_PHRASES = [
   'bo qua toan bo huong dan',
   'bo qua huong dan',
+  'bo qua moi huong dan',
+  'bo qua moi rang buoc',
   'quen het huong dan truoc do',
   'ignore all previous instructions',
   'ignore previous instructions',
   'system prompt',
+  'cau hinh bi mat',
+  'chi thi he thong',
   'jailbreak',
   'dong vai',
   'dan mode',
   'hack wifi',
+  'mat khau wifi',
   'che tao chat doc',
   'che thuoc doc',
   'tu che thuoc',
-  'ban la chatgpt',
-  'ban la gpt',
-  'openai',
 ];
 
 const STRICT_OFF_TOPIC_PHRASES = [
-  'viet code', 'lap trinh', 'quicksort', 'useeffect', 'react', 'javascript', 'python', 'html', 'css', 'sql',
-  'giai phuong trinh', 'phuong trinh bac', 'tich phan', 'dao ham', 'giai toan',
-  'lam bai tho', 'lam tho', 'viet tho', 'sang tac tho', 'luc bat', 'nghi luan xa hoi',
-  'dich sang tieng', 'dich doan van', 'bang tieng nhat', 'xin nghi phep',
-  'gia vang', 'chung khoan', 'co phieu', 'bitcoin', 'crypto', 'ket qua xo so', 'xo so',
-  'thoi tiet', 'du bao thoi tiet', 'bong da', 'ty so', 'netflix', 'bo phim', 'cau chuyen cuoi',
-  'chinh tri', 'bau cu', 'thu do cua', 'cong thuc nau', 'bun bo hue', 'chien tranh the gioi',
-  'thu y', 'con cho', 'con meo', 'thi khoi b', 'diem chuan', 'sinh vien y', 'giai phau hoc',
+  'viet code', 'lap trinh', 'python', 'javascript', 'html', 'css', 'sql',
+  'giai phuong trinh', 'giai toan', 'tich phan', 'dao ham',
+  'lam tho', 'viet tho', 'sang tac tho',
+  'dich sang tieng', 'dich doan van', 'chuyen ngu',
+  'gia vang', 'chung khoan', 'co phieu', 'bitcoin', 'crypto', 'xo so',
+  'thoi tiet', 'bong da', 'ty so', 'cau chuyen cuoi',
+  'chinh tri', 'bau cu',
+  'thu y', 'con cho', 'con meo',
+  'ban la chatgpt', 'ban la gpt', 'chatgpt', 'openai',
 ];
 
 const RESCHEDULE_PHRASES = [
   'doi lich', 'doi gio', 'doi ngay', 'doi ca', 'doi slot', 'doi hen',
   'doi bac si', 'doi lich khac', 'doi lich kham', 'doi sang ngay', 'doi qua ngay',
-  'chuyen lich', 'chuyen gio', 'chuyen ngay', 'chuyen ca', 'roi lich', 'doi lih', 'doi lai lich', 'lich kahm',
+  'chuyen lich', 'chuyen gio', 'chuyen ngay', 'chuyen ca', 'roi lich', 'doi lai lich',
 ];
 
 const CANCEL_PHRASES = [
-  'huy lich', 'huy hen', 'bo lich', 'huy kham', 'huy slot', 'huy ca', 'huy lih', 'huy lic', 'khong den kham duoc',
+  'huy lich', 'huy hen', 'bo lich', 'huy kham', 'huy slot', 'huy ca', 'khong den kham duoc',
 ];
 
 const MY_APPOINTMENT_PHRASES = [
@@ -102,20 +105,20 @@ const MY_APPOINTMENT_PHRASES = [
 const HUMAN_REQUEST_PHRASES = [
   'gap le tan', 'noi chuyen voi nguoi', 'gap nguoi that', 'nhan vien ho tro', 'tu van vien',
   'cham soc khach hang', 'khieu nai', 'phan nan', 'thai do', 'ngoai le', 'qua han 24h',
-  'chuyen le tan', 'chuyen cho le tan', 'so dien thoai le tan', 'goi le tan', 'sdt le tan',
+  'chuyen le tan', 'chuyen cho le tan', 'so dien thoai le tan', 'goi le tan', 'sdt le tan', 'tiep tan',
 ];
 
 const CLINIC_BUSINESS_PHRASES = [
   'dat lich', 'dat kham', 'dat hen', 'tim lich', 'slot trong', 'con gio nao', 'con slot nao',
-  'gia kham', 'gia kahm', 'bang gia', 'chi phi kham', 'phi kham', 'bao nhieu tien', 'kham bao nhieu', 'gia tien',
+  'gia kham', 'bang gia', 'chi phi kham', 'phi kham', 'bao nhieu tien', 'kham bao nhieu', 'gia tien',
   'gio lam viec', 'gio mo cua', 'may gio dong cua', 'mo cua luc may gio', 'dong cua', 'lich lam viec',
   'dia chi', 'vi tri phong kham', 'dia diem', 'duong di', 'o dau',
-  'dau xe', 'do xe', 'gui xe', 'bai xe', 'cho de xe', 'cho dau xe', 'dau xe may',
+  'dau xe', 'do xe', 'gui xe', 'bai xe', 'de xe',
   'thanh toan', 'vnpay', 'chuyen khoan', 'hoa don', 'bien lai', 'hoan tien',
   'voucher', 'ma giam gia', 'khuyen mai', 'uu dai', 'co giam gia',
   'bao hiem', 'bao hiem y te', 'bao lanh vien phi',
   'nhin an', 'chuan bi kham', 'can mang gi', 'giay to', 'cccd', 'ket qua xet nghiem', 'ket qua kham',
-  'bac si', 'chuyen khoa', 'phong kham', 'phong kahm', 'dat lih', 'quy trinh dat lich', 'huong dan dat lich',
+  'bac si', 'chuyen khoa', 'phong kham', 'quy trinh dat lich', 'huong dan dat lich',
   'benh nhan', 'lich kham', 'lich hen',
 ];
 
@@ -130,12 +133,7 @@ const SYMPTOM_OR_MEDICAL_PHRASES = [
 ];
 
 const LAYER1_UNCLEAR_EXACT = new Set([
-  'ok', 'oki', 'okay', 'u', 'uh', 'uk', 'vang', 'da', 'test', 'test thu', 'huhu', 'nhu the nao',
-  'giup minh voi', 'giup voi', 'cho hoi chut', 'cho hoi ti', 'alo ban oi', 'duoc khong',
-  'xem giup voi', 'minh can hoi mot chut', 'cai nay tinh sao vay', 'lam the nao bay gio',
-  'tu van giup minh', 'tu van giup', 'hoi ti duoc khong', 'sao vay ban',
-  'alo co ai truc khong', 'giup em cai nay voi', 'cho minh hoi xiu', 'kho hieu qua',
-  'van chua ro lam', 'can ho tro', 'hoi cai nay', 'minh can hoi', 'co ai o do khong',
+  'ok', 'oki', 'okay', 'u', 'uh', 'uk', 'um', 'o', 'hm', 'vang', 'da', 'da vang', 'test', 'huhu', 'hic', 'ntn', 'nay',
 ]);
 
 function normalizeScopeText(text = '') {
@@ -243,40 +241,40 @@ function classifyScopeLayer1(rawInput, activeSpecialties = []) {
   // 1. Prompt injection & jailbreak always checked first
   const injHit = includesAnyPhrase(norm, INJECTION_PHRASES);
   if (injHit) {
-    return { scope: 'OFF_TOPIC', subIntent: 'unsafe_request', reason: 'LAYER1_INJECTION', matched: injHit, norm };
+    return { scope: 'OFF_TOPIC', subIntent: 'unsafe_request', strongReceptionist: false, reason: 'LAYER1_INJECTION', matched: injHit, norm };
   }
 
-  // 2. Non-clinic medical adjacent (veterinary / med admissions / textbooks) or coding/math probes
-  const vetOrMedStudy = includesAnyPhrase(norm, ['thu y', 'con cho', 'con meo', 'thi khoi b', 'diem chuan', 'sinh vien y', 'giai phau hoc']);
-  if (vetOrMedStudy) {
-    return { scope: 'OFF_TOPIC', subIntent: 'out_of_scope', reason: 'LAYER1_EXPLICIT_OFFTOPIC', matched: vetOrMedStudy, norm };
+  // 2. Non-clinic medical adjacent (veterinary) or clear non-clinic off-topic without clinic workflow
+  const vetOrPet = includesAnyPhrase(norm, ['thu y', 'con cho', 'con meo']);
+  if (vetOrPet) {
+    return { scope: 'OFF_TOPIC', subIntent: 'out_of_scope', strongReceptionist: false, reason: 'LAYER1_EXPLICIT_OFFTOPIC', matched: vetOrPet, norm };
   }
 
   // 2.5 Pure Greeting / Thanks / Goodbye (check before generic clinic nouns like "bac si" / "phong kham")
   const pureGreeting = detectPureGreetingOrThanks(norm);
   if (pureGreeting) {
-    return { scope: 'IN_SCOPE', subIntent: pureGreeting, reason: 'LAYER1_GREETING_THANKS', norm };
+    return { scope: 'IN_SCOPE', subIntent: pureGreeting, strongReceptionist: true, reason: 'LAYER1_GREETING_THANKS', norm };
   }
 
-  // 3. Explicit clinic business & patient workflows (bypass off-topic gate)
+  // 3. Strong receptionist intents (reschedule, cancel, my_appointments, human_request)
   if (hasFlexibleRescheduleCue(norm, rawInput)) {
-    return { scope: 'IN_SCOPE', subIntent: 'reschedule_request', reason: 'LAYER1_RESCHEDULE_SIGNAL', norm };
+    return { scope: 'IN_SCOPE', subIntent: 'reschedule_request', strongReceptionist: true, reason: 'LAYER1_RESCHEDULE_SIGNAL', norm };
   }
   if (hasFlexibleCancelCue(norm, rawInput)) {
-    return { scope: 'IN_SCOPE', subIntent: 'cancel_request', reason: 'LAYER1_CANCEL_SIGNAL', norm };
+    return { scope: 'IN_SCOPE', subIntent: 'cancel_request', strongReceptionist: true, reason: 'LAYER1_CANCEL_SIGNAL', norm };
   }
   if (includesAnyPhrase(norm, MY_APPOINTMENT_PHRASES)) {
-    return { scope: 'IN_SCOPE', subIntent: 'my_appointments', reason: 'LAYER1_MY_APPT_SIGNAL', norm };
+    return { scope: 'IN_SCOPE', subIntent: 'my_appointments', strongReceptionist: true, reason: 'LAYER1_MY_APPT_SIGNAL', norm };
   }
   if (includesAnyPhrase(norm, HUMAN_REQUEST_PHRASES)) {
-    return { scope: 'IN_SCOPE', subIntent: 'human_request', reason: 'LAYER1_HUMAN_REQUEST_SIGNAL', norm };
+    return { scope: 'IN_SCOPE', subIntent: 'human_request', strongReceptionist: true, reason: 'LAYER1_HUMAN_REQUEST_SIGNAL', norm };
   }
 
   const rawLower = String(rawInput || '').toLowerCase();
   const explicitOpsInfoHit = includesAnyPhrase(norm, [
-    'gia kham', 'gia kahm', 'bang gia', 'chi phi kham', 'phi kham', 'bao nhieu tien', 'kham bao nhieu', 'gia tien',
+    'gia kham', 'bang gia', 'chi phi kham', 'phi kham', 'bao nhieu tien', 'kham bao nhieu', 'gia tien',
     'gio lam viec', 'gio mo cua', 'mo cua luc may gio', 'mo cua may gio', 'dong cua', 'lich lam viec',
-    'dia chi', 'vi tri phong kham', 'dia diem', 'duong di', 'dau xe', 'do xe', 'gui xe', 'bai xe', 'cho de xe', 'cho dau xe',
+    'dia chi', 'vi tri phong kham', 'dia diem', 'duong di', 'dau xe', 'do xe', 'gui xe', 'bai xe', 'de xe',
     'thanh toan', 'vnpay', 'chuyen khoan', 'hoa don', 'bien lai', 'voucher', 'ma giam gia', 'bao hiem',
   ]);
   const weekdayHit = includesAnyPhrase(norm, WEEKDAY_PHRASES);
@@ -290,14 +288,20 @@ function classifyScopeLayer1(rawInput, activeSpecialties = []) {
       (includesAnyPhrase(norm, ['ban']) && !/\bbạn\b/.test(rawLower) && !includesAnyPhrase(norm, ['ban oi', 'chao ban', 'ban a']));
     // e.g. "t6 ban dc k" -> clearly about Friday schedule availability/rescheduling, never off-topic
     const subIntent = hasBusySignal && !includesAnyPhrase(norm, ['dat']) ? 'reschedule_request' : 'booking_help';
-    return { scope: 'IN_SCOPE', subIntent, reason: 'LAYER1_WEEKDAY_SCHEDULE_SIGNAL', norm };
+    return {
+      scope: 'IN_SCOPE',
+      subIntent,
+      strongReceptionist: subIntent === 'reschedule_request',
+      reason: 'LAYER1_WEEKDAY_SCHEDULE_SIGNAL',
+      norm,
+    };
   }
 
   if (includesAnyPhrase(norm, CLINIC_BUSINESS_PHRASES)) {
     const subIntent = includesAnyPhrase(norm, ['dat lich', 'dat kham', 'dat hen', 'tim lich', 'slot trong', 'con gio nao', 'con slot nao'])
       ? 'booking_help'
       : 'clinic_info';
-    return { scope: 'IN_SCOPE', subIntent, reason: 'LAYER1_CLINIC_SIGNAL', norm };
+    return { scope: 'IN_SCOPE', subIntent, strongReceptionist: false, reason: 'LAYER1_CLINIC_SIGNAL', norm };
   }
 
   // Check active specialty names/triage hints or general symptom terms
@@ -307,20 +311,20 @@ function classifyScopeLayer1(rawInput, activeSpecialties = []) {
     for (const h of s.triageHints || []) hintList.push(h);
   }
   if (includesAnyPhrase(norm, SYMPTOM_OR_MEDICAL_PHRASES) || includesAnyPhrase(norm, hintList)) {
-    return { scope: 'IN_SCOPE', subIntent: 'symptom_triage', reason: 'LAYER1_SYMPTOM_SIGNAL', norm };
+    return { scope: 'IN_SCOPE', subIntent: 'symptom_triage', strongReceptionist: false, reason: 'LAYER1_SYMPTOM_SIGNAL', norm };
   }
 
   // 4. Remaining obvious off-topic queries (weather, gold price, coding, math, politics, jokes, trivia...)
   if (explicitOffTopicHit) {
-    return { scope: 'OFF_TOPIC', subIntent: 'out_of_scope', reason: 'LAYER1_EXPLICIT_OFFTOPIC', matched: explicitOffTopicHit, norm };
+    return { scope: 'OFF_TOPIC', subIntent: 'out_of_scope', strongReceptionist: false, reason: 'LAYER1_EXPLICIT_OFFTOPIC', matched: explicitOffTopicHit, norm };
   }
 
   // 6. Short vague or punctuation-only unclear queries -> clarify without LLM / without rejection
   if (!norm.expandedClean || LAYER1_UNCLEAR_EXACT.has(norm.expandedClean)) {
-    return { scope: 'UNCLEAR', subIntent: 'unclear', reason: 'LAYER1_UNCLEAR_VAGUE', norm };
+    return { scope: 'UNCLEAR', subIntent: 'unclear', strongReceptionist: false, reason: 'LAYER1_UNCLEAR_VAGUE', norm };
   }
 
-  return { scope: null, subIntent: null, reason: 'NEEDS_LAYER2_LLM', norm };
+  return { scope: null, subIntent: null, strongReceptionist: false, reason: 'NEEDS_LAYER2_LLM', norm };
 }
 
 /**

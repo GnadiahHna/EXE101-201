@@ -138,7 +138,7 @@ async function recordTokenUsage(purpose, totalTokens = 0) {
  * @param {number} [params.timeoutMs=10000]
  * @returns {Promise<{ data: any, model: string, usageMetadata?: object } | null>}
  */
-async function generateStructured({
+async function generateStructuredWithOutcome({
   purpose = 'triage',
   systemInstruction,
   contents,
@@ -151,18 +151,18 @@ async function generateStructured({
   // Check AI processing feature flag
   if (!configService.aiProcessingEnabled) {
     logger.info({ purpose }, '[gemini.client] AI processing disabled by config');
-    return null;
+    return { ok: false, data: null, source: 'fallback_disabled', model: null };
   }
 
   const apiKey = configService.geminiApiKey;
   if (!apiKey) {
     logger.info({ purpose }, '[gemini.client] No GEMINI_API_KEY configured');
-    return null;
+    return { ok: false, data: null, source: 'fallback_no_key', model: null };
   }
 
   if (isCircuitOpen(purpose)) {
     logger.warn({ purpose }, '[gemini.client] Circuit breaker active, skipping Gemini call');
-    return null;
+    return { ok: false, data: null, source: 'fallback_circuit', model: null };
   }
 
   // Budget cap per actual Gemini HTTP call
@@ -172,12 +172,14 @@ async function generateStructured({
 
   const effectiveTimeout = timeoutMs || (purpose === 'intake_summary' ? 20000 : 10000);
   const models = configService.geminiModels || ['gemini-3.5-flash'];
+  let hadBudgetFailure = false;
 
   // Try models in order (at most 1 cycle)
   for (const model of models) {
     const budgetOk = await consumeDailyBudget(purpose, maxBudget);
     if (!budgetOk) {
-      return null;
+      hadBudgetFailure = true;
+      return { ok: false, data: null, source: 'fallback_budget', model: null };
     }
 
     const controller = new AbortController();
@@ -231,7 +233,7 @@ async function generateStructured({
         const errorText = await res.text().catch(() => '');
         logger.error({ model, status: res.status, errorText }, '[gemini.client] Gemini request failed');
         recordFailure(purpose);
-        return null;
+        return { ok: false, data: null, source: 'fallback_error', model };
       }
 
       const payload = await res.json();
@@ -239,7 +241,7 @@ async function generateStructured({
       // Check prompt feedback blockReason
       if (payload?.promptFeedback?.blockReason) {
         logger.warn({ blockReason: payload.promptFeedback.blockReason }, '[gemini.client] Prompt blocked by safety');
-        return null;
+        return { ok: false, data: null, source: 'fallback_error', model };
       }
 
       const candidate = payload?.candidates?.[0];
@@ -248,7 +250,7 @@ async function generateStructured({
       // SAFETY, RECITATION, MAX_TOKENS without complete object are considered errors
       if (finishReason && finishReason !== 'STOP') {
         logger.warn({ finishReason }, '[gemini.client] Candidate finished with non-STOP status');
-        return null;
+        return { ok: false, data: null, source: 'fallback_error', model };
       }
 
       const rawText = candidate?.content?.parts?.[0]?.text;
@@ -263,7 +265,7 @@ async function generateStructured({
         parsedJson = JSON.parse(rawText.trim());
       } catch (parseErr) {
         logger.warn({ parseErr: parseErr.message, rawText: rawText.slice(0, 150) }, '[gemini.client] JSON parse failed');
-        return null;
+        return { ok: false, data: null, source: 'fallback_error', model };
       }
 
       // Schema validation via Zod
@@ -274,7 +276,7 @@ async function generateStructured({
             { errors: validation.error.issues, parsedJson },
             '[gemini.client] Zod schema validation failed for LLM response',
           );
-          return null;
+          return { ok: false, data: null, source: 'fallback_error', model };
         }
         parsedJson = validation.data;
       }
@@ -296,6 +298,8 @@ async function generateStructured({
       );
 
       return {
+        ok: true,
+        source: 'live',
         data: parsedJson,
         model,
         usageMetadata: payload?.usageMetadata,
@@ -313,7 +317,17 @@ async function generateStructured({
 
   // All models exhausted
   recordFailure(purpose);
-  return null;
+  return { ok: false, data: null, source: hadBudgetFailure ? 'fallback_budget' : 'fallback_error', model: null };
+}
+
+async function generateStructured(params) {
+  const outcome = await generateStructuredWithOutcome(params);
+  if (!outcome.ok) return null;
+  return {
+    data: outcome.data,
+    model: outcome.model,
+    usageMetadata: outcome.usageMetadata,
+  };
 }
 
 /**
@@ -526,6 +540,7 @@ async function generateWithTools({
 
 module.exports = {
   generateStructured,
+  generateStructuredWithOutcome,
   generateWithTools,
   consumeDailyBudget,
   circuitBreakers,

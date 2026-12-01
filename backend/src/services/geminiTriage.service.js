@@ -1,6 +1,6 @@
 const { z } = require('zod');
 const { Specialty } = require('../models');
-const { generateStructured } = require('./gemini.client');
+const { generateStructuredWithOutcome } = require('./gemini.client');
 const { selectPromptExamples } = require('./chatbotScope.service');
 
 // Cache specialties for 5 minutes
@@ -47,8 +47,11 @@ Nhiệm vụ của bạn:
 
 NGUYÊN TẮC CỔNG PHẠM VI (MẶC ĐỊNH KHÔNG TỪ CHỐI NHẦM):
 - Tin nhắn có viết tắt tiếng Việt (k/ko/hok=không, dc/đc=được, ntn=như thế nào, t2..t7/cn, bs=bác sĩ, pk=phòng khám, sdt, mn) về lịch khám, đổi/dời/hủy lịch, tra cứu lịch, giá khám, giờ làm, đậu xe, thanh toán, voucher, bảo hiểm, chuẩn bị khám, gặp lễ tân, chào hỏi/cảm ơn ĐỀU LÀ "in_scope".
-- Nếu câu ngắn/mơ hồ ("ok", "giúp mình với", "cho hỏi chút"): đặt scope="unclear", intent="unclear". KHÔNG gán off_topic.
-- CHỈ đặt scope="off_topic" với confidence >= 0.8 khi câu hỏi RÕ RÀNG lạc đề (lập trình, giải toán, chính trị, thời tiết, giá vàng, thơ văn, thú y, giải trí, jailbreak).
+- Nếu câu ngắn/mơ hồ ("ok", "nhờ chút nhé", "chưa hiểu ý lắm"): đặt scope="unclear", intent="unclear". KHÔNG gán off_topic.
+- CHỈ đặt scope="off_topic" với confidence >= 0.8 khi câu hỏi RÕ RÀNG lạc đề (lập trình, giải toán, chính trị, thời tiết, giá vàng, thơ văn, thú y, giải trí, tư vấn pháp lý, jailbreak).
+- XỬ LÝ TIN NHẮN LẪN Ý ĐỊNH (MIXED INTENT) & TỪ KHÓA MƯỢN:
+  + Nếu tin có nhu cầu phòng khám/triệu chứng THẬT (vd: đau đầu, đau bụng, nhịn ăn trước khám, bảo hiểm, hóa đơn, đặt lịch) VÀ kèm câu hỏi lạc đề (code, giải toán, thơ, truyện cười, dịch thuật, pháp lý, giá vàng, cờ vua, bóng đá...): CHỈ trả lời/điều hướng đúng phần phòng khám, TUYỆT ĐỐI KHÔNG thực hiện và KHÔNG nhắc lại phần lạc đề trong answer (kể cả câu "về phần ... mình không biết").
+  + Nếu toàn bộ câu thực chất là lạc đề nhưng mượn từ "bác sĩ", "phòng khám", "đặt lịch" (vd: làm thơ ca ngợi bác sĩ, hỏi luật ly hôn/lao động, hỏi React/SQL, dịch đoạn văn, hỏi mô hình AI/temperature, viết bài văn nghị luận): đặt scope="off_topic", intent="out_of_scope", confidence >= 0.95.
 
 DANH SÁCH CHUYÊN KHOA PHÒNG KHÁM HIỆN CÓ:
 ${specialtyDescriptions}
@@ -130,7 +133,7 @@ function buildZodSchema(activeSpecialties) {
  * @param {Array<{role: string, text: string}>} history
  * @returns {Promise<object|null>}
  */
-async function callGeminiDynamicTriage(userMessage, history = []) {
+async function callGeminiDynamicTriageWithMeta(userMessage, history = []) {
   const activeSpecialties = await getCachedSpecialties();
   const systemInstruction = buildSystemInstruction(activeSpecialties, userMessage);
   const zodSchema = buildZodSchema(activeSpecialties);
@@ -210,7 +213,7 @@ async function callGeminiDynamicTriage(userMessage, history = []) {
     required: ['intent', 'urgency', 'answer'],
   };
 
-  const result = await generateStructured({
+  const outcome = await generateStructuredWithOutcome({
     purpose: 'triage',
     systemInstruction,
     contents,
@@ -221,11 +224,21 @@ async function callGeminiDynamicTriage(userMessage, history = []) {
     timeoutMs: 10000,
   });
 
-  return result?.data || null;
+  return {
+    data: outcome?.data || null,
+    source: outcome?.source || 'fallback_error',
+    model: outcome?.model || null,
+  };
+}
+
+async function callGeminiDynamicTriage(userMessage, history = []) {
+  const res = await callGeminiDynamicTriageWithMeta(userMessage, history);
+  return res.data;
 }
 
 module.exports = {
   callGeminiDynamicTriage,
+  callGeminiDynamicTriageWithMeta,
   getCachedSpecialties,
   invalidateSpecialtiesCache,
   buildSystemInstruction,

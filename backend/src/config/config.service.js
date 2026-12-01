@@ -341,6 +341,10 @@ class ConfigService {
     return this.getNumber('CHAT_OFFTOPIC_MIN_CONFIDENCE', 0.8);
   }
 
+  get chatVetoMinConfidence() {
+    return this.getNumber('CHAT_VETO_MIN_CONFIDENCE', 0.9);
+  }
+
   get clinicName() {
     return this.getString('CLINIC_NAME', 'Phòng khám Đa khoa Quốc tế Nano Clinic');
   }
@@ -440,6 +444,7 @@ class ConfigService {
       chatDailyBudget: this.chatDailyBudget,
       chatMinConfidence: this.chatMinConfidence,
       chatOfftopicMinConfidence: this.chatOfftopicMinConfidence,
+      chatVetoMinConfidence: this.chatVetoMinConfidence,
       clinicName: this.clinicName,
       clinicAddress: this.clinicAddress,
       clinicHotline: this.clinicHotline,

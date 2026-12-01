@@ -27,7 +27,7 @@ async function answerClinicOperations(text) {
   }
 
   // 2. Địa chỉ / Vị trí / Đậu xe
-  if (matchesWordBoundary(expandedText, ['dia chi', 'o dau', 'cho nao', 'vi tri phong kham', 'dia diem', 'duong di', 'dau xe', 'do xe', 'gui xe', 'bai xe', 'cho de xe'])) {
+  if (matchesWordBoundary(expandedText, ['dia chi', 'o dau', 'cho nao', 'vi tri phong kham', 'dia diem', 'duong di', 'dau xe', 'do xe', 'gui xe', 'bai xe', 'de xe'])) {
     return {
       urgency: 'info',
       intent: 'clinic_address',
@@ -41,7 +41,7 @@ async function answerClinicOperations(text) {
   }
 
   // 3. Bảng giá khám / Chi phí khám bệnh
-  if (matchesWordBoundary(expandedText, ['bang gia', 'gia kham', 'gia kahm', 'chi phi kham', 'phi kham', 'kham ton bao nhieu', 'gia tien', 'kham bao nhieu', 'bao nhieu tien'])) {
+  if (matchesWordBoundary(expandedText, ['bang gia', 'gia kham', 'chi phi kham', 'phi kham', 'kham ton bao nhieu', 'gia tien', 'kham bao nhieu', 'bao nhieu tien'])) {
     // Lấy thông tin phí khám từ danh sách bác sĩ trong hệ thống
     const doctors = await User.find({ role: 'Doctor', isEnable: true, isDeleted: false })
       .select('consultationFee')
