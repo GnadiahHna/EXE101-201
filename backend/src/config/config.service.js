@@ -98,7 +98,17 @@ class ConfigService {
   }
 
   get trustProxy() {
-    return this.getString('TRUST_PROXY', 'loopback, linklocal, uniquelocal');
+    const raw = this.getString('TRUST_PROXY', '');
+    if (!raw || ['false', '0', 'off', 'no'].includes(raw.toLowerCase())) {
+      return false;
+    }
+    if (['true', 'yes'].includes(raw.toLowerCase())) {
+      return true;
+    }
+    if (/^\d+$/.test(raw)) {
+      return Number(raw);
+    }
+    return raw;
   }
 
   get redisUrl() {

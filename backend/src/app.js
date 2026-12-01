@@ -11,8 +11,8 @@ const { httpLogger } = require('./middlewares/logger.middleware');
 
 const app = express();
 
-// Trust proxy configured from env (loopback, linklocal, etc.), do NOT parse X-Forwarded-For manually
-app.set('trust proxy', env.trustProxy || true);
+// Trust proxy disabled by default; enable explicitly via TRUST_PROXY when behind a trusted reverse proxy
+app.set('trust proxy', env.trustProxy);
 
 // Helmet security headers (CSP, Referrer-Policy, nosniff, etc.)
 app.use(
