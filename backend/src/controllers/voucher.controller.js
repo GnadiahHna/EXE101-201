@@ -74,7 +74,7 @@ const getVoucherOwners = async (req, res) => {
 };
 
 const getUserVouchers = async (req, res) => {
-  const vouchers = await voucherService.getUserVouchers(req.params.userId);
+  const vouchers = await voucherService.getUserVouchers(req.params.userId, req.user, req);
   return sendSuccess(res, { data: vouchers });
 };
 

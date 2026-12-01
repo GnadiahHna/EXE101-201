@@ -32,13 +32,18 @@ const serializeUserVoucher = (uv, voucher, user) => {
   return {
     id: uvObj.id,
     voucherId: uvObj.voucherId,
-    voucherCode: v.code || '',
-    voucherName: v.name || null,
-    discountValue: v.discountValue !== undefined ? v.discountValue : null,
-    type: v.type || VOUCHER_TYPES.SERVICE_TICKET,
-    expiryDate: v.expiryDate instanceof Date ? v.expiryDate.toISOString() : (v.expiryDate || null),
+    voucherCode: uvObj.voucherCode || v.code || '',
+    voucherName: uvObj.voucherName ?? v.name ?? null,
+    discountValue: uvObj.discountValue !== undefined && uvObj.discountValue !== null
+      ? uvObj.discountValue
+      : (v.discountValue !== undefined ? v.discountValue : null),
+    type: uvObj.type || v.type || VOUCHER_TYPES.SERVICE_TICKET,
+    expiryDate: (uvObj.expiryDate || v.expiryDate) instanceof Date
+      ? (uvObj.expiryDate || v.expiryDate).toISOString()
+      : (uvObj.expiryDate || v.expiryDate || null),
     issuedAt: uvObj.issuedAt instanceof Date ? uvObj.issuedAt.toISOString() : (uvObj.issuedAt || null),
     used: Boolean(uvObj.used),
+    usedAt: uvObj.usedAt instanceof Date ? uvObj.usedAt.toISOString() : (uvObj.usedAt || null),
     userId: uvObj.userId,
     userFullName: u.fullName || null,
     userEmail: u.email || null,
@@ -386,7 +391,7 @@ const getVoucherOwners = async (voucherIdParam) => {
 /**
  * Fetch all vouchers belonging to a specific user (Admin & Receptionist).
  */
-const getUserVouchers = async (userIdParam) => {
+const getUserVouchers = async (userIdParam, actor = null, req = null) => {
   const userId = parsePositiveInt(userIdParam, 'User ID');
   const targetUser = await User.findOne({ id: userId }).lean();
   if (!targetUser) {
@@ -394,60 +399,104 @@ const getUserVouchers = async (userIdParam) => {
   }
 
   const userVouchers = await UserVoucher.find({ userId }).sort({ createdAt: -1 });
-  if (userVouchers.length === 0) return [];
+  let result = [];
+  if (userVouchers.length > 0) {
+    const voucherIds = [...new Set(userVouchers.map((uv) => uv.voucherId))];
+    const vouchers = await Voucher.find({ id: { $in: voucherIds } });
+    const voucherMap = new Map(vouchers.map((v) => [v.id, v]));
+    result = userVouchers.map((uv) => serializeUserVoucher(uv, voucherMap.get(uv.voucherId), targetUser));
+  }
 
-  const voucherIds = [...new Set(userVouchers.map((uv) => uv.voucherId))];
-  const vouchers = await Voucher.find({ id: { $in: voucherIds } });
-  const voucherMap = new Map(vouchers.map((v) => [v.id, v]));
+  if (actor) {
+    await recordAudit({
+      actor,
+      action: AUDIT_ACTIONS.VIEW_USER_VOUCHERS,
+      targetType: 'UserVoucher',
+      targetId: userId,
+      reason: `Xem danh sách voucher của người dùng #${userId} (${result.length} vouchers)`,
+      changes: { userId, voucherCount: result.length },
+      req,
+    });
+  }
 
-  return userVouchers.map((uv) => serializeUserVoucher(uv, voucherMap.get(uv.voucherId), targetUser));
+  return result;
 };
 
 /**
  * Receptionist / Admin marks a user voucher as used.
  */
 const useVoucher = async (actor, voucherIdParam, userIdParam, req) => {
-  const voucherId = parsePositiveInt(voucherIdParam, 'Voucher ID');
-  const userId = parsePositiveInt(userIdParam, 'User ID');
-
-  const voucher = await Voucher.findOne({ id: voucherId });
-  if (!voucher) {
-    throw new ApiError(404, `Không tìm thấy voucher #${voucherId}`);
+  if (actor) {
+    const actorRole = actor.role || actor.userType;
+    if (![ROLES.ADMIN, ROLES.RECEPTIONIST].includes(actorRole)) {
+      throw new ApiError(403, 'Chỉ Lễ tân hoặc Quản trị viên mới có quyền đánh dấu sử dụng voucher', 'FORBIDDEN_ROLE');
+    }
   }
+
+  const paramId = parsePositiveInt(voucherIdParam, 'Voucher ID');
+  const userId = parsePositiveInt(userIdParam, 'User ID');
 
   const user = await User.findOne({ id: userId }).lean();
   if (!user) {
     throw new ApiError(404, `Không tìm thấy người dùng #${userId}`);
   }
 
-  // Find unused user voucher
-  const userVoucher = await UserVoucher.findOne({ voucherId, userId, used: false });
+  // Support both UserVoucher.id (sent by receptionist UI) and Voucher.id (legacy callers), scoped strictly by userId
+  let userVoucher = await UserVoucher.findOne({ id: paramId, userId });
   if (!userVoucher) {
-    throw new ApiError(400, `Người dùng #${userId} không sở hữu hoặc đã sử dụng voucher này`);
+    userVoucher = await UserVoucher.findOne({ voucherId: paramId, userId, used: false });
+  }
+  if (!userVoucher) {
+    userVoucher = await UserVoucher.findOne({ voucherId: paramId, userId });
   }
 
-  // Check voucher expiration
-  if (voucher.expiryDate && new Date(voucher.expiryDate).getTime() < Date.now()) {
-    throw new ApiError(400, `Voucher [${voucher.code}] đã hết hạn sử dụng`);
+  if (!userVoucher) {
+    throw new ApiError(404, 'Không tìm thấy voucher của người dùng', 'VOUCHER_NOT_FOUND');
   }
 
-  userVoucher.used = true;
-  userVoucher.usedAt = new Date();
-  await userVoucher.save();
+  const voucher = userVoucher.voucherId
+    ? await Voucher.findOne({ id: userVoucher.voucherId })
+    : null;
+
+  if (userVoucher.used) {
+    throw new ApiError(400, `Người dùng #${userId} không sở hữu hoặc đã sử dụng voucher này`, 'VOUCHER_ALREADY_USED');
+  }
+
+  const now = clock.now();
+  if (voucher && voucher.enable === false) {
+    throw new ApiError(400, `Voucher [${voucher.code}] đã bị vô hiệu hóa`, 'VOUCHER_DISABLED');
+  }
+
+  const effectiveExpiry = voucher?.expiryDate || userVoucher.expiryDate;
+  if (effectiveExpiry && new Date(effectiveExpiry).getTime() < now.getTime()) {
+    const label = voucher?.code || userVoucher.voucherCode || `#${paramId}`;
+    throw new ApiError(400, `Voucher [${label}] đã hết hạn sử dụng`, 'VOUCHER_EXPIRED');
+  }
+
+  const updatedUserVoucher = await UserVoucher.findOneAndUpdate(
+    { _id: userVoucher._id, used: false },
+    { $set: { used: true, usedAt: now } },
+    { returnDocument: 'after' },
+  );
+
+  if (!updatedUserVoucher) {
+    throw new ApiError(400, `Người dùng #${userId} không sở hữu hoặc đã sử dụng voucher này`, 'VOUCHER_ALREADY_USED');
+  }
 
   if (actor) {
+    const codeLabel = voucher?.code || updatedUserVoucher.voucherCode || `#${updatedUserVoucher.voucherId || paramId}`;
     await recordAudit({
       actor,
       action: AUDIT_ACTIONS.VOUCHER_REDEEM,
       targetType: 'UserVoucher',
-      targetId: userVoucher.id,
-      reason: `Sử dụng voucher [${voucher.code}] cho bệnh nhân #${userId} (${user.fullName})`,
-      changes: { after: { used: true, usedAt: userVoucher.usedAt } },
+      targetId: updatedUserVoucher.id,
+      reason: `Sử dụng voucher [${codeLabel}] cho bệnh nhân #${userId} (${user.fullName})`,
+      changes: { after: { used: true, usedAt: updatedUserVoucher.usedAt } },
       req,
     });
   }
 
-  return serializeUserVoucher(userVoucher, voucher, user);
+  return serializeUserVoucher(updatedUserVoucher, voucher, user);
 };
 
 /**
