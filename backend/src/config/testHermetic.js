@@ -12,7 +12,7 @@ const SECRET_EXACT_KEYS = new Set([
 ]);
 
 const HERMETIC_FAKE_DEFAULTS = {
-  JWT_SECRET: 'hermetic_test_jwt_secret_key_at_least_32_chars',
+  JWT_SECRET: 'hermetic_test_jwt_secret_0000000000000000',
   JOIN_TOKEN_SECRET: 'hermetic_test_join_token_secret_at_least_32_chars',
   GEMINI_API_KEY: 'hermetic-dummy-gemini-key',
   GOOGLE_CLIENT_SECRET: 'hermetic-dummy-google-secret',
