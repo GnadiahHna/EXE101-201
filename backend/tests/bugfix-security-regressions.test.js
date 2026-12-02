@@ -1,6 +1,7 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const https = require('node:https');
 const express = require('express');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
@@ -571,7 +572,7 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
     }
   });
 
-  it('7. Hermetic test environment (3): scrubs real secret env vars and blocks external HTTP fetch & SMTP email sends', async () => {
+  it('7. Hermetic test environment (3): scrubs real secret env vars and blocks external fetch, http/https, OAuth & SMTP while keeping loopback working', async () => {
     assert.equal(process.env.NODE_ENV, 'test');
     assert.equal(process.env.SMTP_HOST, undefined);
     assert.equal(process.env.SMTP_USER, undefined);
@@ -585,11 +586,70 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
     assert.equal(process.env.VNP_TMN_CODE, 'HERMETIC_TMN_CODE');
     assert.equal(process.env.GEMINI_API_KEY, 'hermetic-dummy-gemini-key');
 
-    // Deliberate external HTTP fetch must be blocked while loopback works
+    // Deliberate external HTTP(S) fetch, http.request/get, https.request/get must be blocked while loopback works
     await assert.rejects(
       () => fetch('https://example.com/should-be-blocked'),
       (err) => err?.code === 'ERR_HERMETIC_NETWORK_BLOCKED',
     );
+    assert.throws(
+      () => https.request('https://oauth2.googleapis.com/token', { method: 'POST' }),
+      (err) => err?.code === 'ERR_HERMETIC_NETWORK_BLOCKED',
+    );
+    assert.throws(
+      () => https.get({ host: 'graph.facebook.com', path: '/v19.0/me' }),
+      (err) => err?.code === 'ERR_HERMETIC_NETWORK_BLOCKED',
+    );
+    assert.throws(
+      () => http.request('http://example.com/should-be-blocked'),
+      (err) => err?.code === 'ERR_HERMETIC_NETWORK_BLOCKED',
+    );
+    assert.throws(
+      () => http.get('http://example.com/should-be-blocked'),
+      (err) => err?.code === 'ERR_HERMETIC_NETWORK_BLOCKED',
+    );
+
+    // Loopback http.get to 127.0.0.1 must continue to succeed cleanly
+    const rootUrl = baseUrl.replace(/\/api$/, '/');
+    const loopbackStatus = await new Promise((resolve, reject) => {
+      const req = http.get(rootUrl, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on('error', reject);
+    });
+    assert.equal(loopbackStatus, 200);
+
+    // Deliberate OAuth2 Google callback branch (uses https.request) must be blocked by hermetic guard
+    const prevGoogleClientId = process.env.GOOGLE_CLIENT_ID;
+    process.env.GOOGLE_CLIENT_ID = 'hermetic-dummy-google-client-id';
+    try {
+      const rootBase = baseUrl.replace(/\/api$/, '');
+      const authInitRes = await fetch(`${rootBase}/oauth2/authorization/google`, { redirect: 'manual' });
+      assert.equal(authInitRes.status, 302);
+      const authLocation = new URL(authInitRes.headers.get('location'));
+      const signedState = authLocation.searchParams.get('state');
+      const rawSetCookies = typeof authInitRes.headers.getSetCookie === 'function'
+        ? authInitRes.headers.getSetCookie()
+        : [authInitRes.headers.get('set-cookie')].filter(Boolean);
+      const cookieHeader = rawSetCookies.map((c) => c.split(';')[0]).join('; ');
+
+      const callbackRes = await fetch(
+        `${rootBase}/oauth2/callback/google?code=dummy-auth-code&state=${encodeURIComponent(signedState)}`,
+        {
+          redirect: 'manual',
+          headers: cookieHeader ? { Cookie: cookieHeader } : {},
+        },
+      );
+      assert.equal(callbackRes.status, 302);
+      const callbackLocation = decodeURIComponent(callbackRes.headers.get('location') || '');
+      assert.ok(
+        callbackLocation.includes('ERR_HERMETIC_NETWORK_BLOCKED'),
+        `Expected OAuth outbound https.request to be blocked cleanly, got Location: ${callbackLocation}`,
+      );
+    } finally {
+      if (prevGoogleClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+      else process.env.GOOGLE_CLIENT_ID = prevGoogleClientId;
+    }
 
     // Deliberate nodemailer SMTP sendMail must be blocked
     const fakeTransport = nodemailer.createTransport({

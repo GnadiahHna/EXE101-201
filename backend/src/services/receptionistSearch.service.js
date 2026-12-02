@@ -201,7 +201,7 @@ async function markVoucherAsUsed(actor, userVoucherId, userId, req = null) {
   }
 
   const filter = {
-    $or: [{ id: numVoucherId }, { voucherId: numVoucherId }],
+    id: numVoucherId,
     userId: numUserId,
   };
 
