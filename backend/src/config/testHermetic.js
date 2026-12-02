@@ -1,5 +1,7 @@
+const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
+const path = require('path');
 const nodemailer = require('nodemailer');
 
 const SECRET_PREFIXES = ['SMTP_', 'MAIL_', 'GEMINI_', 'GOOGLE_', 'FACEBOOK_', 'OAUTH_', 'VNP_'];
@@ -236,6 +238,50 @@ function installHermeticEmailGuard() {
   }
 }
 
+function deriveIsolatedTestDbName(entryFilePath = '') {
+  const fileBase = path.basename(String(entryFilePath || 'default'), '.js');
+  const cleanSlug =
+    fileBase
+      .replace(/\.test$/i, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'suite';
+  const shortHash = crypto.createHash('sha256').update(fileBase).digest('hex').slice(0, 6);
+  // MongoDB database names must stay under 64 bytes: "ct_" (3) + slug (<=48) + "_" (1) + hash (6) <= 58.
+  return `ct_${cleanSlug.slice(0, 48)}_${shortHash}`;
+}
+
+function replaceMongoUriDbName(baseUri = 'mongodb://127.0.0.1:27017/clinic_test', dbName) {
+  const raw = String(baseUri || 'mongodb://127.0.0.1:27017/clinic_test').trim();
+  const [withoutQuery, queryPart] = raw.split('?');
+  const hasTrailingSlash = withoutQuery.endsWith('/');
+  const schemeIdx = withoutQuery.indexOf('://');
+  const authorityEnd = schemeIdx !== -1 ? withoutQuery.indexOf('/', schemeIdx + 3) : -1;
+
+  let baseWithoutDb;
+  if (authorityEnd === -1) {
+    baseWithoutDb = hasTrailingSlash ? withoutQuery.slice(0, -1) : withoutQuery;
+  } else {
+    baseWithoutDb = withoutQuery.slice(0, authorityEnd);
+  }
+  const updated = `${baseWithoutDb}/${dbName}`;
+  return queryPart ? `${updated}?${queryPart}` : updated;
+}
+
+function applyIsolatedTestDbEnv(entryFilePath, targetEnv = process.env) {
+  if (!entryFilePath || !/\.(?:test|spec)\.(?:[cm]?js)$/i.test(path.basename(String(entryFilePath)))) {
+    return null;
+  }
+  const dbName = deriveIsolatedTestDbName(entryFilePath);
+  targetEnv.MONGO_URI = replaceMongoUriDbName(targetEnv.MONGO_URI, dbName);
+  for (const key of Object.keys(targetEnv)) {
+    if (/^MONGO_TEST_URI(?:_|$)/i.test(key) && targetEnv[key]) {
+      targetEnv[key] = replaceMongoUriDbName(targetEnv[key], dbName);
+    }
+  }
+  return { dbName, mongoUri: targetEnv.MONGO_URI };
+}
+
 function ensureHermeticTestEnv({ force = false } = {}) {
   if (process.env.NODE_ENV !== 'test') {
     return { applied: false, reason: 'NOT_TEST_ENV' };
@@ -265,5 +311,8 @@ module.exports = {
   installHermeticHttpModulesGuard,
   installHermeticEmailGuard,
   createBlockedEmailTransport,
+  deriveIsolatedTestDbName,
+  replaceMongoUriDbName,
+  applyIsolatedTestDbEnv,
   ensureHermeticTestEnv,
 };

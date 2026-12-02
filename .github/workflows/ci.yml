@@ -17,6 +17,7 @@ jobs:
   backend:
     name: Backend (Node 22)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     services:
       mongodb:
         image: mongo:7.0
