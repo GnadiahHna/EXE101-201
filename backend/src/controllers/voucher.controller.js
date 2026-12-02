@@ -74,13 +74,32 @@ const getVoucherOwners = async (req, res) => {
 };
 
 const getUserVouchers = async (req, res) => {
-  const vouchers = await voucherService.getUserVouchers(req.params.userId);
+  const vouchers = await voucherService.getUserVouchers(req.params.userId, req.user, req);
   return sendSuccess(res, { data: vouchers });
 };
 
 const useVoucher = async (req, res) => {
   const userId = req.query.userId || req.body?.userId;
-  const result = await voucherService.useVoucher(req.user, req.params.voucherId, userId, req);
+  const explicitUserVoucherId = req.query.userVoucherId || req.body?.userVoucherId;
+  const explicitVoucherId = req.query.voucherId || req.body?.voucherId;
+  const idType = String(req.query.idType || req.body?.idType || '').trim();
+
+  let targetParam;
+  if (explicitUserVoucherId && explicitVoucherId) {
+    targetParam = { userVoucherId: explicitUserVoucherId, voucherId: explicitVoucherId };
+  } else if (explicitUserVoucherId) {
+    targetParam = { userVoucherId: explicitUserVoucherId };
+  } else if (explicitVoucherId) {
+    targetParam = { voucherId: explicitVoucherId };
+  } else if (idType === 'userVoucher') {
+    targetParam = { userVoucherId: req.params.voucherId };
+  } else if (idType === 'voucher') {
+    targetParam = { voucherId: req.params.voucherId };
+  } else {
+    targetParam = { legacyId: req.params.voucherId };
+  }
+
+  const result = await voucherService.useVoucher(req.user, targetParam, userId, req);
   return sendSuccess(res, {
     message: 'Sử dụng voucher thành công',
     data: result,

@@ -46,8 +46,10 @@ test('PREP: Baseline verification for UC-PAT-07..12 preparation', async (t) => {
     // Feedback statuses
     assert.deepEqual(FEEDBACK_STATUSES, {
       PENDING: 'PENDING',
+      APPROVED: 'APPROVED',
       PUBLISHED: 'PUBLISHED',
       HIDDEN: 'HIDDEN',
+      REJECTED: 'REJECTED',
     });
   });
 
@@ -156,16 +158,20 @@ test('PREP: Baseline verification for UC-PAT-07..12 preparation', async (t) => {
   });
 
   await t.test('5. Features Router dynamic loader in routes/index.js', async () => {
+    const os = require('os');
+    const { Router } = require('express');
     const mainRouter = require('../src/routes/index');
     assert.ok(mainRouter, 'Main router must export an Express router');
+    assert.equal(typeof mainRouter.loadFeatureRoutes, 'function', 'Main router must expose loadFeatureRoutes');
 
-    // Verify loader handles empty directory and dynamic feature routes cleanly
-    const testFeaturePath = path.join(__dirname, '../src/routes/features/testSample.routes.js');
+    const expressModulePath = JSON.stringify(require.resolve('express'));
+    const tmpFeatureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinic-features-test-'));
+    const testFeaturePath = path.join(tmpFeatureDir, 'testSample.routes.js');
     try {
       fs.writeFileSync(
         testFeaturePath,
         `
-        const { Router } = require('express');
+        const { Router } = require(${expressModulePath});
         const router = Router();
         router.get('/ping', (req, res) => res.json({ pong: true }));
         module.exports = { basePath: '/sample-test', router };
@@ -173,17 +179,12 @@ test('PREP: Baseline verification for UC-PAT-07..12 preparation', async (t) => {
         'utf8',
       );
 
-      // Re-require route loader
-      delete require.cache[require.resolve('../src/routes/index')];
-      delete require.cache[require.resolve(testFeaturePath)];
-
-      const freshRouter = require('../src/routes/index');
-      assert.ok(freshRouter, 'Router reloads with feature files successfully');
+      const isolatedRouter = Router();
+      const mounted = mainRouter.loadFeatureRoutes(isolatedRouter, tmpFeatureDir);
+      assert.deepEqual(mounted, ['/sample-test'], 'Router loads dynamic feature files cleanly');
     } finally {
-      if (fs.existsSync(testFeaturePath)) {
-        fs.unlinkSync(testFeaturePath);
-      }
-      delete require.cache[require.resolve('../src/routes/index')];
+      delete require.cache[require.resolve(testFeaturePath)];
+      fs.rmSync(tmpFeatureDir, { recursive: true, force: true });
     }
   });
 });

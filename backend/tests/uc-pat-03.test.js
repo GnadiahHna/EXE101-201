@@ -12,6 +12,7 @@ const app = require('../src/app');
 const { User, DoctorShift } = require('../src/models');
 const { ROLES } = require('../src/constants/enums');
 const patientShiftService = require('../src/services/patientShift.service');
+const { setClock, createFakeClock, RealClock } = require('../src/services/clock.service');
 
 let server;
 let baseUrl;
@@ -209,21 +210,26 @@ describe('UC-PUB-01 & UC-PAT-03: Lịch ca trực khả dụng của bác sĩ (/
   });
 
   it('4. Time cutoff: slots that have already started today are marked UNAVAILABLE and not counted', async () => {
-    const res = await apiRequest('GET', `/shifts/by-doctor/${doctorId}?date=${today}`);
-    assert.equal(res.status, 200);
-    assert.equal(res.body.data.length, 1);
-    const shift = res.body.data[0];
+    setClock(createFakeClock(new Date(`${today}T10:00:00+07:00`)));
+    try {
+      const res = await apiRequest('GET', `/shifts/by-doctor/${doctorId}?date=${today}`);
+      assert.equal(res.status, 200);
+      assert.equal(res.body.data.length, 1);
+      const shift = res.body.data[0];
 
-    // Slot 201 (00:00-00:45) is past -> UNAVAILABLE
-    const pastSlot = shift.slots.find((s) => s.id === 201);
-    assert.equal(pastSlot.status, 'UNAVAILABLE');
+      // Slot 201 (00:00-00:45) is past -> UNAVAILABLE
+      const pastSlot = shift.slots.find((s) => s.id === 201);
+      assert.equal(pastSlot.status, 'UNAVAILABLE');
 
-    // Slot 202 (23:58-23:59) is later tonight -> AVAILABLE (assuming test does not run at 23:59:59)
-    const futureTonightSlot = shift.slots.find((s) => s.id === 202);
-    assert.equal(futureTonightSlot.status, 'AVAILABLE');
+      // Slot 202 (23:58-23:59) is later tonight -> AVAILABLE
+      const futureTonightSlot = shift.slots.find((s) => s.id === 202);
+      assert.equal(futureTonightSlot.status, 'AVAILABLE');
 
-    // availableSlots should only count slot 202
-    assert.equal(shift.availableSlots, 1);
+      // availableSlots should only count slot 202
+      assert.equal(shift.availableSlots, 1);
+    } finally {
+      setClock(new RealClock());
+    }
   });
 
   it('5. Past date: shifts in the past have all slots marked UNAVAILABLE and availableSlots = 0', async () => {

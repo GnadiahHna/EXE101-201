@@ -74,6 +74,7 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
       userType: ROLES.RECEPTIONIST,
     });
     receptionist1Token = signAccessToken({
+      id: receptionist1.id,
       userId: receptionist1.id,
       email: receptionist1.email,
       userType: receptionist1.userType,
@@ -88,6 +89,7 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
       userType: ROLES.ADMIN,
     });
     admin1Token = signAccessToken({
+      id: admin1.id,
       userId: admin1.id,
       email: admin1.email,
       userType: admin1.userType,
@@ -102,6 +104,7 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
       userType: ROLES.DOCTOR,
     });
     doctor1Token = signAccessToken({
+      id: doctor1.id,
       userId: doctor1.id,
       email: doctor1.email,
       userType: doctor1.userType,
@@ -116,6 +119,7 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
       userType: ROLES.PATIENT,
     });
     patient1Token = signAccessToken({
+      id: patient1.id,
       userId: patient1.id,
       email: patient1.email,
       userType: patient1.userType,
@@ -283,7 +287,7 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
     assert.equal(viewLogs.length, 1);
     assert.equal(viewLogs[0].targetId, patient1.id);
 
-    const useLogs = await AuditLog.find({ action: AUDIT_ACTIONS.USE_VOUCHER }).lean();
+    const useLogs = await AuditLog.find({ action: AUDIT_ACTIONS.VOUCHER_REDEEM }).lean();
     assert.equal(useLogs.length, 1);
     assert.equal(useLogs[0].targetId, uv.id);
   });
@@ -309,17 +313,18 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
     );
 
     const results = await Promise.all(promises);
-    for (const res of results) {
-      assert.equal(res.status, 200);
-      assert.equal(res.body.used, true);
-    }
+    const succeeded = results.filter((r) => r.status === 200);
+    const rejected = results.filter((r) => r.status === 400);
+    assert.equal(succeeded.length, 1, 'Chỉ đúng 1 request được đánh dấu dùng voucher thành công');
+    assert.equal(rejected.length, 4, '4 request đua song song còn lại phải bị từ chối 400');
+    assert.equal(succeeded[0].body.data.used, true);
 
-    // Chỉ có đúng 1 audit log USE_VOUCHER cho việc chuyển used từ false sang true
+    // Chỉ có đúng 1 audit log VOUCHER_REDEEM cho việc chuyển used từ false sang true
     const useAuditLogs = await AuditLog.find({
-      action: AUDIT_ACTIONS.USE_VOUCHER,
+      action: AUDIT_ACTIONS.VOUCHER_REDEEM,
       targetId: concurrentUv.id,
     }).lean();
-    assert.equal(useAuditLogs.length, 1, 'Chỉ được ghi đúng 1 audit USE_VOUCHER khi dùng voucher lần đầu');
+    assert.equal(useAuditLogs.length, 1, 'Chỉ được ghi đúng 1 audit VOUCHER_REDEEM khi dùng voucher lần đầu');
 
     const inDb = await UserVoucher.findOne({ id: concurrentUv.id }).lean();
     assert.equal(inDb.used, true);

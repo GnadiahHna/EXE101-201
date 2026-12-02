@@ -1,0 +1,2 @@
+# Ignore false positive dummy JWT_SECRET placeholder introduced in commit b7bb1a5 (test-only hermetic defaults)
+b7bb1a5a28e1723c7fb60bd7d9c9ea51459fe03e:backend/src/config/testHermetic.js:generic-api-key:13

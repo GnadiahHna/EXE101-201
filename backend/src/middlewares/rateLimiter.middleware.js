@@ -108,6 +108,7 @@ const adminBootstrapRateLimiter = rateLimit({
   max: 5,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  skip: (req) => process.env.NODE_ENV === 'test' && req.headers?.['x-test-rate-limit'] !== '1',
   handler: createRateLimitHandler('Quá nhiều yêu cầu đăng ký quản trị viên. Vui lòng thử lại sau.', 'ADMIN_REGISTER_RATE_LIMITED'),
 });
 
@@ -118,6 +119,10 @@ function createRateLimiter(options = {}) {
   const hits = new Map();
 
   const middleware = (req, res, next) => {
+    if (process.env.NODE_ENV === 'test' && req.headers?.['x-test-rate-limit'] !== '1') {
+      return next();
+    }
+
     const key = options.keyGenerator ? options.keyGenerator(req) : req.ip;
     const now = Date.now();
     let record = hits.get(key);
@@ -129,6 +134,10 @@ function createRateLimiter(options = {}) {
     }
 
     if (record.count > max) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((record.resetTime - now) / 1000));
+      if (typeof res?.setHeader === 'function') {
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+      }
       const err = new ApiError(429, message, 'RATE_LIMIT_EXCEEDED');
       throw err;
     }

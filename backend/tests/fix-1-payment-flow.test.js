@@ -433,7 +433,7 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
   it('7. Patient hủy lịch PENDING_PAYMENT -> giải phóng slot (AVAILABLE) và release voucher', async () => {
     const shift = await DoctorShift.create({
       doctorId: doctorWithFee.id,
-      date: '2026-11-05',
+      date: '2026-11-08',
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '09:00',

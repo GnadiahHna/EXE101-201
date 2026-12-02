@@ -4,7 +4,8 @@ const http = require('node:http');
 const mongoose = require('mongoose');
 
 const app = require('../src/app');
-const configService = require('../src/config/config.service');
+const { Specialty } = require('../src/models');
+const { invalidateSpecialtiesCache } = require('../src/services/geminiTriage.service');
 const chatbotService = require('../src/services/chatbot.service');
 const { redactPII, removeVietnameseTones } = require('../src/utils/chatText');
 const evalCases = require('./chatbot-eval.json');
@@ -32,10 +33,20 @@ test.describe('Phase 5: Chatbot Triage Evaluation & Medical Safety Suite', () =>
   }
 
   test.before(async () => {
-    const mongoUri = configService.mongoUri || process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/clinic_test';
+    const mongoUri = process.env.MONGO_TEST_URI_PHASE5 || 'mongodb://127.0.0.1:27017/clinic_booking_test_phase5';
     if (mongoose.connection.readyState === 0) {
       await mongoose.connect(mongoUri);
     }
+    await Specialty.deleteMany({});
+    await Specialty.create({
+      id: 1,
+      name: 'Nội tổng quát',
+      description: 'Khám và điều trị các bệnh lý nội khoa thường gặp',
+      isEnable: true,
+      triageHints: ['sốt', 'hạ sốt', 'đau đầu', 'đau họng', 'nghẹt mũi', 'mệt mỏi', 'ho'],
+    });
+    invalidateSpecialtiesCache();
+
     server = http.createServer(app);
     await new Promise((resolve) => {
       server.listen(0, '127.0.0.1', () => {
@@ -46,10 +57,12 @@ test.describe('Phase 5: Chatbot Triage Evaluation & Medical Safety Suite', () =>
   });
 
   test.after(async () => {
+    invalidateSpecialtiesCache();
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }
     if (mongoose.connection.readyState !== 0) {
+      await mongoose.connection.dropDatabase();
       await mongoose.disconnect();
     }
   });

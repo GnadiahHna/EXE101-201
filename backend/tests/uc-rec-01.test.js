@@ -74,6 +74,7 @@ describe('UC-REC-01: Lễ tân tra cứu user và voucher', () => {
       userType: ROLES.RECEPTIONIST,
     });
     receptionist1Token = signAccessToken({
+      id: receptionist1.id,
       userId: receptionist1.id,
       email: receptionist1.email,
       userType: receptionist1.userType,
@@ -88,6 +89,7 @@ describe('UC-REC-01: Lễ tân tra cứu user và voucher', () => {
       userType: ROLES.ADMIN,
     });
     admin1Token = signAccessToken({
+      id: admin1.id,
       userId: admin1.id,
       email: admin1.email,
       userType: admin1.userType,
@@ -102,6 +104,7 @@ describe('UC-REC-01: Lễ tân tra cứu user và voucher', () => {
       userType: ROLES.DOCTOR,
     });
     doctor1Token = signAccessToken({
+      id: doctor1.id,
       userId: doctor1.id,
       email: doctor1.email,
       userType: doctor1.userType,
@@ -116,6 +119,7 @@ describe('UC-REC-01: Lễ tân tra cứu user và voucher', () => {
       userType: ROLES.PATIENT,
     });
     patient1Token = signAccessToken({
+      id: patient1.id,
       userId: patient1.id,
       email: patient1.email,
       userType: patient1.userType,
@@ -273,18 +277,18 @@ describe('UC-REC-01: Lễ tân tra cứu user và voucher', () => {
     });
 
     assert.equal(res.status, 200);
-    assert.ok(Array.isArray(res.body));
-    assert.equal(res.body.length, 2);
+    assert.ok(Array.isArray(res.body.data));
+    assert.equal(res.body.data.length, 2);
 
-    const v1 = res.body.find((v) => v.code === 'VC_TET_2026');
+    const v1 = res.body.data.find((v) => v.voucherCode === 'VC_TET_2026');
     assert.ok(v1);
-    assert.equal(v1.name, 'Giảm 50k Khám Tổng Quát');
+    assert.equal(v1.voucherName, 'Giảm 50k Khám Tổng Quát');
     assert.equal(v1.discountValue, 50000);
     assert.equal(v1.type, 'DISCOUNT');
     assert.equal(v1.used, false);
     assert.equal(v1.usedAt, null);
 
-    const v2 = res.body.find((v) => v.code === 'VC_FREE_TEST');
+    const v2 = res.body.data.find((v) => v.voucherCode === 'VC_FREE_TEST');
     assert.ok(v2);
     assert.equal(v2.used, true);
     assert.ok(v2.usedAt);
@@ -295,26 +299,25 @@ describe('UC-REC-01: Lễ tân tra cứu user và voucher', () => {
     assert.equal(logs[0].targetId, patient1.id);
   });
 
-  it('8. Đánh dấu sử dụng voucher tại quầy (POST /vouchers/:voucherId/use?userId=...) idempotent', async () => {
+  it('8. Đánh dấu sử dụng voucher tại quầy (POST /vouchers/:voucherId/use?userId=...) và chặn dùng lại 400', async () => {
     const resUse = await apiRequest('POST', `/vouchers/501/use?userId=${patient1.id}`, {
       token: receptionist1Token,
     });
 
     assert.equal(resUse.status, 200);
-    assert.equal(resUse.body.used, true);
-    assert.ok(resUse.body.usedAt);
+    assert.equal(resUse.body.data.used, true);
+    assert.ok(resUse.body.data.usedAt);
 
     // DB đã cập nhật
     const updatedInDb = await UserVoucher.findOne({ id: 501 }).lean();
     assert.equal(updatedInDb.used, true);
     assert.ok(updatedInDb.usedAt);
 
-    // Gọi lại lần 2 (idempotent)
+    // Gọi lại lần 2 -> 400 đã sử dụng (theo voucher.service.js)
     const resUseAgain = await apiRequest('POST', `/vouchers/501/use?userId=${patient1.id}`, {
       token: receptionist1Token,
     });
-    assert.equal(resUseAgain.status, 200);
-    assert.equal(resUseAgain.body.used, true);
+    assert.equal(resUseAgain.status, 400);
   });
 
   it('9. Rate limit: gửi liên tiếp quá giới hạn cho phép -> 429 RATE_LIMIT_EXCEEDED', async () => {

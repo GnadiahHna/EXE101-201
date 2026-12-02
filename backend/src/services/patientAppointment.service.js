@@ -25,7 +25,7 @@ const getTodayString = () => {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).formatToParts(new Date());
+  }).formatToParts(clock.now());
   const values = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   return `${values.year}-${values.month}-${values.day}`;
 };
@@ -36,7 +36,7 @@ const getCurrentTimeString = () =>
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
-  }).format(new Date());
+  }).format(clock.now());
 
 const generateAppointmentNo = (type = 'OFFLINE') => {
   const randomHex = crypto.randomBytes(4).toString('hex').toUpperCase();
@@ -54,7 +54,7 @@ async function bookAppointment(user, query = {}, body = {}) {
 
   // 0. Check cancellation lock policy (BR-03, A6)
   const patientUser = await User.findOne({ id: user.id }).lean();
-  const checkTime = new Date();
+  const checkTime = clock.now();
 
   // Restriction lasts 24 hours: expires automatically when bookingLockedUntil <= now
   const isLockActive = Boolean(
@@ -327,7 +327,7 @@ async function bookAppointment(user, query = {}, body = {}) {
   let firstSlotTime = null;
   let reservationHeld = false;
   const holdToken = `HOLD_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-  const now = new Date();
+  const now = clock.now();
 
   const MAX_ATTEMPTS = 5;
   try {
@@ -477,7 +477,7 @@ async function bookAppointment(user, query = {}, body = {}) {
     heightCm: intakeHeightCm || snapshotPatients.find((p) => p.intake?.heightCm)?.intake?.heightCm || null,
     notes: intakeNotes,
     submittedAt: (intakeSymptoms || allPatientsAllergies.length > 0 || allPatientsMedicalHistory.length > 0 || snapshotPatients.some((p) => p.intake))
-      ? new Date()
+      ? clock.now()
       : null,
   };
 
@@ -614,7 +614,7 @@ async function bookAppointment(user, query = {}, body = {}) {
 
   // Tính thời hạn thanh toán nếu cần thanh toán
   const holdMinutes = env.paymentAppointmentHoldMinutes || 30;
-  const createdAtDate = appointment.createdAt ? new Date(appointment.createdAt) : new Date();
+  const createdAtDate = appointment.createdAt ? new Date(appointment.createdAt) : clock.now();
   const paymentDueAt = requiresPayment
     ? new Date(createdAtDate.getTime() + holdMinutes * 60 * 1000).toISOString()
     : undefined;
@@ -677,7 +677,7 @@ async function bookAppointment(user, query = {}, body = {}) {
  * that have no active Appointment record.
  */
 async function reconcileOrphanSlots(maxAgeMinutes = 10) {
-  const cutoff = new Date(Date.now() - maxAgeMinutes * 60 * 1000);
+  const cutoff = new Date(clock.now().getTime() - maxAgeMinutes * 60 * 1000);
   const shiftsWithBookedSlots = await DoctorShift.find({
     'slots.status': 'BOOKED',
     'slots.bookedAt': { $lte: cutoff },
@@ -1058,7 +1058,7 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
   }
 
   // 4. Time limit check: Reject if less than 24h before start time or in past (BR-02, A3, A4)
-  const now = new Date();
+  const now = clock.now();
   const startDateTime = getAppointmentStartDateTime(
     appointment.appointmentDate,
     appointment.appointmentTime,

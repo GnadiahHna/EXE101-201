@@ -69,9 +69,10 @@ describe('UC-REC-04: Check-in Bệnh nhân (PUT /appointments/checkin/:id)', () 
       isEnable: true,
     });
     patient1Token = signAccessToken({
-      userId: String(patient1.id),
+      id: patient1.id,
+      userId: patient1.id,
       sub: String(patient1.id),
-      role: patient1.userType,
+      userType: patient1.userType,
       email: patient1.email,
     });
 
@@ -85,9 +86,10 @@ describe('UC-REC-04: Check-in Bệnh nhân (PUT /appointments/checkin/:id)', () 
       isEnable: true,
     });
     doctor1Token = signAccessToken({
-      userId: String(doctor1.id),
+      id: doctor1.id,
+      userId: doctor1.id,
       sub: String(doctor1.id),
-      role: doctor1.userType,
+      userType: doctor1.userType,
       email: doctor1.email,
     });
 
@@ -101,9 +103,10 @@ describe('UC-REC-04: Check-in Bệnh nhân (PUT /appointments/checkin/:id)', () 
       isEnable: true,
     });
     receptionist1Token = signAccessToken({
-      userId: String(receptionist1.id),
+      id: receptionist1.id,
+      userId: receptionist1.id,
       sub: String(receptionist1.id),
-      role: receptionist1.userType,
+      userType: receptionist1.userType,
       email: receptionist1.email,
     });
 
@@ -117,9 +120,10 @@ describe('UC-REC-04: Check-in Bệnh nhân (PUT /appointments/checkin/:id)', () 
       isEnable: true,
     });
     admin1Token = signAccessToken({
-      userId: String(admin1.id),
+      id: admin1.id,
+      userId: admin1.id,
       sub: String(admin1.id),
-      role: admin1.userType,
+      userType: admin1.userType,
       email: admin1.email,
     });
 

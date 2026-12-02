@@ -142,9 +142,9 @@ export async function fetchVoucherOwners(voucherId: number): Promise<UserVoucher
   return extractArray(res.data).map(normalizeUserVoucher);
 }
 
-export async function useVoucherForUser(voucherId: number, userId: number): Promise<UserVoucher> {
-  const res = await http.post(`/vouchers/${voucherId}/use`, undefined, {
-    params: { userId },
+export async function useVoucherForUser(userVoucherId: number, userId: number): Promise<UserVoucher> {
+  const res = await http.post(`/vouchers/${userVoucherId}/use`, { userId, userVoucherId }, {
+    params: { userId, userVoucherId },
   });
   return normalizeUserVoucher(extractObject(res.data));
 }

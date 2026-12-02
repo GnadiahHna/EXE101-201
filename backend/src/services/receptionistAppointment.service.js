@@ -462,6 +462,11 @@ async function cancelAppointmentByStaff(actor, appointmentId, { reason } = {}) {
     throw new ApiError(404, `Không tìm thấy lịch hẹn với định danh: ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
   }
 
+  const actorUserId = Number(actor.userId ?? actor.id);
+  if (actorRole === ROLES.DOCTOR && Number(appointment.doctorId) !== actorUserId) {
+    throw new ApiError(404, `Không tìm thấy lịch hẹn với định danh: ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
+  }
+
   // 4. Idempotency: if already CANCELLED, return 200 idempotent
   if (appointment.status === APPOINTMENT_STATUSES.CANCELLED) {
     return {
@@ -662,6 +667,11 @@ async function rescheduleAppointmentByStaff(
   const oldAppointment = await Appointment.findOne(query);
 
   if (!oldAppointment) {
+    throw new ApiError(404, `Không tìm thấy lịch hẹn với định danh: ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
+  }
+
+  const actorUserId = Number(actor.userId ?? actor.id);
+  if (actorRole === ROLES.DOCTOR && Number(oldAppointment.doctorId) !== actorUserId) {
     throw new ApiError(404, `Không tìm thấy lịch hẹn với định danh: ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
   }
 

@@ -180,6 +180,7 @@ class FeedbackService {
     }
 
     const initialStatus = numApptId ? FEEDBACK_STATUSES.PENDING : FEEDBACK_STATUSES.APPROVED;
+    const now = clock.now();
 
     let created;
     try {
@@ -194,6 +195,8 @@ class FeedbackService {
         isAnonymous: anonymousFlag,
         status: initialStatus,
         deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
       });
     } catch (err) {
       if (err && err.code === 11000) {

@@ -87,6 +87,7 @@ describe('UC-PAT-09: Patient xem và dùng voucher (/vouchers/my)', () => {
       userType: ROLES.PATIENT,
     });
     patient1Token = signAccessToken({
+      id: patient1.id,
       userId: patient1.id,
       email: patient1.email,
       userType: patient1.userType,
@@ -101,6 +102,7 @@ describe('UC-PAT-09: Patient xem và dùng voucher (/vouchers/my)', () => {
       userType: ROLES.PATIENT,
     });
     patient2Token = signAccessToken({
+      id: patient2.id,
       userId: patient2.id,
       email: patient2.email,
       userType: patient2.userType,
@@ -115,6 +117,7 @@ describe('UC-PAT-09: Patient xem và dùng voucher (/vouchers/my)', () => {
       userType: ROLES.DOCTOR,
     });
     doctor1Token = signAccessToken({
+      id: doctor1.id,
       userId: doctor1.id,
       email: doctor1.email,
       userType: doctor1.userType,
@@ -129,6 +132,7 @@ describe('UC-PAT-09: Patient xem và dùng voucher (/vouchers/my)', () => {
       userType: ROLES.RECEPTIONIST,
     });
     receptionist1Token = signAccessToken({
+      id: receptionist1.id,
       userId: receptionist1.id,
       email: receptionist1.email,
       userType: receptionist1.userType,

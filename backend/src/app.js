@@ -7,12 +7,38 @@ const routes = require('./routes');
 const oauthRoutes = require('./routes/oauth.routes');
 const { notFound, errorHandler, getTraceId } = require('./middlewares/error.middleware');
 const { defaultRateLimiter } = require('./middlewares/rateLimiter.middleware');
-const { httpLogger } = require('./middlewares/logger.middleware');
+const { logger, httpLogger } = require('./middlewares/logger.middleware');
 
 const app = express();
 
-// Trust proxy configured from env (loopback, linklocal, etc.), do NOT parse X-Forwarded-For manually
-app.set('trust proxy', env.trustProxy || true);
+// Trust proxy disabled by default; enable explicitly via TRUST_PROXY when behind a trusted reverse proxy
+app.set('trust proxy', env.trustProxy);
+
+let lastUntrustedProxyWarnAt = 0;
+app.locals.__resetUntrustedProxyWarning = () => {
+  lastUntrustedProxyWarnAt = 0;
+};
+
+app.use((req, _res, next) => {
+  if (
+    process.env.NODE_ENV === 'production' &&
+    !req.app.get('trust proxy') &&
+    req.headers?.['x-forwarded-for']
+  ) {
+    const nowMs = Date.now();
+    if (nowMs - lastUntrustedProxyWarnAt > 5 * 60 * 1000) {
+      lastUntrustedProxyWarnAt = nowMs;
+      logger.warn(
+        {
+          event: 'X_FORWARDED_FOR_WITH_TRUST_PROXY_OFF',
+          path: req.path,
+        },
+        '[Security/Proxy] Received X-Forwarded-For in production while TRUST_PROXY=false. If running behind Nginx/Docker/Cloud LB, set TRUST_PROXY (e.g. 1); otherwise all clients share one rate-limit key.',
+      );
+    }
+  }
+  next();
+});
 
 // Helmet security headers (CSP, Referrer-Policy, nosniff, etc.)
 app.use(

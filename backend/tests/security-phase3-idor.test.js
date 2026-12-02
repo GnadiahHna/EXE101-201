@@ -14,7 +14,7 @@ const {
 const { signAccessToken } = require('../src/utils/jwt');
 const { ROLES } = require('../src/constants/enums');
 
-const TEST_DB_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/clinic_test';
+const TEST_DB_URI = process.env.MONGO_TEST_URI_PHASE3 || 'mongodb://127.0.0.1:27017/clinic_booking_test_phase3';
 let server;
 let baseUrl;
 

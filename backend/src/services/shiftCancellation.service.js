@@ -274,6 +274,28 @@ const getPending = async (query = {}) => {
   };
 };
 
+const buildIdempotentApprovedResult = (requestDoc) => {
+  const serialized = serializeRequest(requestDoc.toJSON ? requestDoc.toJSON() : requestDoc);
+  serialized.idempotent = true;
+  return {
+    success: true,
+    idempotent: true,
+    message: 'Yêu cầu hủy ca đã được duyệt trước đó',
+    request: serialized,
+  };
+};
+
+const resolveConcurrentApproval = async (requestQuery) => {
+  const reloaded = await ShiftCancellationRequest.findOne(requestQuery);
+  if (reloaded?.status === 'APPROVED') {
+    return buildIdempotentApprovedResult(reloaded);
+  }
+  if (reloaded?.status === 'REJECTED') {
+    throw new ApiError(409, 'Không thể duyệt yêu cầu hủy ca đã bị từ chối', 'INVALID_REQUEST_STATUS');
+  }
+  return null;
+};
+
 /**
  * Receptionist / Admin approves doctor's shift cancellation request (UC-REC-06).
  */
@@ -294,14 +316,7 @@ const approveRequest = async (actor, requestId, options = {}) => {
 
   // Idempotency: if already APPROVED, return current state
   if (request.status === 'APPROVED') {
-    const serialized = serializeRequest(request.toJSON ? request.toJSON() : request);
-    serialized.idempotent = true;
-    return {
-      success: true,
-      idempotent: true,
-      message: 'Yêu cầu hủy ca đã được duyệt trước đó',
-      request: serialized,
-    };
+    return buildIdempotentApprovedResult(request);
   }
 
   if (request.status === 'REJECTED') {
@@ -310,6 +325,11 @@ const approveRequest = async (actor, requestId, options = {}) => {
 
   const shift = await DoctorShift.findOne({ id: request.shiftId });
   if (!shift) {
+    // Another concurrent approval may have already approved this request and deleted the shift.
+    const concurrentApproved = await resolveConcurrentApproval(requestQuery);
+    if (concurrentApproved) {
+      return concurrentApproved;
+    }
     throw new ApiError(404, `Không tìm thấy ca trực của yêu cầu: ${request.shiftId}`, 'SHIFT_NOT_FOUND');
   }
 
@@ -380,14 +400,9 @@ const approveRequest = async (actor, requestId, options = {}) => {
 
   // If another concurrent request approved or changed it
   if (!updatedRequest) {
-    const reloaded = await ShiftCancellationRequest.findOne(requestQuery);
-    if (reloaded?.status === 'APPROVED') {
-      return {
-        success: true,
-        idempotent: true,
-        message: 'Yêu cầu hủy ca đã được duyệt trước đó',
-        request: serializeRequest(reloaded.toJSON ? reloaded.toJSON() : reloaded),
-      };
+    const concurrentApproved = await resolveConcurrentApproval(requestQuery);
+    if (concurrentApproved) {
+      return concurrentApproved;
     }
     throw new ApiError(409, 'Trạng thái yêu cầu hủy ca đã thay đổi hoặc không còn ở trạng thái PENDING', 'CONCURRENT_CONFLICT');
   }

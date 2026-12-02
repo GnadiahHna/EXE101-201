@@ -3,6 +3,7 @@ const { ROLES } = require('../constants/enums');
 const ApiError = require('../utils/ApiError');
 const { parsePositiveInt } = require('../utils/normalizers');
 const env = require('../config/env');
+const { clock } = require('./clock.service');
 
 const getTodayString = () => {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -10,7 +11,7 @@ const getTodayString = () => {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).formatToParts(new Date());
+  }).formatToParts(clock.now());
   const values = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   return `${values.year}-${values.month}-${values.day}`;
 };
@@ -21,7 +22,7 @@ const getCurrentTimeString = () =>
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
-  }).format(new Date());
+  }).format(clock.now());
 
 const isValidDateString = (date) =>
   typeof date === 'string' &&

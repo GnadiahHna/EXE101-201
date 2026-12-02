@@ -1,7 +1,13 @@
 const path = require('path');
 const crypto = require('crypto');
-require('dotenv').config();
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
+const { ensureHermeticTestEnv } = require('./testHermetic');
+
+if (process.env.NODE_ENV === 'test') {
+  ensureHermeticTestEnv();
+} else {
+  require('dotenv').config();
+  require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
+}
 
 // Ephemeral dev/test secret generated per process runtime if not explicitly set
 const ephemeralDevSecret = crypto.randomBytes(32).toString('hex');
@@ -98,7 +104,17 @@ class ConfigService {
   }
 
   get trustProxy() {
-    return this.getString('TRUST_PROXY', 'loopback, linklocal, uniquelocal');
+    const raw = this.getString('TRUST_PROXY', '');
+    if (!raw || ['false', '0', 'off', 'no'].includes(raw.toLowerCase())) {
+      return false;
+    }
+    if (['true', 'yes'].includes(raw.toLowerCase())) {
+      return true;
+    }
+    if (/^\d+$/.test(raw)) {
+      return Number(raw);
+    }
+    return raw;
   }
 
   get redisUrl() {

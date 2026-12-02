@@ -47,11 +47,12 @@ jobs:
         run: npm run lint
         working-directory: backend
 
-      - name: Run backend security tests & core suite
-        run: node --test tests/security-validate-config.test.js tests/security-payment-image.test.js tests/security-phase2-auth.test.js tests/security-phase3-idor.test.js tests/security-phase4-reliability.test.js tests/security-phase6-features.test.js tests/p0-foundation.test.js
+      - name: Run full backend test suite (npm test)
+        run: npm test
         working-directory: backend
         env:
           NODE_ENV: test
+          AI_PROCESSING_ENABLED: 'false'
           MONGO_URI: mongodb://127.0.0.1:27017/clinic_ci_test
           JWT_SECRET: ci_test_jwt_secret_min_32_characters_long_12345
           JOIN_TOKEN_SECRET: ci_test_join_token_secret_min_32_chars_12345
