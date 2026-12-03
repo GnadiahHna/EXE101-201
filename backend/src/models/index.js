@@ -56,6 +56,7 @@ module.exports = {
   HandoffTicket: require('./handoffTicket.model'),
   ScopeMiss: require('./scopeMiss.model'),
   ScopeExampleCustom: require('./scopeExampleCustom.model'),
+  SemanticEmbedding: require('./semanticEmbedding.model'),
   Notification: require('./notification.model'),
   Waitlist: require('./waitlist.model'),
 };
