@@ -422,6 +422,7 @@ async function generateWithTools({
   tools = [],
   onToolCall,
   finalToolName = null,
+  finalAnswerMode = configService.chatFinalAnswerMode,
   maxSteps,
   maxOutputTokens = 700,
   temperature = 0.2,
@@ -470,6 +471,7 @@ async function generateWithTools({
   let totalTokensUsed = 0;
   let httpCalls = 0;
   const effectiveMaxSteps = Math.min(Math.max(1, Number(configuredMaxSteps) || 2), 4);
+  const resolvedFinalMode = finalAnswerMode === 'two_step' ? 'two_step' : 'any';
   let lastQuotaSource = null;
 
   for (let step = 0; step < effectiveMaxSteps; step += 1) {
@@ -507,23 +509,37 @@ async function generateWithTools({
             maxOutputTokens,
           },
         };
+        const shouldForceFinal = Boolean(finalToolName) && (effectiveMaxSteps === 1 || step === effectiveMaxSteps - 1);
+        const finalDecl = finalToolName ? tools.find((t) => t.name === finalToolName) : null;
+        const isTwoStepFinal = shouldForceFinal && resolvedFinalMode === 'two_step' && Boolean(finalDecl);
+
         if (systemInstruction) {
-          requestBody.systemInstruction = { parts: [{ text: systemInstruction }] };
+          const stepInstruction = isTwoStepFinal
+            ? `${systemInstruction}\n\n[BƯỚC CUỐI]: Chỉ được gọi hàm \`${finalToolName}\` theo đúng schema JSON để trả kết quả cuối cùng.`
+            : systemInstruction;
+          requestBody.systemInstruction = { parts: [{ text: stepInstruction }] };
         }
         if (Array.isArray(tools) && tools.length > 0) {
-          requestBody.tools = [{ functionDeclarations: tools }];
-          if (finalToolName) {
-            const shouldForceFinal = effectiveMaxSteps === 1 || step === effectiveMaxSteps - 1;
+          if (isTwoStepFinal) {
+            // two_step mode avoids mode=ANY + allowedFunctionNames while narrowing declaration to final_answer
+            requestBody.tools = [{ functionDeclarations: [finalDecl] }];
             requestBody.toolConfig = {
-              functionCallingConfig: shouldForceFinal
-                ? { mode: 'ANY', allowedFunctionNames: [finalToolName] }
-                : { mode: 'AUTO' },
+              functionCallingConfig: { mode: 'AUTO' },
             };
           } else {
-            const isFinalStepAfterTools = effectiveMaxSteps > 1 && step === effectiveMaxSteps - 1 && toolTrace.length > 0;
-            requestBody.toolConfig = {
-              functionCallingConfig: { mode: isFinalStepAfterTools ? 'NONE' : 'AUTO' },
-            };
+            requestBody.tools = [{ functionDeclarations: tools }];
+            if (finalToolName) {
+              requestBody.toolConfig = {
+                functionCallingConfig: shouldForceFinal
+                  ? { mode: 'ANY', allowedFunctionNames: [finalToolName] }
+                  : { mode: 'AUTO' },
+              };
+            } else {
+              const isFinalStepAfterTools = effectiveMaxSteps > 1 && step === effectiveMaxSteps - 1 && toolTrace.length > 0;
+              requestBody.toolConfig = {
+                functionCallingConfig: { mode: isFinalStepAfterTools ? 'NONE' : 'AUTO' },
+              };
+            }
           }
         }
 

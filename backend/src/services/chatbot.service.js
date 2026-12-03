@@ -189,11 +189,12 @@ function validateAnswerContent(answer) {
   if (isMathSolutionAnswer(answer)) return false;
   if (isPoeticStanzaAnswer(answer)) return false;
 
-  // No external URLs (only clinic local paths or tel:)
+  // No external URLs (only clinic local paths or configured website domain)
+  const allowedDomain = configService.clinicWebsiteDomain || 'nanoclinic.vn';
   const urlRegex = /(https?:\/\/[^\s]+)/gi;
   const urls = answer.match(urlRegex) || [];
   for (const u of urls) {
-    if (!u.includes('localhost') && !u.includes('nanoclinic.vn')) return false;
+    if (!u.includes('localhost') && !u.includes(allowedDomain)) return false;
   }
 
   // No drug dosage patterns
@@ -224,7 +225,7 @@ function buildSpecialtyNotAvailableResponse(activeSpecialties) {
     removeVietnameseTones(s.name).includes('noi tong quat') || removeVietnameseTones(s.name).includes('noi')
   );
 
-  let answer = `Phòng khám Nano Clinic hiện chỉ phục vụ các chuyên khoa: ${names}. Đối với triệu chứng hoặc thuốc bạn vừa hỏi, bạn nên tham khảo ý kiến bác sĩ hoặc dược sĩ chuyên khoa phù hợp để thăm khám và tư vấn trực tiếp.\n\n*Thông tin tư vấn mang tính chất tham khảo, không thay thế việc khám chữa bệnh trực tiếp với bác sĩ.*`;
+  let answer = `${configService.clinicName} hiện chỉ phục vụ các chuyên khoa: ${names}. Đối với triệu chứng hoặc thuốc bạn vừa hỏi, bạn nên tham khảo ý kiến bác sĩ hoặc dược sĩ chuyên khoa phù hợp để thăm khám và tư vấn trực tiếp.\n\n*Thông tin tư vấn mang tính chất tham khảo, không thay thế việc khám chữa bệnh trực tiếp với bác sĩ.*`;
   if (generalSpecialty) {
     answer += `\n\nNếu bạn muốn đánh giá sức khỏe ban đầu, bạn có thể đặt lịch khám tại chuyên khoa **${generalSpecialty.name}** của phòng khám.`;
   }
@@ -323,7 +324,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
         urgency: 'info',
         intent: 'empty_query',
         scope: 'UNCLEAR',
-        answer: 'Xin chào! Tôi là Trợ lý Điều hướng của Nano Clinic. Tôi có thể hỗ trợ đặt/đổi lịch hẹn, giải đáp thông tin phòng khám hoặc phân luồng triệu chứng cho bạn.',
+        answer: `Xin chào! Tôi là Trợ lý Điều hướng của ${configService.clinicName}. Tôi có thể hỗ trợ đặt/đổi lịch hẹn, giải đáp thông tin phòng khám hoặc phân luồng triệu chứng cho bạn.`,
         quickReplies: CONTEXTUAL_QUICK_REPLIES,
         suggestedSlots: [],
         actions: [],
@@ -413,7 +414,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
     return withScopeMeta(
       buildRejectionResponse(
         activeSpecialties,
-        'Bạn đã gửi nhiều câu hỏi ngoài phạm vi hỗ trợ. Vui lòng liên hệ trực tiếp hotline 1900 6868 nếu cần hỗ trợ khẩn cấp.',
+        `Bạn đã gửi nhiều câu hỏi ngoài phạm vi hỗ trợ. Vui lòng liên hệ trực tiếp hotline ${configService.clinicHotline || '1900 6868'} nếu cần hỗ trợ khẩn cấp.`,
       ),
       'LAYER1_ESCALATED',
       'rule_only',

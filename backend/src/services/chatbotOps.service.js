@@ -1,8 +1,12 @@
-const { Specialty, User, Voucher } = require('../models');
+const { Specialty, User, Voucher, KnowledgeEntry } = require('../models');
 const { configService } = require('../config/config.service');
 const { clock } = require('./clock.service');
 const { matchesWordBoundary } = require('../utils/chatText');
 const { normalizeScopeText } = require('./chatbotScope.service');
+const { renderTemplate } = require('./aiReceptionist/knowledge.service');
+
+const DEFAULT_PARKING_FALLBACK =
+  'Vui lòng xem hướng dẫn đỗ xe trong Knowledge Base hoặc liên hệ bộ phận lễ tân khi đến phòng khám.';
 
 function getClinicHoursData() {
   return {
@@ -17,8 +21,31 @@ function getClinicAddressData() {
     clinicName: configService.clinicName,
     clinicAddress: configService.clinicAddress,
     clinicHotline: configService.clinicHotline,
-    parkingInfo: 'Có bãi giữ xe máy miễn phí tầng trệt và khu vực đỗ ô tô có bảo vệ hướng dẫn phía trước sảnh.',
+    parkingInfo: configService.clinicParkingInfo || DEFAULT_PARKING_FALLBACK,
   };
+}
+
+/**
+ * Resolve parking info from runtime config (`CLINIC_PARKING_INFO`) or active Knowledge Base entry
+ * so operational snapshots never embed hardcoded architectural assumptions.
+ */
+async function resolveDynamicParkingInfo() {
+  if (configService.clinicParkingInfo) {
+    return configService.clinicParkingInfo;
+  }
+  const kbEntry = await KnowledgeEntry.findOne({
+    isActive: true,
+    requiresApproval: { $ne: true },
+    tags: { $in: ['dau xe', 'do xe', 'gui xe', 'bai xe', 'parking', 'đỗ xe', 'gửi xe'] },
+  })
+    .select('answer')
+    .sort({ id: 1 })
+    .lean();
+
+  if (kbEntry?.answer) {
+    return renderTemplate(kbEntry.answer);
+  }
+  return DEFAULT_PARKING_FALLBACK;
 }
 
 async function getClinicPricingData({ limitDoctors = 15 } = {}) {
@@ -115,7 +142,8 @@ async function getClinicStructuredSnapshot({ topic = 'ALL' } = {}) {
   const address = getClinicAddressData();
   const guide = getBookingGuideData();
 
-  const [pricing, vouchersData, specialties] = await Promise.all([
+  const [parkingInfo, pricing, vouchersData, specialties] = await Promise.all([
+    ['ALL', 'ADDRESS'].includes(normalizedTopic) ? resolveDynamicParkingInfo() : address.parkingInfo,
     ['ALL', 'PRICING', 'DOCTORS'].includes(normalizedTopic) ? getClinicPricingData() : null,
     ['ALL', 'VOUCHERS'].includes(normalizedTopic) ? getActiveVouchersData() : null,
     ['ALL', 'SPECIALTIES', 'DOCTORS'].includes(normalizedTopic) ? getSpecialtiesData() : null,
@@ -128,7 +156,7 @@ async function getClinicStructuredSnapshot({ topic = 'ALL' } = {}) {
     clinicHotline: address.clinicHotline,
     clinicOpenHours: hours.clinicOpenHours,
     checkinEarlyMinutes: hours.checkinEarlyMinutes,
-    parkingInfo: address.parkingInfo,
+    parkingInfo,
     cancelMinHours: guide.policy.cancelMinHours,
     maxPatientReschedules: guide.policy.maxPatientReschedules,
     cancelLockThreshold: guide.policy.cancelLockThreshold,
@@ -171,6 +199,7 @@ async function answerClinicOperations(text) {
   // 2. Địa chỉ / Vị trí / Đậu xe
   if (matchesWordBoundary(expandedText, ['dia chi', 'o dau', 'cho nao', 'vi tri phong kham', 'dia diem', 'duong di', 'dau xe', 'do xe', 'gui xe', 'bai xe', 'de xe'])) {
     const addr = getClinicAddressData();
+    const parkingInfo = await resolveDynamicParkingInfo();
     return {
       urgency: 'info',
       intent: 'clinic_address',
@@ -179,7 +208,7 @@ async function answerClinicOperations(text) {
       actions: [
         { type: 'CALL', label: `Hotline: ${addr.clinicHotline}`, value: `tel:${addr.clinicHotline}` },
       ],
-      answer: `📍 **Địa chỉ phòng khám:**\n\n**${addr.clinicName}**\n- Địa chỉ: ${addr.clinicAddress}\n- Hotline hỗ trợ: ${addr.clinicHotline}\n\nPhòng khám có khu vực đỗ xe máy và ô tô thuận tiện cho người bệnh và thân nhân.`,
+      answer: `📍 **Địa chỉ phòng khám:**\n\n**${addr.clinicName}**\n- Địa chỉ: ${addr.clinicAddress}\n- Hotline hỗ trợ: ${addr.clinicHotline}\n- Khu vực đỗ xe: ${parkingInfo}`,
     };
   }
 

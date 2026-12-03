@@ -374,8 +374,31 @@ class ConfigService {
     return this.getString('CLINIC_OPEN_HOURS', 'Thứ 2 - Thứ 7: 07:30 - 20:00, Chủ Nhật: 08:00 - 12:00');
   }
 
+  get clinicParkingInfo() {
+    return this.getString('CLINIC_PARKING_INFO', '');
+  }
+
+  get clinicWebsiteDomain() {
+    return this.getString('CLINIC_WEBSITE_DOMAIN', 'nanoclinic.vn').toLowerCase();
+  }
+
   get chatLlmFirst() {
     return this.getBoolean('CHAT_LLM_FIRST', true);
+  }
+
+  get chatFinalAnswerMode() {
+    const raw = this.getString('CHAT_FINAL_ANSWER_MODE', 'any').toLowerCase();
+    return raw === 'two_step' ? 'two_step' : 'any';
+  }
+
+  get chatRateLimitGuestMax() {
+    const raw = this.getNumber('CHAT_RATE_LIMIT_GUEST_MAX', 8);
+    return Math.max(1, Number.isFinite(raw) ? raw : 8);
+  }
+
+  get chatRateLimitUserMax() {
+    const raw = this.getNumber('CHAT_RATE_LIMIT_USER_MAX', 10);
+    return Math.max(1, Number.isFinite(raw) ? raw : 10);
   }
 
   get chatSemanticRouter() {
@@ -485,7 +508,12 @@ class ConfigService {
       clinicAddress: this.clinicAddress,
       clinicHotline: this.clinicHotline,
       clinicOpenHours: this.clinicOpenHours,
+      clinicParkingInfo: this.clinicParkingInfo,
+      clinicWebsiteDomain: this.clinicWebsiteDomain,
       chatLlmFirst: this.chatLlmFirst,
+      chatFinalAnswerMode: this.chatFinalAnswerMode,
+      chatRateLimitGuestMax: this.chatRateLimitGuestMax,
+      chatRateLimitUserMax: this.chatRateLimitUserMax,
       chatSemanticRouter: this.chatSemanticRouter,
       embeddingDailyBudget: this.embeddingDailyBudget,
       chatEmbeddingModel: this.chatEmbeddingModel,

@@ -483,7 +483,7 @@ function buildReceptionistIntentFallbackPayload({ subIntent, user = null }) {
   if (subIntent === 'reschedule_request') {
     const authHint = isAuthPatient
       ? `Bạn có thể vào mục **Lịch hẹn của tôi** trên website hoặc liên hệ lễ tân để chọn khung giờ mới phù hợp.`
-      : `Để tự động tìm slot trống và đổi lịch ngay trong khung chat hoặc xem lịch đã đặt, bạn vui lòng **Đăng nhập** tài khoản bệnh nhân hoặc mở mục **Lịch hẹn của tôi**.`;
+      : `Để tự động tìm slot trống và đổi lịch ngay trong khung chat hoặc xem lịch đã đặt, bạn vui lòng **đăng nhập** tài khoản bệnh nhân hoặc mở mục **Lịch hẹn của tôi**.`;
 
     return {
       urgency: 'info',
@@ -505,7 +505,7 @@ function buildReceptionistIntentFallbackPayload({ subIntent, user = null }) {
   if (subIntent === 'cancel_request') {
     const authHint = isAuthPatient
       ? `Bạn có thể mở mục **Lịch hẹn của tôi** để bấm **Hủy lịch** (hoặc chuyển cho lễ tân nếu cận giờ khám).`
-      : `Bạn vui lòng **Đăng nhập** tài khoản bệnh nhân và vào mục **Lịch hẹn của tôi** để thực hiện hủy lịch trực tuyến.`;
+      : `Bạn vui lòng **đăng nhập** tài khoản bệnh nhân và vào mục **Lịch hẹn của tôi** để thực hiện hủy lịch trực tuyến.`;
 
     return {
       urgency: 'info',
@@ -534,7 +534,7 @@ function buildReceptionistIntentFallbackPayload({ subIntent, user = null }) {
       confidence: 0.95,
       answer: isAuthPatient
         ? 'Bạn có thể xem toàn bộ lịch hẹn sắp tới, trạng thái xác nhận và đổi/hủy lịch trực tiếp tại mục **Lịch hẹn của tôi**.'
-        : 'Để kiểm tra danh sách lịch hẹn của cá nhân, bạn vui lòng **Đăng nhập** tài khoản bệnh nhân trước nhé.',
+        : 'Để kiểm tra danh sách lịch hẹn của cá nhân, bạn vui lòng **đăng nhập** tài khoản bệnh nhân trước nhé.',
       quickReplies: loginOrApptButtons,
       suggestedSlots: [],
       actions: [

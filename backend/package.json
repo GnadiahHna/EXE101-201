@@ -10,6 +10,7 @@
     "docker:prod": "docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build",
     "docker:down": "docker compose down",
     "seed": "node src/seed/seed.js",
+    "seed:demo-shifts": "node src/seed/seedDemoShifts.js",
     "eval:chat": "node scripts/eval-chatbot.js",
     "eval:scope": "node scripts/eval-scope.js",
     "import:doctor-data": "node scripts/import-doctors-from-dump.js",

@@ -432,7 +432,7 @@ async function proposeAiDraftForCluster(cluster, activeSpecialties = []) {
     sampleTexts.map((t) => sanitizeExampleText(t).slice(0, 200)),
   );
 
-  const systemInstruction = `Bạn đang hỗ trợ Quản trị viên tạo NHÁP đề xuất cải thiện chatbot phòng khám Nano Clinic (CHỈ LÀ NHÁP AI CHỜ NGƯỜI DUYỆT).
+  const systemInstruction = `Bạn đang hỗ trợ Quản trị viên tạo NHÁP đề xuất cải thiện chatbot ${configService.clinicName} (CHỈ LÀ NHÁP AI CHỜ NGƯỜI DUYỆT).
 Chuyên khoa hiện có: ${specSummary || '1: Nội tổng quát'}.
 Nguồn dữ liệu trong cụm: ${cluster.members.map((m) => m.sourceType).join(', ')}.
 Quy tắc:

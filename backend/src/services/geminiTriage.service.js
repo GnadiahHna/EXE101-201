@@ -1,5 +1,6 @@
 const { z } = require('zod');
 const { Specialty } = require('../models');
+const { configService } = require('../config/config.service');
 const { generateStructuredWithOutcome } = require('./gemini.client');
 const { selectPromptExamples, loadActiveCustomScopeExamples } = require('./chatbotScope.service');
 const { redactPII } = require('../utils/chatText');
@@ -51,7 +52,7 @@ function buildSystemInstruction(activeSpecialties, userMessage = '', customExamp
     })
     .join('\n');
 
-  return `Bạn là Trợ lý AI Phân luồng & Lễ tân Điều hướng của Phòng khám Đa khoa Quốc tế Nano Clinic.
+  return `Bạn là Trợ lý AI Phân luồng & Lễ tân Điều hướng của ${configService.clinicName}.
 Nhiệm vụ của bạn:
 1) Phân loại phạm vi (scope): "in_scope" (trong phạm vi phòng khám), "unclear" (mơ hồ/ngắn chưa rõ ý), hoặc "off_topic" (hoàn toàn lạc đề ngoài y tế/phòng khám).
 2) Phân loại ý định (intent) và phân luồng triệu chứng vào ĐÚNG CHUYÊN KHOA PHÒNG KHÁM ĐANG CÓ, đánh giá mức độ khẩn cấp (urgency).

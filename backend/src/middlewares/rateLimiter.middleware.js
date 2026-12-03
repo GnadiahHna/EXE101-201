@@ -1,5 +1,6 @@
 const { rateLimit } = require('express-rate-limit');
 const env = require('../config/env');
+const { configService } = require('../config/config.service');
 const ApiError = require('../utils/ApiError');
 const { normalizeEmail } = require('../utils/normalizers');
 
@@ -81,16 +82,15 @@ const passwordResetRateLimiter = rateLimit({
 
 /**
  * Chatbot Limiter: tiered rate limit (guests stricter than authenticated users).
- * Guests (IP): max 15 requests / min
- * Authenticated Users: max 40 requests / min
+ * Default limits stay strictly under Gemini Free Tier 15 RPM to prevent burst 429s
+ * when each chat message triggers 1–2 LLM calls.
  */
 const chatRateLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: (req) => {
-    return req.user?.id ? 40 : 15;
-  },
+  max: (req) => (req.user?.id ? configService.chatRateLimitUserMax : configService.chatRateLimitGuestMax),
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  skip: (req) => process.env.NODE_ENV === 'test' && req.headers?.['x-test-rate-limit'] !== '1',
   keyGenerator: (req) => {
     if (req.user?.id) {
       return `user:${req.user.id}`;

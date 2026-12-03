@@ -119,7 +119,7 @@ async function createHandoffTicket({
           channel: 'EMAIL',
           payload: {
             to: email,
-            subject: `[KHẨN CẤP - Nano Clinic] Phiếu chuyển lễ tân #${ticket.code}`,
+            subject: `[KHẨN CẤP - ${configService.clinicName}] Phiếu chuyển lễ tân #${ticket.code}`,
             html: `<h3>Cảnh báo ca khẩn cấp từ AI Lễ tân (#${ticket.code})</h3>
 <p><strong>Lý do:</strong> ${safeReason}</p>
 <p><strong>Tóm tắt đã ẩn danh PII:</strong> ${safeSummary}</p>

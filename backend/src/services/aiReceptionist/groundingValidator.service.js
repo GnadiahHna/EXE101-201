@@ -1,4 +1,5 @@
 const { validateAnswerContent } = require('../chatbot.service');
+const { configService } = require('../../config/config.service');
 const { removeVietnameseTones } = require('../../utils/chatText');
 
 const DURATION_PREFIX_WORDS = new Set([
@@ -204,6 +205,7 @@ function buildStructuredFallbackAnswer({
   kbResults = [],
   slotOptions = [],
   appointments = [],
+  appointmentsChecked = false,
   clinicInfo = null,
   pendingAction = null,
   handoffTicket = null,
@@ -246,9 +248,12 @@ function buildStructuredFallbackAnswer({
       `${a.index}. Mã **#${a.appointmentNo}** — ${a.date || a.appointmentDate} lúc ${a.time || a.appointmentTime} — ${a.doctorName} (${a.specialtyName}) [${a.status}]`,
     );
     parts.push(`Đây là danh sách lịch hẹn sắp tới của bạn:\n\n${lines.join('\n')}\n\nBạn muốn thao tác đổi hoặc hủy lịch số mấy ạ?`);
+  } else if (appointmentsChecked && parts.length === 0 && !clinicInfo) {
+    parts.push('Hiện tài khoản của bạn chưa có lịch hẹn sắp tới nào trong hệ thống.');
   }
 
   if (kbResults.length > 0) {
+    const allowedDomain = configService.clinicWebsiteDomain || 'nanoclinic.vn';
     const safeKbBlocks = kbResults
       .slice(0, 2)
       .map((k) => {
@@ -257,7 +262,7 @@ function buildStructuredFallbackAnswer({
           const trailing = rawUrl.slice(cleanUrl.length);
           try {
             const host = new URL(cleanUrl).hostname.toLowerCase();
-            if (host === 'nanoclinic.vn' || host.endsWith('.nanoclinic.vn')) return rawUrl;
+            if (host === allowedDomain || host.endsWith(`.${allowedDomain}`)) return rawUrl;
           } catch {
             // Invalid URL treated as untrusted
           }
@@ -295,6 +300,9 @@ function buildStructuredFallbackAnswer({
     if (['ADDRESS', 'ALL'].includes(clinicInfo.topic) || parts.length === 0) {
       infoLines.push(`- Địa chỉ: ${clinicInfo.clinicAddress}`);
       infoLines.push(`- Hotline: ${clinicInfo.clinicHotline}`);
+      if (clinicInfo.parkingInfo && (clinicInfo.topic === 'ADDRESS' || parts.length === 0)) {
+        infoLines.push(`- Gửi xe: ${clinicInfo.parkingInfo}`);
+      }
     }
     if (Array.isArray(clinicInfo.activeVouchers)) {
       if (clinicInfo.activeVouchers.length > 0) {
