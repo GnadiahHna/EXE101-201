@@ -297,3 +297,86 @@ export async function exportScopeExamplesJson() {
     examples: Array<{ id: string; text: string; scope: string; intent: string | null; source: string }>;
   };
 }
+
+export interface ImprovementDraftSourceRef {
+  sourceType: string;
+  refId: string;
+  text: string;
+}
+
+export interface ImprovementDraftItem {
+  id: number;
+  clusterKey: string;
+  sourceTypes: string[];
+  sourceRefs: ImprovementDraftSourceRef[];
+  sampleTexts: string[];
+  totalOccurrences: number;
+  similarityMethod: 'embedding' | 'token_jaccard';
+  targetType: 'SCOPE_EXAMPLE' | 'KNOWLEDGE_ENTRY';
+  draftLabel: {
+    scope: 'IN_SCOPE' | 'UNCLEAR' | 'OFF_TOPIC';
+    intent: string;
+  };
+  draftKb: {
+    title: string;
+    answer: string;
+    tags: string[];
+    specialtyId?: number | null;
+  };
+  aiGenerated: boolean;
+  draftTag: string;
+  status: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+  appliedTargetType?: 'SCOPE_EXAMPLE' | 'KNOWLEDGE_ENTRY' | null;
+  appliedTargetId?: number | null;
+  reviewNote?: string;
+  reviewedAt?: string;
+  createdAt?: string;
+}
+
+export interface ImprovementDraftListResponse {
+  drafts: ImprovementDraftItem[];
+  counts: {
+    pending: number;
+    approved: number;
+    rejected: number;
+  };
+}
+
+export async function fetchImprovementDrafts(status: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | 'ALL' = 'PENDING_REVIEW') {
+  const res = await http.get('/admin/ai-improvements', { params: { status } });
+  return res.data?.data as ImprovementDraftListResponse;
+}
+
+export async function generateImprovementDrafts(maxClusters = 10) {
+  const res = await http.post('/admin/ai-improvements/generate', { maxClusters });
+  return res.data?.data as {
+    createdCount: number;
+    signalCount?: number;
+    clusterCount?: number;
+    drafts: ImprovementDraftItem[];
+    message?: string;
+  };
+}
+
+export async function approveImprovementDraft(
+  id: number,
+  payload: {
+    targetType: 'SCOPE_EXAMPLE' | 'KNOWLEDGE_ENTRY';
+    scope?: 'IN_SCOPE' | 'UNCLEAR' | 'OFF_TOPIC';
+    intent?: string;
+    text?: string;
+    title?: string;
+    answer?: string;
+    tags?: string[];
+    specialtyId?: number | null;
+    note?: string;
+  },
+) {
+  const res = await http.post(`/admin/ai-improvements/${id}/approve`, payload);
+  return res.data?.data as ImprovementDraftItem;
+}
+
+export async function rejectImprovementDraft(id: number, payload: { note?: string; ignoreSources?: boolean } = {}) {
+  const res = await http.post(`/admin/ai-improvements/${id}/reject`, payload);
+  return res.data?.data as ImprovementDraftItem;
+}

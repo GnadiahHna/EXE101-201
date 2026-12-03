@@ -411,6 +411,57 @@ async function exportScopeExamples(_req, res, next) {
   }
 }
 
+async function listImprovementDrafts(req, res, next) {
+  try {
+    const data = await scopeLearningService.listImprovementDrafts(req.query || {});
+    return sendSuccess(res, { statusCode: 200, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function generateImprovementDrafts(req, res, next) {
+  try {
+    const actor = getPrincipal(req);
+    const data = await scopeLearningService.generateImprovementDrafts(actor, req.body || {}, req);
+    return sendSuccess(res, {
+      statusCode: 200,
+      message: `Đã tạo ${data.createdCount} nháp AI chờ duyệt`,
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function approveImprovementDraft(req, res, next) {
+  try {
+    const actor = getPrincipal(req);
+    const data = await scopeLearningService.approveImprovementDraft(actor, req.params.id, req.body || {}, req);
+    return sendSuccess(res, {
+      statusCode: 200,
+      message: 'Đã duyệt và áp dụng đề xuất vào hệ thống',
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function rejectImprovementDraft(req, res, next) {
+  try {
+    const actor = getPrincipal(req);
+    const data = await scopeLearningService.rejectImprovementDraft(actor, req.params.id, req.body || {}, req);
+    return sendSuccess(res, {
+      statusCode: 200,
+      message: 'Đã từ chối bản nháp đề xuất',
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   ensureFeatureEnabled,
   proposeRescheduleFromSelection,
@@ -434,4 +485,8 @@ module.exports = {
   createCustomScopeExample,
   deleteCustomScopeExample,
   exportScopeExamples,
+  listImprovementDrafts,
+  generateImprovementDrafts,
+  approveImprovementDraft,
+  rejectImprovementDraft,
 };

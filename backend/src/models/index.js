@@ -57,6 +57,7 @@ module.exports = {
   ScopeMiss: require('./scopeMiss.model'),
   ScopeExampleCustom: require('./scopeExampleCustom.model'),
   SemanticEmbedding: require('./semanticEmbedding.model'),
+  ImprovementDraft: require('./improvementDraft.model'),
   Notification: require('./notification.model'),
   Waitlist: require('./waitlist.model'),
 };

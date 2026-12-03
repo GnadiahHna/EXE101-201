@@ -163,4 +163,33 @@ router.delete(
   controller.deleteCustomScopeExample,
 );
 
+// --- Admin-only Clustered Self-Improvement AI Drafts (Human-Reviewed) ---
+router.get(
+  '/admin/ai-improvements',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.listImprovementDrafts,
+);
+
+router.post(
+  '/admin/ai-improvements/generate',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.generateImprovementDrafts,
+);
+
+router.post(
+  '/admin/ai-improvements/:id/approve',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.approveImprovementDraft,
+);
+
+router.post(
+  '/admin/ai-improvements/:id/reject',
+  authenticate,
+  requireRoles(ROLES.ADMIN),
+  controller.rejectImprovementDraft,
+);
+
 module.exports = router;
