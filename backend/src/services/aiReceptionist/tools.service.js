@@ -12,6 +12,7 @@ const { getCachedSpecialties } = require('../geminiTriage.service');
 const knowledgeService = require('./knowledge.service');
 const handoffService = require('./handoff.service');
 const sessionService = require('./session.service');
+const { FINAL_ANSWER_FUNCTION_DECLARATION } = require('./finalAnswer.service');
 
 // Per-tool in-memory sliding window limiter (15 calls / 60s per session+tool)
 const toolHits = new Map();
@@ -107,6 +108,7 @@ const TOOL_SCHEMAS = {
 function buildGeminiFunctionDeclarations({
   activeSpecialties = [],
   featureAiReceptionist = configService.featureAiReceptionist,
+  includeFinalAnswer = true,
 } = {}) {
   const enabledSpecs = (Array.isArray(activeSpecialties) ? activeSpecialties : [])
     .filter((s) => Number.isInteger(Number(s?.id)) && Number(s.id) > 0);
@@ -218,7 +220,7 @@ function buildGeminiFunctionDeclarations({
   ];
 
   if (!featureAiReceptionist) {
-    return readDeclarations;
+    return includeFinalAnswer ? [...readDeclarations, FINAL_ANSWER_FUNCTION_DECLARATION] : readDeclarations;
   }
 
   const writeDeclarations = [
@@ -272,7 +274,9 @@ function buildGeminiFunctionDeclarations({
     },
   ];
 
-  return [...readDeclarations, ...writeDeclarations];
+  return includeFinalAnswer
+    ? [...readDeclarations, ...writeDeclarations, FINAL_ANSWER_FUNCTION_DECLARATION]
+    : [...readDeclarations, ...writeDeclarations];
 }
 
 const GEMINI_FUNCTION_DECLARATIONS = buildGeminiFunctionDeclarations({ featureAiReceptionist: true });
@@ -304,6 +308,9 @@ function createToolExecutor({
   }
   if (!Array.isArray(collector.toolNamesUsed)) {
     collector.toolNamesUsed = [];
+  }
+  if (!Array.isArray(collector.kbIds)) {
+    collector.kbIds = [];
   }
 
   return async function executeTool(toolName, rawArgs = {}) {
@@ -389,6 +396,7 @@ function createToolExecutor({
         cancelLockThreshold: configService.cancelLockThreshold || 3,
         clinicHotline: configService.clinicHotline || '1900 6868',
       };
+      collector.appointmentPolicy = policy;
       collector.evidence.push(policy);
 
       if (!isAuthenticatedPatient) {
@@ -755,9 +763,16 @@ function createToolExecutor({
         session.consecutiveKbMisses = 0;
         collector.kbResults.push(...results);
         collector.evidence.push(...results);
+        for (const r of results) {
+          const entryId = r.id !== undefined && r.id !== null ? String(r.id) : r._id ? String(r._id) : null;
+          if (entryId && !collector.kbIds.includes(entryId)) {
+            collector.kbIds.push(entryId);
+          }
+        }
         return wrapToolData(toolName, {
           found: true,
           entries: results.map((r) => ({
+            id: r.id !== undefined && r.id !== null ? r.id : String(r._id || ''),
             title: r.title,
             answer: r.answer,
             specialtyId: r.specialtyId,

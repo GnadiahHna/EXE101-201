@@ -421,6 +421,7 @@ async function generateWithTools({
   contents,
   tools = [],
   onToolCall,
+  finalToolName = null,
   maxSteps,
   maxOutputTokens = 700,
   temperature = 0.2,
@@ -511,10 +512,19 @@ async function generateWithTools({
         }
         if (Array.isArray(tools) && tools.length > 0) {
           requestBody.tools = [{ functionDeclarations: tools }];
-          const isFinalStepAfterTools = effectiveMaxSteps > 1 && step === effectiveMaxSteps - 1 && toolTrace.length > 0;
-          requestBody.toolConfig = {
-            functionCallingConfig: { mode: isFinalStepAfterTools ? 'NONE' : 'AUTO' },
-          };
+          if (finalToolName) {
+            const shouldForceFinal = effectiveMaxSteps === 1 || step === effectiveMaxSteps - 1;
+            requestBody.toolConfig = {
+              functionCallingConfig: shouldForceFinal
+                ? { mode: 'ANY', allowedFunctionNames: [finalToolName] }
+                : { mode: 'AUTO' },
+            };
+          } else {
+            const isFinalStepAfterTools = effectiveMaxSteps > 1 && step === effectiveMaxSteps - 1 && toolTrace.length > 0;
+            requestBody.toolConfig = {
+              functionCallingConfig: { mode: isFinalStepAfterTools ? 'NONE' : 'AUTO' },
+            };
+          }
         }
 
         let res = await fetch(endpoint, {
@@ -527,6 +537,39 @@ async function generateWithTools({
           signal: controller.signal,
         });
         clearTimeout(timeoutHandle);
+
+        // Defensive fallback if an upstream endpoint rejects `mode: ANY` + `allowedFunctionNames`
+        if (
+          res.status === 400 &&
+          finalToolName &&
+          requestBody.toolConfig?.functionCallingConfig?.allowedFunctionNames &&
+          (await consumeDailyBudget(purpose, maxBudget))
+        ) {
+          const finalDecl = tools.find((t) => t.name === finalToolName);
+          if (finalDecl) {
+            const fallbackBody = {
+              ...requestBody,
+              tools: [{ functionDeclarations: [finalDecl] }],
+              toolConfig: { functionCallingConfig: { mode: 'ANY' } },
+            };
+            const fbCtrl = new AbortController();
+            const fbTimer = setTimeout(() => fbCtrl.abort(), timeoutMs);
+            try {
+              httpCalls += 1;
+              res = await fetch(endpoint, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-goog-api-key': apiKey,
+                },
+                body: JSON.stringify(fallbackBody),
+                signal: fbCtrl.signal,
+              });
+            } finally {
+              clearTimeout(fbTimer);
+            }
+          }
+        }
 
         // Retry once cleanly on transient 503 UNAVAILABLE spikes in live mode
         if (res.status === 503 && process.env.NODE_ENV !== 'test') {
@@ -590,6 +633,19 @@ async function generateWithTools({
     const functionCalls = parts.filter((p) => p.functionCall && p.functionCall.name);
 
     if (functionCalls.length === 0) {
+      if (finalToolName && step < effectiveMaxSteps - 1) {
+        workingContents.push({ role: 'model', parts });
+        workingContents.push({
+          role: 'user',
+          parts: [
+            {
+              text: `Bạn bắt buộc phải gọi hàm ${finalToolName} theo đúng schema JSON để trả kết quả cuối cùng.`,
+            },
+          ],
+        });
+        continue;
+      }
+
       const text = parts
         .filter((p) => typeof p.text === 'string' && p.text.trim())
         .map((p) => p.text.trim())
@@ -601,6 +657,31 @@ async function generateWithTools({
 
       return {
         text,
+        finalAnswerCall: null,
+        model: stepModel,
+        steps: step + 1,
+        llmCalls: httpCalls,
+        toolTrace,
+        totalTokens: totalTokensUsed,
+      };
+    }
+
+    const finalCalls = finalToolName
+      ? functionCalls.filter((fc) => fc.functionCall.name === finalToolName)
+      : [];
+    const actionCalls = finalToolName
+      ? functionCalls.filter((fc) => fc.functionCall.name !== finalToolName)
+      : functionCalls;
+
+    if (finalCalls.length > 0 && actionCalls.length === 0) {
+      recordSuccess(purpose);
+      await recordTokenUsage(purpose, totalTokensUsed);
+      return {
+        text: '',
+        finalAnswerCall: {
+          name: finalCalls[0].functionCall.name,
+          args: finalCalls[0].functionCall.args,
+        },
         model: stepModel,
         steps: step + 1,
         llmCalls: httpCalls,
@@ -616,7 +697,7 @@ async function generateWithTools({
     });
 
     const responseParts = [];
-    for (const fcPart of functionCalls) {
+    for (const fcPart of actionCalls) {
       const fnName = fcPart.functionCall.name;
       const fnArgs = fcPart.functionCall.args || {};
       let toolResult;
@@ -630,6 +711,21 @@ async function generateWithTools({
         functionResponse: {
           name: fnName,
           response: { result: toolResult },
+        },
+      });
+    }
+
+    for (const ignoredFinal of finalCalls) {
+      responseParts.push({
+        functionResponse: {
+          name: ignoredFinal.functionCall.name,
+          response: {
+            result: {
+              accepted: false,
+              code: 'DEFERRED_UNTIL_TOOL_RESULTS',
+              message: 'Các tool dữ liệu vừa chạy xong. Hãy đọc dữ liệu vừa nhận và gọi lại final_answer.',
+            },
+          },
         },
       });
     }

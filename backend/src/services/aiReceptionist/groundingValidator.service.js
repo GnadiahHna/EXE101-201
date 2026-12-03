@@ -249,12 +249,27 @@ function buildStructuredFallbackAnswer({
   }
 
   if (kbResults.length > 0) {
-    parts.push(
-      kbResults
-        .slice(0, 2)
-        .map((k) => `**${k.title}**\n${k.answer}`)
-        .join('\n\n'),
-    );
+    const safeKbBlocks = kbResults
+      .slice(0, 2)
+      .map((k) => {
+        const cleaned = String(k.answer || '').replace(/https?:\/\/\S+/gi, (rawUrl) => {
+          const cleanUrl = rawUrl.replace(/[),.;!?]+$/, '');
+          const trailing = rawUrl.slice(cleanUrl.length);
+          try {
+            const host = new URL(cleanUrl).hostname.toLowerCase();
+            if (host === 'nanoclinic.vn' || host.endsWith('.nanoclinic.vn')) return rawUrl;
+          } catch {
+            // Invalid URL treated as untrusted
+          }
+          return `[liên kết đã ẩn]${trailing}`;
+        });
+        if (!validateAnswerContent(cleaned, [])) return null;
+        return `**${k.title}**\n${cleaned}`;
+      })
+      .filter(Boolean);
+    if (safeKbBlocks.length > 0) {
+      parts.push(safeKbBlocks.join('\n\n'));
+    }
   }
 
   if (Array.isArray(specialtiesList) && specialtiesList.length > 0) {

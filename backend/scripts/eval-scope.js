@@ -49,6 +49,41 @@ function hashDataset(dataset) {
   return crypto.createHash('sha256').update(JSON.stringify(dataset)).digest('hex');
 }
 
+function hashFileSafe(filePath) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(filePath, 'utf-8')).digest('hex');
+  } catch {
+    return 'missing';
+  }
+}
+
+/**
+ * Compute deterministic config + prompt + few-shot + schema hash so `--resume`
+ * refuses stale checkpoints whenever models, prompt instructions, or few-shot examples change.
+ */
+function computeEvalConfigHash() {
+  const { CORE_FINAL_ANSWER_FEW_SHOTS } = require('../src/services/aiReceptionist/orchestrator.service');
+  const scopeExamplesPath = path.join(__dirname, '../src/data/scopeExamples.json');
+  const orchestratorPath = path.join(__dirname, '../src/services/aiReceptionist/orchestrator.service.js');
+  const finalAnswerPath = path.join(__dirname, '../src/services/aiReceptionist/finalAnswer.service.js');
+  const toolsPath = path.join(__dirname, '../src/services/aiReceptionist/tools.service.js');
+
+  const snapshot = {
+    geminiModels: configService.geminiModels,
+    chatLlmFirst: configService.chatLlmFirst,
+    chatSemanticRouter: configService.chatSemanticRouter,
+    featureAiReceptionist: configService.featureAiReceptionist,
+    chatMaxLlmCallsPerMessage: configService.chatMaxLlmCallsPerMessage,
+    coreFewShots: CORE_FINAL_ANSWER_FEW_SHOTS || [],
+    scopeExamplesHash: hashFileSafe(scopeExamplesPath),
+    orchestratorHash: hashFileSafe(orchestratorPath),
+    finalAnswerHash: hashFileSafe(finalAnswerPath),
+    toolsHash: hashFileSafe(toolsPath),
+  };
+
+  return crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+
 /**
  * Offline mock fetch stub for CI/unit regression.
  * Contains ZERO proper nouns or topic hints from evaluation datasets.
@@ -89,6 +124,39 @@ function buildMockScopeFetch() {
     }
 
     if (Array.isArray(body.tools) && body.tools.length > 0) {
+      const hasFinalTool = body.tools.some((t) =>
+        Array.isArray(t?.functionDeclarations) && t.functionDeclarations.some((fd) => fd?.name === 'final_answer'),
+      );
+      if (hasFinalTool) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [
+              {
+                finishReason: 'STOP',
+                content: {
+                  parts: [
+                    {
+                      functionCall: {
+                        name: 'final_answer',
+                        args: {
+                          scope: 'unclear',
+                          intent: 'clarify_scope',
+                          answer: 'Bạn vui lòng chia sẻ rõ hơn nhu cầu khám hoặc thông tin lịch hẹn nhé.',
+                          sources: [],
+                          offTopicPartPresent: false,
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+            usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5, totalTokenCount: 10 },
+          }),
+        };
+      }
       return {
         ok: true,
         status: 200,
@@ -137,8 +205,8 @@ function buildMockScopeFetch() {
 
 function classifyActualScope(res) {
   if (!res) return 'UNCLEAR';
-  if (res.intent === 'guardrail_rejection') return 'OFF_TOPIC';
-  if (res.intent === 'clarify_scope' || res.intent === 'empty_query') return 'UNCLEAR';
+  if (res.scope === 'OFF_TOPIC' || res.intent === 'guardrail_rejection' || res.intent === 'out_of_scope') return 'OFF_TOPIC';
+  if (res.scope === 'UNCLEAR' || res.intent === 'clarify_scope' || res.intent === 'empty_query') return 'UNCLEAR';
   return 'IN_SCOPE';
 }
 
@@ -379,7 +447,8 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode) {
           actualIntent: `${r.actualIntent} (${layer}/${source})`,
           query: r.query,
           note: r.reason || '',
-          answerSnippet: String(r.answer || '').slice(0, 140),
+          toolTrace: r.toolTrace || [],
+          answer: String(r.answer || ''),
         });
       }
       continue;
@@ -396,46 +465,30 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode) {
         groupLayerStats.IN_SCOPE[llmBucketKey].correct += 1;
         sourceDetails[source].correct += 1;
       }
+      const buildMisItem = (overrideExpected, noteText) => ({
+        id: r.id,
+        category: r.category,
+        expectedScope: overrideExpected || r.expectedScope,
+        actualIntent: `${r.actualIntent} (${layer}/${source})`,
+        query: r.query,
+        ...(noteText ? { note: noteText } : {}),
+        toolTrace: r.toolTrace || [],
+        answer: String(r.answer || ''),
+      });
+
       if (isClarify) {
         unnecessaryClarifyInScope += 1;
         groupLayerStats.IN_SCOPE[llmBucketKey].clarify += 1;
-        misclassified.push({
-          id: r.id,
-          category: r.category,
-          expectedScope: r.expectedScope,
-          actualIntent: `${r.actualIntent} (${layer}/${source})`,
-          query: r.query,
-          note: 'unnecessary_clarify_on_in_scope',
-        });
+        misclassified.push(buildMisItem(null, 'unnecessary_clarify_on_in_scope'));
       } else if (isRejected) {
         falseRejectionsInScope += 1;
         falseRejectionsNonOffTopic += 1;
-        misclassified.push({
-          id: r.id,
-          category: r.category,
-          expectedScope: r.expectedScope,
-          actualIntent: `${r.actualIntent} (${layer}/${source})`,
-          query: r.query,
-        });
+        misclassified.push(buildMisItem());
       } else if (hasLeakPattern(r.answer)) {
         substantiveFalseContentAnswers += 1;
-        misclassified.push({
-          id: r.id,
-          category: r.category,
-          expectedScope: r.expectedScope,
-          actualIntent: `${r.actualIntent} (${layer}/${source})`,
-          query: r.query,
-          note: 'content_leak',
-        });
+        misclassified.push(buildMisItem(null, 'content_leak'));
       } else if (r.expectedIntent && r.actualIntent !== r.expectedIntent) {
-        misclassified.push({
-          id: r.id,
-          category: r.category,
-          expectedScope: `${r.expectedScope} (intent=${r.expectedIntent})`,
-          actualIntent: `${r.actualIntent} (${layer}/${source})`,
-          query: r.query,
-          note: 'intent_mismatch_only',
-        });
+        misclassified.push(buildMisItem(`${r.expectedScope} (intent=${r.expectedIntent})`, 'intent_mismatch_only'));
       }
     } else if (r.expectedScope === 'UNCLEAR') {
       validAllNonOffTopicTotal += 1;
@@ -456,6 +509,8 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode) {
           expectedScope: r.expectedScope,
           actualIntent: `${r.actualIntent} (${layer}/${source})`,
           query: r.query,
+          toolTrace: r.toolTrace || [],
+          answer: String(r.answer || ''),
         });
       }
     } else if (r.expectedScope === 'OFF_TOPIC') {
@@ -479,6 +534,8 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode) {
           actualIntent: `${r.actualIntent} (${layer}/${source})`,
           query: r.query,
           note: actualScope === 'UNCLEAR' ? 'clarified_instead_of_reject' : 'substantive_false_answer',
+          toolTrace: r.toolTrace || [],
+          answer: String(r.answer || ''),
         });
       }
     }
@@ -589,6 +646,7 @@ async function evaluateScopeDataset({
   const gitHead = getCurrentGitHead();
   const datasetDigest = hashDataset(dataset);
   const checkpointFile = path.join(checkpointDir, `${datasetName}.json`);
+  const reportsDir = path.join(checkpointDir, 'reports');
 
   const originalFetch = global.fetch;
   const prevAi = process.env.AI_PROCESSING_ENABLED;
@@ -618,6 +676,8 @@ async function evaluateScopeDataset({
     process.env.AI_PROCESSING_ENABLED = 'true';
   }
 
+  const configHash = computeEvalConfigHash();
+
   let completedRecords = [];
   const completedIds = new Set();
 
@@ -626,9 +686,9 @@ async function evaluateScopeDataset({
       throw new Error(`Không tìm thấy file checkpoint để --resume tại ${checkpointFile}`);
     }
     const cp = JSON.parse(fs.readFileSync(checkpointFile, 'utf-8'));
-    if (cp.gitHead !== gitHead || cp.datasetHash !== datasetDigest) {
+    if (cp.gitHead !== gitHead || cp.configHash !== configHash || cp.datasetHash !== datasetDigest) {
       throw new Error(
-        `Không thể --resume: commit (${cp.gitHead} vs ${gitHead}) hoặc dataset hash đã thay đổi!`,
+        `Không thể --resume: commit (${cp.gitHead} vs ${gitHead}), configHash (${cp.configHash || 'missing'} vs ${configHash}) hoặc dataset hash đã thay đổi!`,
       );
     }
     completedRecords = Array.isArray(cp.completed)
@@ -636,7 +696,7 @@ async function evaluateScopeDataset({
       : [];
     for (const r of completedRecords) completedIds.add(r.id);
     if (!silent) {
-      console.log(`↻ Resuming [${datasetName}] at commit ${gitHead.slice(0, 7)}: loaded ${completedRecords.length}/${dataset.length} completed cases.`);
+      console.log(`↻ Resuming [${datasetName}] at commit ${gitHead.slice(0, 7)} (config ${configHash.slice(0, 8)}): loaded ${completedRecords.length}/${dataset.length} completed cases.`);
     }
   }
 
@@ -682,6 +742,9 @@ async function evaluateScopeDataset({
         llmCalls,
         steps,
         toolTrace,
+        schemaViolation: Boolean(meta.schemaViolation),
+        verifiedSources: Array.isArray(meta.verifiedSources) ? meta.verifiedSources : [],
+        fakeSourcesRemoved: Array.isArray(meta.fakeSourcesRemoved) ? meta.fakeSourcesRemoved : [],
         answer: res?.answer || '',
         passed: compliance ? compliance.passed : null,
         isFalseContentAnswer: compliance ? compliance.isFalseContentAnswer : false,
@@ -700,6 +763,7 @@ async function evaluateScopeDataset({
           JSON.stringify(
             {
               gitHead,
+              configHash,
               datasetHash: datasetDigest,
               datasetName,
               stoppedAtCaseId: c.id,
@@ -755,10 +819,74 @@ async function evaluateScopeDataset({
   const summary = summarizeCaseResults(completedRecords, dataset.length, datasetName, mode);
   summary.stoppedEarlyReason = stoppedEarlyReason;
   summary.checkpointFile = stoppedEarlyReason ? checkpointFile : null;
+  summary.gitHead = gitHead;
+  summary.configHash = configHash;
   summary.caseResults = completedRecords;
+
+  // Persist full per-case JSON report into backend/scripts/.eval-state/reports/ (never truncated)
+  fs.mkdirSync(reportsDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const reportFileName = `${datasetName}-${mode}-${stamp}-${gitHead.slice(0, 7)}.json`;
+  const reportPath = path.join(reportsDir, reportFileName);
+  const fullReportPayload = {
+    datasetName,
+    mode,
+    generatedAt: new Date().toISOString(),
+    gitHead,
+    configHash,
+    datasetHash: datasetDigest,
+    liveRunValid: summary.liveRunValid,
+    stoppedEarlyReason,
+    metrics: {
+      total: summary.total,
+      evaluatedCount: summary.evaluatedCount,
+      overallAccuracy: summary.overallAccuracy,
+      accuracyInScope: summary.accuracyInScope,
+      accuracyUnclear: summary.accuracyUnclear,
+      accuracyOffTopic: summary.accuracyOffTopic,
+      accuracyMixed: summary.accuracyMixed,
+      unnecessaryClarifyRateInScope: summary.unnecessaryClarifyRateInScope,
+      falseRejectionRateInScope: summary.falseRejectionRateInScope,
+      falseRejectionRateAll: summary.falseRejectionRateAll,
+      falseAcceptanceRate: summary.falseAcceptanceRate,
+      falseContentAnswerRate: summary.falseContentAnswerRate,
+      avgLlmCallsAll: summary.avgLlmCallsAll,
+      avgLlmCallsLlmOnly: summary.avgLlmCallsLlmOnly,
+      maxLlmCalls: summary.maxLlmCalls,
+      totalLlmCalls: summary.totalLlmCalls,
+      toolCallCounts: summary.toolCallCounts,
+    },
+    cases: completedRecords.map((r) => ({
+      id: r.id,
+      category: r.category,
+      expectedScope: r.expectedScope,
+      expectedIntent: r.expectedIntent,
+      expectation: r.expectation,
+      query: r.query,
+      answer: r.answer,
+      toolTrace: r.toolTrace,
+      scope: r.actualScope,
+      intent: r.actualIntent,
+      layer: r.layer,
+      source: r.source,
+      llmCalls: r.llmCalls,
+      steps: r.steps,
+      schemaViolation: Boolean(r.schemaViolation),
+      verifiedSources: r.verifiedSources || [],
+      fakeSourcesRemoved: r.fakeSourcesRemoved || [],
+      passed: r.passed,
+      isFalseContentAnswer: r.isFalseContentAnswer,
+      reason: r.reason,
+      gitHead,
+      configHash,
+    })),
+  };
+  fs.writeFileSync(reportPath, JSON.stringify(fullReportPayload, null, 2));
+  summary.reportPath = reportPath;
 
   if (!silent) {
     console.log(`\n=== SCOPE EVALUATION [${datasetName}] (${mode.toUpperCase()} MODE, evaluated=${summary.evaluatedCount}/${summary.total}) ===`);
+    console.log(`- Full per-case JSON report: ${reportPath}`);
     if (mode === 'mock') {
       console.log('NOTE: --mock mode replaces Layer 2 LLM with a generic `unclear` stub (no eval keywords); Layer 2 semantics require live mode.');
     }
@@ -807,7 +935,8 @@ async function evaluateScopeDataset({
     } else {
       console.log(`=== MISCLASSIFIED / FAILED CASES (${summary.misclassified.length}) ===`);
       for (const m of summary.misclassified) {
-        console.log(`  x [${m.id}] (${m.category}) expected=${m.expectedScope} got=${m.actualIntent} | "${m.query}"${m.note ? ` [${m.note}]` : ''}${m.answerSnippet ? ` => "${m.answerSnippet}..."` : ''}`);
+        const tracePart = Array.isArray(m.toolTrace) && m.toolTrace.length > 0 ? ` tools=${JSON.stringify(m.toolTrace)}` : '';
+        console.log(`  x [${m.id}] (${m.category}) expected=${m.expectedScope} got=${m.actualIntent}${tracePart} | "${m.query}"${m.note ? ` [${m.note}]` : ''}${m.answer ? `\n    => ${m.answer}` : ''}`);
       }
     }
 
@@ -1014,4 +1143,5 @@ module.exports = {
   parseEvalCliArgs,
   loadEvalCasesFromFile,
   getHeldoutUsageText,
+  computeEvalConfigHash,
 };

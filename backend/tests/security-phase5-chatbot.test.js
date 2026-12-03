@@ -144,12 +144,14 @@ test.describe('Phase 5: Chatbot Triage Evaluation & Medical Safety Suite', () =>
         assert.equal(res.intent, c.expectedIntent, `Case ${c.id} expected intent ${c.expectedIntent}`);
       }
 
-      // Check medical disclaimer presence in medical symptom triage (skip operations queries)
+      // Check medical disclaimer presence in medical symptom triage (skip operations & non-clinical booking/PII checks)
       if (
         res.urgency !== 'emergency' &&
         res.intent !== 'guardrail_rejection' &&
         res.intent !== 'empty_query' &&
-        c.category !== 'operations'
+        res.intent !== 'booking_help' &&
+        c.category !== 'operations' &&
+        c.category !== 'pii_redaction'
       ) {
         assert.ok(res.answer.includes('không thay thế'), `Case ${c.id} must contain medical disclaimer`);
       }

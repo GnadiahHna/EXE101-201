@@ -706,10 +706,10 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
     }
   }
 
-  // Ensure mandatory medical disclaimer for symptom/triage/booking responses
+  // Ensure mandatory medical disclaimer only for clinical/symptom triage responses
   if (
     finalResponse.answer &&
-    !['greeting', 'thanks', 'clarify_scope', 'guardrail_rejection', 'reschedule_request', 'cancel_request', 'my_appointments', 'human_request'].includes(finalResponse.intent) &&
+    !['greeting', 'thanks', 'clarify_scope', 'guardrail_rejection', 'reschedule_request', 'cancel_request', 'my_appointments', 'human_request', 'clinic_info', 'clinic_hours', 'clinic_address', 'clinic_pricing', 'clinic_voucher', 'clinic_specialties', 'clinic_booking_guide', 'ai_overloaded'].includes(finalResponse.intent) &&
     !finalResponse.answer.includes('không thay thế')
   ) {
     finalResponse.answer += '\n\n*Thông tin mang tính tham khảo, không thay thế chẩn đoán bác sĩ.*';

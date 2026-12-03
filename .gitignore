@@ -158,5 +158,6 @@ backend/uploads/
 # Local archives & eval checkpoints
 EXE.zip
 backend/scripts/.eval-state/
+backend/scripts/.eval-state/reports/
 backend/tests/scope-heldout.json
 
