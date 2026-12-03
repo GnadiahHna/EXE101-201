@@ -4,6 +4,7 @@ const { clock } = require('./clock.service');
 const { matchesWordBoundary } = require('../utils/chatText');
 const { normalizeScopeText } = require('./chatbotScope.service');
 const { renderTemplate } = require('./aiReceptionist/knowledge.service');
+const { isGenuineListSpecialtiesQuestion } = require('./aiReceptionist/specialtyResolver.service');
 
 function getClinicHoursData() {
   return {
@@ -176,7 +177,11 @@ async function getClinicStructuredSnapshot({ topic = 'ALL' } = {}) {
  * Handle operational questions with fixed templates ONLY for fallback / rollback (`CHAT_LLM_FIRST=false`).
  * Uses the exact same structured getters as LLM tools (zero duplicate DB queries).
  */
-async function answerClinicOperations(text) {
+async function answerClinicOperations(
+  text,
+  activeSpecialties = null,
+  { enforceGenuineCatalogOnly = configService.chatLlmFirst } = {},
+) {
   if (!text) return null;
   const expandedText = normalizeScopeText(text).expandedClean || text;
 
@@ -252,9 +257,15 @@ async function answerClinicOperations(text) {
     };
   }
 
-  // 5. Danh sách chuyên khoa
+  // 5. Danh sách chuyên khoa (CHỈ trả lời khi thực sự hỏi danh sách chung, KHÔNG trả lời khi hỏi chuyên khoa/thời gian cụ thể)
   if (matchesWordBoundary(expandedText, ['chuyen khoa', 'cac khoa', 'kham nhung khoa nao', 'co nhung chuyen khoa gi'])) {
-    const specialties = await getSpecialtiesData();
+    const specialties =
+      Array.isArray(activeSpecialties) && activeSpecialties.length > 0
+        ? activeSpecialties
+        : await getSpecialtiesData();
+    if (enforceGenuineCatalogOnly && !isGenuineListSpecialtiesQuestion(text, specialties)) {
+      return null;
+    }
     let specList = 'Nội tổng quát, Ngoại khoa, Nhi khoa, Sản phụ khoa, Tai mũi họng, Răng hàm mặt, Da liễu, Mắt...';
     if (specialties.length > 0) {
       specList = specialties.map((s) => `- **${s.name}**: ${s.description || 'Khám và điều trị chuyên sâu'}`).join('\n');

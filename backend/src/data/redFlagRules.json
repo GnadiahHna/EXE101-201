@@ -1,0 +1,160 @@
+{
+  "version": "0.1.0-draft",
+  "status": "DRAFT_PENDING_MEDICAL_REVIEW",
+  "clinicalReviewNote": "BẢN NHÁP KỸ THUẬT: Toàn bộ symptomTerms, severityTerms và warningText bên dưới CHỈ dùng làm khung kiểm soát an toàn ban đầu và BẮT BUỘC phải được nhân sự có chuyên môn y khoa của nhóm/phòng khám rà soát, chỉnh sửa và điền reviewedBy/reviewedAt trước khi triển khai thực tế.",
+  "groups": [
+    {
+      "id": "severe_headache",
+      "label": "Đau đầu nặng / dấu hiệu thần kinh cấp",
+      "symptomTerms": [
+        "dau dau",
+        "nhuc dau"
+      ],
+      "severityTerms": [
+        "du doi",
+        "dot ngot",
+        "chua tung",
+        "khong chiu noi",
+        "rat nang",
+        "ngay cang nang",
+        "yeu liet",
+        "noi kho",
+        "cung co",
+        "sot",
+        "lu lan",
+        "non nhieu",
+        "non oi",
+        "mo mat dot ngot"
+      ],
+      "warningText": "🚨 **Cảnh báo dấu hiệu nguy hiểm (Đau đầu dữ dội/bất thường):** Đau đầu dữ dội hoặc khởi phát đột ngột, đau chưa từng thấy hay kèm sốt, cứng cổ, nôn nhiều, yếu liệt, nói khó, lú lẫn cần được đánh giá cấp cứu ngay. Vui lòng **gọi 115** hoặc đến khoa Cấp cứu gần nhất ngay lập tức.",
+      "reviewedBy": "",
+      "reviewedAt": ""
+    },
+    {
+      "id": "severe_chest_cardiac",
+      "label": "Đau tức ngực / tim mạch nặng",
+      "symptomTerms": [
+        "dau nguc",
+        "tuc nguc",
+        "that nguc",
+        "dau tim",
+        "hoi hop",
+        "danh trong nguc"
+      ],
+      "severityTerms": [
+        "du doi",
+        "dot ngot",
+        "chua tung",
+        "khong chiu noi",
+        "rat nang",
+        "kho tho",
+        "ngat",
+        "va mo hoi",
+        "lan ra tay"
+      ],
+      "warningText": "🚨 **Cảnh báo dấu hiệu tim mạch cấp cứu:** Đau thắt vùng ngực hoặc hồi hộp dữ dội kèm khó thở, vã mồ hôi, ngất là dấu hiệu nguy kịch. Hãy **gọi 115** hoặc đến bệnh viện gần nhất ngay lập tức, không tự lái xe.",
+      "reviewedBy": "",
+      "reviewedAt": ""
+    },
+    {
+      "id": "severe_abdominal_pain",
+      "label": "Đau bụng cấp / tiêu hóa nặng",
+      "symptomTerms": [
+        "dau bung",
+        "dau da day",
+        "dau thuong vi",
+        "dau ho chau"
+      ],
+      "severityTerms": [
+        "du doi",
+        "dot ngot",
+        "chua tung",
+        "khong chiu noi",
+        "rat nang",
+        "ngay cang nang",
+        "co cung",
+        "non nhieu",
+        "non oi",
+        "sot",
+        "ngat"
+      ],
+      "warningText": "🚨 **Cảnh báo đau bụng cấp:** Đau bụng dữ dội, đột ngột, ngày càng tăng hoặc kèm nôn nhiều, sốt cao, choáng ngất cần được kiểm tra cấp cứu ngoại/nội khoa ngay. Vui lòng **gọi 115** hoặc đến khoa Cấp cứu gần nhất.",
+      "reviewedBy": "",
+      "reviewedAt": ""
+    },
+    {
+      "id": "severe_breathing",
+      "label": "Khó thở nặng / suy hô hấp",
+      "symptomTerms": [
+        "kho tho",
+        "tho gap",
+        "hut hoi",
+        "tuc tho"
+      ],
+      "severityTerms": [
+        "du doi",
+        "dot ngot",
+        "rat nang",
+        "khong chiu noi",
+        "ngay cang nang",
+        "tim tai",
+        "khong noi duoc"
+      ],
+      "warningText": "🚨 **Cảnh báo suy hô hấp:** Khó thở dữ dội, đột ngột hoặc ngày càng nặng cần xử trí cấp cứu khẩn cấp. Hãy **gọi 115** hoặc đến cơ sở cấp cứu gần nhất ngay lập tức.",
+      "reviewedBy": "",
+      "reviewedAt": ""
+    },
+    {
+      "id": "high_fever_neuro_pediatric",
+      "label": "Sốt cao / rối loạn ý thức",
+      "symptomTerms": [
+        "sot cao",
+        "sot",
+        "chong mat"
+      ],
+      "severityTerms": [
+        "co giat",
+        "lu lan",
+        "li bi",
+        "khong ha",
+        "cung co",
+        "non nhieu",
+        "non oi",
+        "yeu liet",
+        "noi kho",
+        "du doi",
+        "dot ngot",
+        "chua tung"
+      ],
+      "warningText": "🚨 **Cảnh báo sốt cao / dấu hiệu thần kinh:** Sốt cao không hạ hoặc chóng mặt dữ dội kèm co giật, lú lẫn, cứng cổ, nôn nhiều, yếu liệt hay nói khó cần được cấp cứu ngay. Vui lòng **gọi 115** hoặc đến khoa Cấp cứu gần nhất.",
+      "reviewedBy": "",
+      "reviewedAt": ""
+    },
+    {
+      "id": "severe_trauma_spine",
+      "label": "Chấn thương / đau cột sống khớp nặng",
+      "symptomTerms": [
+        "chan thuong",
+        "te nga",
+        "va dap",
+        "dau lung",
+        "dau khop",
+        "dau co"
+      ],
+      "severityTerms": [
+        "du doi",
+        "dot ngot",
+        "chua tung",
+        "khong chiu noi",
+        "khong cu dong duoc",
+        "te bi",
+        "yeu liet",
+        "bien dang",
+        "chay mau nhieu"
+      ],
+      "warningText": "🚨 **Cảnh báo chấn thương / cột sống cấp cứu:** Chấn thương hoặc đau xương khớp dữ dội kèm biến dạng, mất cử động, tê bì hay yếu liệt cần cố định tại chỗ và cấp cứu ngay (**gọi 115** hoặc đến bệnh viện gần nhất).",
+      "reviewedBy": "",
+      "reviewedAt": ""
+    }
+  ]
+}

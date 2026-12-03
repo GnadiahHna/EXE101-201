@@ -1,7 +1,9 @@
 const { validateAnswerContent } = require('../chatbot.service');
 const { getBookingGuideData } = require('../chatbotOps.service');
 const { configService } = require('../../config/config.service');
+const { clock } = require('../clock.service');
 const { removeVietnameseTones } = require('../../utils/chatText');
+const { formatFriendlyViDate } = require('../../utils/viDateParser');
 
 const DURATION_PREFIX_WORDS = new Set([
   'sau', 'truoc', 'hon', 'duoi', 'trong', 'toi', 'it', 'nhat', 'da', 'khoang', 'keo', 'dai', 'tu', 'moi', 'vong', 'cach',
@@ -215,6 +217,10 @@ function buildStructuredFallbackAnswer({
   specialtiesList = null,
   requestedDateExhausted = null,
   emptyReason = null,
+  requestedSpecialtyName = null,
+  requestedDateFrom = null,
+  now = null,
+  timeZone = null,
 } = {}) {
   if (pendingAction?.preview?.summaryText) {
     return pendingAction.preview.summaryText;
@@ -224,33 +230,48 @@ function buildStructuredFallbackAnswer({
     return `Mình đã ghi nhận yêu cầu và chuyển tới bộ phận Lễ tân (Mã phiếu: **${handoffTicket.code}**). Lễ tân sẽ kiểm tra và phản hồi sớm nhất cho bạn.`;
   }
 
+  const refNow = now || clock.now();
+  const tz = timeZone || configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
+  const capFirst = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
   const parts = [];
 
   if (suggestedSpecialty?.specialtyName) {
     parts.push(`Với triệu chứng bạn mô tả, chuyên khoa phù hợp để thăm khám là **${suggestedSpecialty.specialtyName}**.`);
-    if (Array.isArray(suggestedSpecialty.redFlags) && suggestedSpecialty.redFlags.length > 0) {
-      parts.push(`Lưu ý: Nếu xuất hiện dấu hiệu nặng như ${suggestedSpecialty.redFlags.join(', ')}, hãy đến cơ sở y tế gần nhất hoặc gọi **115** ngay.`);
-    }
   }
+
+  const specSuffix = requestedSpecialtyName ? ` cho chuyên khoa **${requestedSpecialtyName}**` : '';
 
   if (slotOptions.length > 0) {
     const lines = slotOptions.slice(0, 5).map((s, idx) => {
       const feeText = s.consultationFee > 0 ? ` — ${Number(s.consultationFee).toLocaleString('vi-VN')} VNĐ` : '';
-      return `${idx + 1}. **${s.date}** (${s.startTime} - ${s.endTime}) — ${s.doctorName}${s.specialtyName ? ` (${s.specialtyName})` : ''}${feeText}`;
+      const friendlyDate = formatFriendlyViDate(s.date, { now: refNow, timeZone: tz });
+      return `${idx + 1}. **${friendlyDate}** (${s.startTime} - ${s.endTime}) — ${s.doctorName}${s.specialtyName ? ` (${s.specialtyName})` : ''}${feeText}`;
     });
-    const prefix = requestedDateExhausted
-      ? emptyReason === 'NO_SHIFT_SCHEDULED'
-        ? `Ngày ${requestedDateExhausted} hiện phòng khám chưa có lịch trực bác sĩ trên hệ thống. Bạn có thể tham khảo các khung giờ trống ngày kế tiếp:`
-        : `Hôm nay (${requestedDateExhausted}) đã hết khung giờ trống còn hiệu lực (các giờ chưa qua). Bạn có thể tham khảo các khung giờ trống ngày kế tiếp:`
-      : 'Mình tìm thấy các khung giờ trống phù hợp dưới đây:';
+    let prefix;
+    if (requestedDateExhausted) {
+      const exhaustedLabel = capFirst(formatFriendlyViDate(requestedDateExhausted, { now: refNow, timeZone: tz }));
+      const nextLabel = formatFriendlyViDate(slotOptions[0].date, { now: refNow, timeZone: tz });
+      prefix =
+        emptyReason === 'NO_SHIFT_SCHEDULED'
+          ? `${exhaustedLabel}${specSuffix} hiện phòng khám chưa có lịch trực bác sĩ trên hệ thống. Bạn có thể tham khảo các khung giờ trống gần nhất vào **${nextLabel}**:`
+          : `${exhaustedLabel}${specSuffix} đã hết khung giờ trống còn hiệu lực (các giờ chưa qua). Bạn có thể tham khảo các khung giờ trống gần nhất vào **${nextLabel}**:`;
+    } else if (requestedSpecialtyName) {
+      const dateLabel = requestedDateFrom
+        ? ` vào **${formatFriendlyViDate(requestedDateFrom, { now: refNow, timeZone: tz })}**`
+        : '';
+      prefix = `Lịch khám còn trống${specSuffix}${dateLabel}:`;
+    } else {
+      prefix = 'Mình tìm thấy các khung giờ trống phù hợp dưới đây:';
+    }
     parts.push(`${prefix}\n\n${lines.join('\n')}\n\nBạn có thể bấm chọn khung giờ muốn đặt hoặc đổi nhé.`);
   } else if (requestedDateExhausted) {
+    const exhaustedLabel = capFirst(formatFriendlyViDate(requestedDateExhausted, { now: refNow, timeZone: tz }));
     if (emptyReason === 'NO_SHIFT_SCHEDULED') {
-      parts.push(`Ngày ${requestedDateExhausted} hiện phòng khám chưa có lịch trực bác sĩ trên hệ thống. Bạn vui lòng chọn ngày khác hoặc liên hệ lễ tân để được hỗ trợ.`);
+      parts.push(`${exhaustedLabel}${specSuffix} hiện phòng khám chưa có lịch trực bác sĩ trên hệ thống. Bạn vui lòng chọn ngày khác hoặc liên hệ lễ tân để được hỗ trợ.`);
     } else if (emptyReason === 'TODAY_EXHAUSTED') {
-      parts.push(`Hôm nay (${requestedDateExhausted}) các khung giờ khám đều đã qua hoặc đã kín chỗ. Bạn vui lòng chọn ngày khác hoặc liên hệ lễ tân để được hỗ trợ sớm nhất.`);
+      parts.push(`${exhaustedLabel}${specSuffix} các khung giờ khám đều đã qua hoặc đã kín chỗ. Bạn vui lòng chọn ngày khác hoặc liên hệ lễ tân để được hỗ trợ sớm nhất.`);
     } else {
-      parts.push(`Hiện ngày ${requestedDateExhausted} đã hết khung giờ trống phù hợp. Bạn có thể chọn ngày khác hoặc liên hệ lễ tân để được sắp xếp lịch sớm nhất.`);
+      parts.push(`${exhaustedLabel}${specSuffix} đã hết khung giờ trống phù hợp. Bạn có thể chọn ngày khác hoặc liên hệ lễ tân để được sắp xếp lịch sớm nhất.`);
     }
   }
 

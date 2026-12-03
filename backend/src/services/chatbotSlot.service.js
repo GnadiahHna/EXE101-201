@@ -4,6 +4,29 @@ const { toClinicDateString, toClinicTimeString } = require('../utils/timezone');
 const { configService } = require('../config/config.service');
 
 /**
+ * Check if a slot on `shiftDate` at `startTime` (HH:mm) satisfies the configured
+ * minimum suggestion lead time (`SLOT_SUGGEST_MIN_LEAD_MINUTES`, >= 30 mins) relative to `now`.
+ */
+function isSlotEligibleForSuggestion(
+  shiftDate,
+  startTime,
+  {
+    now = clock.now(),
+    timeZone = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh',
+    minLeadMinutes = configService.slotSuggestMinLeadMinutes,
+  } = {},
+) {
+  if (!shiftDate || !startTime) return false;
+  const leadMins = Math.max(30, Number(minLeadMinutes || 30));
+  const cutoff = new Date(now.getTime() + leadMins * 60 * 1000);
+  const cutoffDateStr = toClinicDateString(cutoff, timeZone);
+  const cutoffTimeStr = toClinicTimeString(cutoff, timeZone);
+  if (shiftDate < cutoffDateStr) return false;
+  if (shiftDate === cutoffDateStr && String(startTime) < cutoffTimeStr) return false;
+  return true;
+}
+
+/**
  * Retrieve diverse upcoming available slots for a given specialty:
  * - Distributed across different doctors and different shift times (Sáng, Chiều, Tối).
  * - Avoids taking all slots from just one shift of a single doctor.
@@ -32,7 +55,7 @@ async function getSuggestedSlotsForSpecialty(specialtyId, limit = 4) {
     const tz = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
     const now = clock.now();
     const todayStr = toClinicDateString(now, tz);
-    const currentTimeStr = toClinicTimeString(now, tz);
+    const minLeadMinutes = configService.slotSuggestMinLeadMinutes;
 
     const shifts = await DoctorShift.find({
       doctorId: { $in: doctorIds },
@@ -48,8 +71,11 @@ async function getSuggestedSlotsForSpecialty(specialtyId, limit = 4) {
     for (const shift of shifts) {
       const avail = (shift.slots || []).filter((s) => {
         if (s.status !== 'AVAILABLE') return false;
-        if (shift.date === todayStr && s.startTime <= currentTimeStr) return false;
-        return true;
+        return isSlotEligibleForSuggestion(shift.date, s.startTime, {
+          now,
+          timeZone: tz,
+          minLeadMinutes,
+        });
       });
       if (avail.length > 0) {
         shiftGroups.push({
@@ -180,7 +206,7 @@ async function findAvailableSlotOptions({
   const tz = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
   const now = clock.now();
   const todayStr = toClinicDateString(now, tz);
-  const currentTimeStr = toClinicTimeString(now, tz);
+  const minLeadMinutes = configService.slotSuggestMinLeadMinutes;
 
   const doctors = await resolveMatchingDoctorIds({ specialtyId, doctorId });
   if (!doctors.length) return [];
@@ -219,7 +245,7 @@ async function findAvailableSlotOptions({
       if (windowSlots.some((s) => s.status !== 'AVAILABLE')) continue;
 
       const firstSlot = windowSlots[0];
-      if (shift.date === todayStr && firstSlot.startTime <= currentTimeStr) continue;
+      if (!isSlotEligibleForSuggestion(shift.date, firstSlot.startTime, { now, timeZone: tz, minLeadMinutes })) continue;
       if (minTime && firstSlot.startTime < minTime) continue;
       if (maxTime && firstSlot.startTime > maxTime) continue;
 
@@ -248,4 +274,5 @@ module.exports = {
   getSuggestedSlotsForSpecialty,
   findAvailableSlotOptions,
   hasActiveShiftForDate,
+  isSlotEligibleForSuggestion,
 };

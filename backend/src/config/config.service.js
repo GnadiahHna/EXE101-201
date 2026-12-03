@@ -446,6 +446,22 @@ class ConfigService {
     return this.getArray('HANDOFF_NOTIFY_EMAILS', []);
   }
 
+  get slotSuggestMinLeadMinutes() {
+    // Booking flow (patientAppointment.bookAppointment / patientShift) currently enforces `slot.startTime > currentTime` (0 min lead);
+    // chatbot slot suggestion defaults to max(30, bookingRule) = 30 minutes minimum lead time.
+    const bookingRuleMinMinutes = 0;
+    const fallbackDefault = Math.max(30, bookingRuleMinMinutes);
+    const raw = this.getNumber('SLOT_SUGGEST_MIN_LEAD_MINUTES', fallbackDefault);
+    return Math.max(30, Number.isFinite(raw) ? Math.floor(raw) : fallbackDefault);
+  }
+
+  get emergencyGeneralNotice() {
+    return this.getString(
+      'EMERGENCY_GENERAL_NOTICE',
+      '⚠️ **Lưu ý an toàn:** Nếu xuất hiện dấu hiệu nặng hoặc bất thường đột ngột (đau dữ dội, khó thở, yếu liệt, nói khó, sốt cao không hạ, nôn nhiều, lú lẫn...), hãy gọi **115** hoặc đến cơ sở cấp cứu gần nhất ngay.',
+    );
+  }
+
   /**
    * Export config snapshot object for backwards compatibility.
    */
@@ -525,6 +541,8 @@ class ConfigService {
       chatSessionTtlMinutes: this.chatSessionTtlMinutes,
       pendingActionTtlMinutes: this.pendingActionTtlMinutes,
       handoffNotifyEmails: this.handoffNotifyEmails,
+      slotSuggestMinLeadMinutes: this.slotSuggestMinLeadMinutes,
+      emergencyGeneralNotice: this.emergencyGeneralNotice,
     };
   }
 }

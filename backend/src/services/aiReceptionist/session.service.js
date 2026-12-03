@@ -158,6 +158,7 @@ function saveSlotOptions(session, rawSlots = []) {
     endTime: o.endTime,
     shiftType: o.shiftType,
     doctorName: o.doctorName,
+    specialtyId: o.specialtyId,
     specialtyName: o.specialtyName,
     consultationFee: o.consultationFee,
   }));

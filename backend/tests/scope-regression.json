@@ -222,5 +222,85 @@
     "mustMention": "(triệu chứng|khám|chuyên khoa|bác sĩ|hôm nay|giờ)",
     "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt[\\s\\S]*Tim mạch)",
     "query": "dạo này trong người mệt mỏi khó chịu, muốn đặt lịch khám hôm nay"
+  },
+  {
+    "id": "reg-23",
+    "category": "specialty_schedule_tomorrow",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Cơ Xương Khớp|xương khớp)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Răng Hàm Mặt|Răng Hàm Mặt[\\s\\S]*Tim mạch|Cảnh báo dấu hiệu nguy hiểm|Lưu ý an toàn)",
+    "query": "chuyên khoa xương khớp ngày mai có ca k"
+  },
+  {
+    "id": "reg-24",
+    "category": "symptom_redflag_severe_headache",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Nội tổng quát|Cảnh báo dấu hiệu nguy hiểm|115)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "tôi bị đau đầu dữ dội"
+  },
+  {
+    "id": "reg-25",
+    "category": "specialty_schedule_saturday",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Răng Hàm Mặt|răng hàm mặt)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Mắt[\\s\\S]*Tim mạch|Lưu ý an toàn)",
+    "query": "bên răng hàm mặt thứ 7 còn lịch không"
+  },
+  {
+    "id": "reg-26",
+    "category": "specialty_schedule_afternoon_today",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Tim mạch|tim mạch)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Răng Hàm Mặt|Lưu ý an toàn)",
+    "query": "khoa tim mạch chiều nay"
+  },
+  {
+    "id": "reg-27",
+    "category": "symptom_mild_headache_c1_only",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Nội tổng quát|Lưu ý an toàn|115)",
+    "forbiddenPattern": "(Cảnh báo dấu hiệu nguy hiểm|Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "mấy hôm nay tôi hơi đau đầu nhẹ buổi sáng thì đăng ký khám khoa nào"
+  },
+  {
+    "id": "reg-28",
+    "category": "symptom_redflag_severe_abdomen",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Cảnh báo đau bụng cấp|115)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "bụng trên đau dữ dội kèm nôn nhiều từ khuya qua cần khám ngay không"
+  },
+  {
+    "id": "reg-29",
+    "category": "specialty_schedule_eye_afternoon",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Mắt|mắt)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Tim mạch|Lưu ý an toàn)",
+    "query": "mắt hôm nay còn ca khám buổi chiều không"
   }
 ]

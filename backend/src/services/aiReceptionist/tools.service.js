@@ -3,7 +3,7 @@ const { configService } = require('../../config/config.service');
 const { ROLES, APPOINTMENT_STATUSES, HANDOFF_REASONS } = require('../../constants/enums');
 const { toClinicDateString } = require('../../utils/timezone');
 const { redactPII } = require('../../utils/chatText');
-const { parseViDateExpression, addDaysToDateStr } = require('../../utils/viDateParser');
+const { parseViDateExpression, addDaysToDateStr, formatFriendlyViDate } = require('../../utils/viDateParser');
 const { clock } = require('../clock.service');
 const patientAppointmentService = require('../patientAppointment.service');
 const { findAvailableSlotOptions, hasActiveShiftForDate } = require('../chatbotSlot.service');
@@ -119,7 +119,7 @@ function buildGeminiFunctionDeclarations({
     {
       name: 'list_specialties',
       description:
-        'Lấy toàn bộ danh sách chuyên khoa đang hoạt động tại phòng khám. CHỈ gọi khi người dùng hỏi có những chuyên khoa nào.',
+        'Lấy danh sách TẤT CẢ chuyên khoa đang hoạt động. CHỈ gọi khi người dùng thực sự hỏi phòng khám có những chuyên khoa nào. KHÔNG gọi để tìm lịch/ca khám của một chuyên khoa cụ thể (hãy gọi find_available_slots).',
       parameters: {
         type: 'OBJECT',
         properties: {},
@@ -160,7 +160,7 @@ function buildGeminiFunctionDeclarations({
     {
       name: 'find_available_slots',
       description:
-        'Tìm tối đa 5 khung giờ khám còn trống (tính theo giờ hiện tại Việt Nam, loại giờ đã qua; nếu hết slot hôm nay tự gợi ý ngày kế tiếp). Hỗ trợ cả khách vãng lai lẫn bệnh nhân đã đăng nhập.',
+        'Tìm tối đa 5 khung giờ/ca khám còn trống theo chuyên khoa và ngày/buổi (tính theo giờ hiện tại Asia/Ho_Chi_Minh, áp dụng lead time tối thiểu, tự gợi ý ngày gần nhất nếu ngày hỏi chưa có ca). Dùng tool này mọi khi người dùng hỏi giờ/ca khám của một chuyên khoa hoặc muốn đặt/đổi lịch.',
       parameters: {
         type: 'OBJECT',
         properties: {
@@ -309,6 +309,9 @@ function createToolExecutor({
   if (!Array.isArray(collector.toolNamesUsed)) {
     collector.toolNamesUsed = [];
   }
+  if (!Array.isArray(collector.toolTrace)) {
+    collector.toolTrace = [];
+  }
   if (!Array.isArray(collector.kbIds)) {
     collector.kbIds = [];
   }
@@ -339,6 +342,7 @@ function createToolExecutor({
     }
     const args = parsed.data;
     collector.toolNamesUsed.push(toolName);
+    collector.toolTrace.push({ name: toolName, args });
 
     // 0a. list_specialties (read)
     if (toolName === 'list_specialties') {
@@ -489,6 +493,20 @@ function createToolExecutor({
         specialtyId = collector.suggestedSpecialty.specialtyId;
       }
 
+      const knownSpecs =
+        Array.isArray(activeSpecialties) && activeSpecialties.length > 0
+          ? activeSpecialties
+          : await getCachedSpecialties();
+      const matchedSpecObj = specialtyId ? knownSpecs.find((s) => Number(s.id) === Number(specialtyId)) : null;
+      if (matchedSpecObj) {
+        collector.requestedSpecialtyId = Number(matchedSpecObj.id);
+        collector.requestedSpecialtyName = matchedSpecObj.name;
+      }
+      if (dateFrom) {
+        collector.requestedDateFrom = dateFrom;
+        collector.requestedDateFriendly = formatFriendlyViDate(dateFrom, { now, timeZone: tz });
+      }
+
       const rawSlots = await findAvailableSlotOptions({
         specialtyId,
         doctorId,
@@ -516,12 +534,14 @@ function createToolExecutor({
           : dateFrom === today
             ? 'TODAY_EXHAUSTED'
             : 'DATE_SLOTS_FULL';
+        const friendlyReqDate = formatFriendlyViDate(dateFrom, { now, timeZone: tz });
+        const specPhrase = matchedSpecObj?.name ? ` cho chuyên khoa **${matchedSpecObj.name}**` : '';
         const emptyMessage =
           emptyReason === 'NO_SHIFT_SCHEDULED'
-            ? `Ngày ${dateFrom} hiện phòng khám chưa có lịch trực bác sĩ trên hệ thống.`
+            ? `${friendlyReqDate}${specPhrase} hiện phòng khám chưa có lịch trực bác sĩ trên hệ thống.`
             : emptyReason === 'TODAY_EXHAUSTED'
-              ? `Hôm nay (${today}) đã hết khung giờ trống còn hiệu lực (các giờ chưa qua).`
-              : `Ngày ${dateFrom} hiện đã kín hết khung giờ trống phù hợp.`;
+              ? `${friendlyReqDate}${specPhrase} đã hết khung giờ trống còn hiệu lực (các giờ chưa qua).`
+              : `${friendlyReqDate}${specPhrase} hiện đã kín hết khung giờ trống phù hợp.`;
 
         const nextStart = addDaysToDateStr(dateTo, 1);
         const nextRawSlots = await findAvailableSlotOptions({
@@ -544,12 +564,17 @@ function createToolExecutor({
 
         return wrapToolData(toolName, {
           count: 0,
+          specialtyName: matchedSpecObj?.name || null,
           requestedDate: dateFrom,
+          friendlyDate: friendlyReqDate,
           requestedDateExhausted: true,
           emptyReason,
           hasShiftOnDate,
           message: emptyMessage,
           nextAvailableDate: opaqueNextSlots[0]?.date || null,
+          nextAvailableDateFriendly: opaqueNextSlots[0]?.date
+            ? formatFriendlyViDate(opaqueNextSlots[0].date, { now, timeZone: tz })
+            : null,
           nextDaySlots: opaqueNextSlots,
           slots: [],
         });
@@ -561,7 +586,9 @@ function createToolExecutor({
 
       return wrapToolData(toolName, {
         count: opaqueSlots.length,
+        specialtyName: matchedSpecObj?.name || null,
         requestedDate: dateFrom || null,
+        friendlyDate: dateFrom ? formatFriendlyViDate(dateFrom, { now, timeZone: tz }) : null,
         requestedDateExhausted: false,
         slots: opaqueSlots,
       });

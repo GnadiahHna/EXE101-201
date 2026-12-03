@@ -87,7 +87,12 @@ function hasVietnameseDiacritics(rawText) {
 }
 
 function extractPartOfDay(rawText, norm) {
-  const lower = String(rawText || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const lower = String(rawText || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/nhịn ăn sáng|ăn sáng/g, ' ');
+  const cleanedNorm = String(norm || '').replace(/nhin an sang|an sang/g, ' ').replace(/\s+/g, ' ').trim();
 
   // Prefer accented exact tokens first ("tối" != "tôi", "sáng" != "dời sang")
   if (containsTokenUnicode(lower, 'chiều') || containsTokenUnicode(lower, 'buổi chiều')) return 'AFTERNOON';
@@ -101,22 +106,22 @@ function extractPartOfDay(rawText, norm) {
   }
 
   // Fallback for unaccented Vietnamese input (disambiguate "doi sang" vs "buoi sang", "toi" vs "buoi toi")
-  if (containsToken(norm, 'chieu')) return 'AFTERNOON';
-  if (containsToken(norm, 'trua')) return 'NOON';
+  if (containsToken(cleanedNorm, 'chieu')) return 'AFTERNOON';
+  if (containsToken(cleanedNorm, 'trua')) return 'NOON';
   if (
-    containsToken(norm, 'buoi sang') ||
-    containsToken(norm, 'sang nay') ||
-    containsToken(norm, 'sang mai') ||
-    containsToken(norm, 'sang thu') ||
-    (containsToken(norm, 'sang') && !containsToken(norm, 'doi sang') && !containsToken(norm, 'chuyen sang'))
+    containsToken(cleanedNorm, 'buoi sang') ||
+    containsToken(cleanedNorm, 'sang nay') ||
+    containsToken(cleanedNorm, 'sang mai') ||
+    containsToken(cleanedNorm, 'sang thu') ||
+    (containsToken(cleanedNorm, 'sang') && !containsToken(cleanedNorm, 'doi sang') && !containsToken(cleanedNorm, 'chuyen sang'))
   ) {
     return 'MORNING';
   }
   if (
-    containsToken(norm, 'buoi toi') ||
-    containsToken(norm, 'toi nay') ||
-    containsToken(norm, 'toi mai') ||
-    containsToken(norm, 'toi thu')
+    containsToken(cleanedNorm, 'buoi toi') ||
+    containsToken(cleanedNorm, 'toi nay') ||
+    containsToken(cleanedNorm, 'toi mai') ||
+    containsToken(cleanedNorm, 'toi thu')
   ) {
     return 'EVENING';
   }
@@ -398,9 +403,57 @@ function parseViDateExpression(text = '', options = {}) {
   };
 }
 
+const VI_WEEKDAY_FRIENDLY = [
+  '',
+  'thứ Hai',
+  'thứ Ba',
+  'thứ Tư',
+  'thứ Năm',
+  'thứ Sáu',
+  'thứ Bảy',
+  'Chủ nhật',
+];
+
+/**
+ * Format YYYY-MM-DD as friendly weekday + short date: e.g. "thứ Sáu (4/12)".
+ */
+function formatWeekdayViDate(dateStr) {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).trim())) {
+    return String(dateStr || '');
+  }
+  const clean = String(dateStr).trim();
+  const [, monthStr, dayStr] = clean.split('-');
+  const shortDm = `${Number(dayStr)}/${Number(monthStr)}`;
+  const isoWd = getIsoWeekday(clean);
+  const label = VI_WEEKDAY_FRIENDLY[isoWd] || clean;
+  return `${label} (${shortDm})`;
+}
+
+/**
+ * Format YYYY-MM-DD as friendly Vietnamese relative/weekday date:
+ * e.g. "hôm nay (3/12)", "ngày mai (4/12)", "thứ Sáu (4/12)".
+ */
+function formatFriendlyViDate(dateStr, { now = new Date(), timeZone = 'Asia/Ho_Chi_Minh', preferWeekday = false } = {}) {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).trim())) {
+    return String(dateStr || '');
+  }
+  const clean = String(dateStr).trim();
+  const refNow = now instanceof Date ? now : new Date(now || Date.now());
+  const today = toClinicDateString(refNow, timeZone);
+  const tomorrow = addDaysToDateStr(today, 1);
+  const [, monthStr, dayStr] = clean.split('-');
+  const shortDm = `${Number(dayStr)}/${Number(monthStr)}`;
+
+  if (clean === today) return `hôm nay (${shortDm})`;
+  if (clean === tomorrow && !preferWeekday) return `ngày mai (${shortDm})`;
+  return formatWeekdayViDate(clean);
+}
+
 module.exports = {
   parseViDateExpression,
   addDaysToDateStr,
   getIsoWeekday,
+  formatWeekdayViDate,
+  formatFriendlyViDate,
   PART_OF_DAY_WINDOWS,
 };

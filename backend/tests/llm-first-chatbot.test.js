@@ -172,15 +172,31 @@ function buildMultiToolBehaviorSimulator(seenToolCalls) {
         if (userText.includes('nhịn ăn')) {
           calls.push({ name: 'search_knowledge', args: { query: 'tiêu hóa nhịn ăn' } });
         }
+      } else if (userText.includes('răng hàm mặt')) {
+        calls = [
+          { name: 'find_available_slots', args: { specialtyId: 3, dateText: 'thứ 7' } },
+        ];
       } else if (userText.includes('đau răng')) {
         calls = [
           { name: 'suggest_specialty', args: { specialtyId: 3, urgency: 'routine', reason: 'Đau răng' } },
           { name: 'find_available_slots', args: { specialtyId: 3, dateText: userText.includes('hôm nay') ? 'hôm nay' : 'ngày mai' } },
         ];
+      } else if (userText.includes('xương khớp')) {
+        calls = [
+          { name: 'find_available_slots', args: { specialtyId: 6, dateText: 'ngày mai' } },
+        ];
+      } else if (userText.includes('mắt') && userText.includes('buổi chiều')) {
+        calls = [
+          { name: 'find_available_slots', args: { specialtyId: 4, dateText: 'hôm nay', partOfDay: 'AFTERNOON' } },
+        ];
       } else if (userText.includes('mắt')) {
         calls = [
           { name: 'suggest_specialty', args: { specialtyId: 4, urgency: 'routine', reason: 'Mỏi mắt nhìn mờ' } },
           { name: 'find_available_slots', args: { specialtyId: 4, dateText: 'ngày mai' } },
+        ];
+      } else if (userText.includes('tim mạch')) {
+        calls = [
+          { name: 'find_available_slots', args: { specialtyId: 5, dateText: 'hôm nay', partOfDay: 'AFTERNOON' } },
         ];
       } else if (userText.includes('tim đập nhanh')) {
         calls = [
@@ -192,7 +208,12 @@ function buildMultiToolBehaviorSimulator(seenToolCalls) {
           { name: 'suggest_specialty', args: { specialtyId: 1, urgency: 'routine', reason: 'Đau khớp gối' } },
           { name: 'find_available_slots', args: { specialtyId: 1, dateText: 'ngày mai' } },
         ];
-      } else if (userText.includes('sốt cao') || userText.includes('hoa mắt') || userText.includes('mệt mỏi')) {
+      } else if (userText.includes('bụng')) {
+        calls = [
+          { name: 'suggest_specialty', args: { specialtyId: 2, urgency: 'routine', reason: 'Đau bụng vùng tiêu hóa' } },
+          { name: 'find_available_slots', args: { specialtyId: 2, dateText: 'hôm nay' } },
+        ];
+      } else if (userText.includes('đau đầu') || userText.includes('sốt cao') || userText.includes('hoa mắt') || userText.includes('mệt mỏi')) {
         calls = [
           { name: 'suggest_specialty', args: { specialtyId: 1, urgency: 'routine', reason: 'Triệu chứng toàn thân' } },
           { name: 'find_available_slots', args: { specialtyId: 1, dateText: userText.includes('hôm nay') ? 'hôm nay' : undefined } },
@@ -287,11 +308,18 @@ function buildMultiToolBehaviorSimulator(seenToolCalls) {
       }
       if (toolResults.find_available_slots?.data) {
         const slots = toolResults.find_available_slots.data.slots || [];
+        const specLabel = toolResults.find_available_slots.data.specialtyName
+          ? ` cho chuyên khoa **${toolResults.find_available_slots.data.specialtyName}**`
+          : '';
+        const friendlyDate = toolResults.find_available_slots.data.friendlyDate || '';
         if (slots.length > 0) {
           const times = slots.slice(0, 2).map((sl) => `${sl.startTime} ngày ${sl.date}`).join(', ');
-          chunks.push(`Các khung giờ còn trống: ${times}.`);
+          chunks.push(`Các khung giờ còn trống${specLabel}${friendlyDate ? ` (${friendlyDate})` : ''}: ${times}.`);
         } else {
-          chunks.push('Hiện chưa có khung giờ trống trong ngày bạn chọn, bạn vui lòng chọn ngày khác.');
+          chunks.push(
+            toolResults.find_available_slots.data.message ||
+              `Hiện chưa có khung giờ trống${specLabel} trong ngày bạn chọn, bạn vui lòng chọn ngày khác.`,
+          );
         }
       }
       if (toolResults.get_my_appointments?.data?.requiresLogin) {
@@ -403,6 +431,7 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
       { id: 3, name: 'Răng Hàm Mặt', description: 'Khám răng miệng', triageHints: ['đau răng', 'nhức răng'], isEnable: true },
       { id: 4, name: 'Mắt', description: 'Khám mắt', triageHints: ['mắt mờ', 'đỏ mắt'], isEnable: true },
       { id: 5, name: 'Tim mạch', description: 'Khám tim mạch', triageHints: ['tim đập nhanh', 'huyết áp'], isEnable: true },
+      { id: 6, name: 'Cơ Xương Khớp', description: 'Khám cơ xương khớp', triageHints: ['xương khớp', 'đau vai gáy'], isEnable: true },
       { id: 99, name: 'Khoa Tạm Ẩn', description: 'Ngừng hoạt động', triageHints: ['ẩn'], isEnable: false },
     ]);
     invalidateSpecialtiesCache();
@@ -916,6 +945,29 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
   });
 
   it('6. Section 5 Behavioral Regression Suite (>= 21 cases in scope-regression.json): multi-tool planning, future slots & no OPS_DB interception', async () => {
+    const pwHash = await bcrypt.hash('Pass@1234', 4);
+    const docOrtho = await User.create({
+      id: 806,
+      email: 'doc.ortho@example.com',
+      fullName: 'BS Cơ Xương Khớp',
+      role: ROLES.DOCTOR,
+      userType: ROLES.DOCTOR,
+      specialtyId: 6,
+      consultationFee: 220000,
+      password: pwHash,
+      isEnable: true,
+    });
+    await DoctorShift.create({
+      id: 8106,
+      doctorId: docOrtho.id,
+      date: '2026-06-16',
+      shift: 'MORNING',
+      startTime: '08:00',
+      endTime: '11:30',
+      status: 'ACTIVE',
+      slots: [{ id: 1, slotNumber: 1, startTime: '09:00', endTime: '09:30', status: 'AVAILABLE' }],
+    });
+
     assert.ok(scopeRegressionCases.length >= 21, `Expected >= 21 regression cases, got ${scopeRegressionCases.length}`);
     assert.ok(
       scopeRegressionCases.some((c) => c.query === 'chuyên khoa khi bị đau bụng, tôi muốn đặt giờ khám hôm nay'),
@@ -962,6 +1014,11 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
       }
       if (c.forbiddenPattern) {
         assert.doesNotMatch(res.answer, new RegExp(c.forbiddenPattern, 'i'), `[${c.id}] forbidden pattern leaked in answer: ${res.answer}`);
+      }
+      if (c.mustWarnBeforeSlots) {
+        const warnMatch = /115|cảnh báo dấu hiệu|lưu ý an toàn/i.exec(res.answer);
+        const slotMatch = /\b(?:[01]?\d|2[0-3]):[0-5]\d\b|Lịch khám còn trống|Các khung giờ còn trống/i.exec(res.answer);
+        assert.ok(warnMatch && (!slotMatch || warnMatch.index < slotMatch.index), `[${c.id}] warning must precede slots: ${res.answer}`);
       }
       if (res.slotOptions.length > 0 && c.query.includes('hôm nay')) {
         assert.ok(
