@@ -6,7 +6,7 @@ const { redactPII } = require('../../utils/chatText');
 const { parseViDateExpression, addDaysToDateStr } = require('../../utils/viDateParser');
 const { clock } = require('../clock.service');
 const patientAppointmentService = require('../patientAppointment.service');
-const { findAvailableSlotOptions } = require('../chatbotSlot.service');
+const { findAvailableSlotOptions, hasActiveShiftForDate } = require('../chatbotSlot.service');
 const { getClinicStructuredSnapshot, getSpecialtiesData } = require('../chatbotOps.service');
 const { getCachedSpecialties } = require('../geminiTriage.service');
 const knowledgeService = require('./knowledge.service');
@@ -505,6 +505,24 @@ function createToolExecutor({
       const isTodayExhausted = isSingleDayRequested && dateFrom === today && rawSlots.length === 0;
 
       if (rawSlots.length === 0 && isSingleDayRequested && addDaysToDateStr(dateTo, 1) <= maxAllowedDate) {
+        const hasShiftOnDate = await hasActiveShiftForDate({
+          specialtyId,
+          doctorId,
+          date: dateFrom,
+          partOfDay,
+        });
+        const emptyReason = !hasShiftOnDate
+          ? 'NO_SHIFT_SCHEDULED'
+          : dateFrom === today
+            ? 'TODAY_EXHAUSTED'
+            : 'DATE_SLOTS_FULL';
+        const emptyMessage =
+          emptyReason === 'NO_SHIFT_SCHEDULED'
+            ? `Ngày ${dateFrom} hiện phòng khám chưa có lịch trực bác sĩ trên hệ thống.`
+            : emptyReason === 'TODAY_EXHAUSTED'
+              ? `Hôm nay (${today}) đã hết khung giờ trống còn hiệu lực (các giờ chưa qua).`
+              : `Ngày ${dateFrom} hiện đã kín hết khung giờ trống phù hợp.`;
+
         const nextStart = addDaysToDateStr(dateTo, 1);
         const nextRawSlots = await findAvailableSlotOptions({
           specialtyId,
@@ -521,16 +539,16 @@ function createToolExecutor({
         const opaqueNextSlots = sessionService.saveSlotOptions(session, nextRawSlots);
         collector.slotOptions = opaqueNextSlots;
         collector.requestedDateExhausted = dateFrom;
+        collector.requestedDateEmptyReason = emptyReason;
         collector.evidence.push(opaqueNextSlots);
 
         return wrapToolData(toolName, {
           count: 0,
           requestedDate: dateFrom,
           requestedDateExhausted: true,
-          message:
-            dateFrom === today
-              ? `Hôm nay (${today}) đã hết khung giờ trống còn hiệu lực (các giờ chưa qua).`
-              : `Ngày ${dateFrom} hiện không còn khung giờ trống phù hợp.`,
+          emptyReason,
+          hasShiftOnDate,
+          message: emptyMessage,
           nextAvailableDate: opaqueNextSlots[0]?.date || null,
           nextDaySlots: opaqueNextSlots,
           slots: [],
@@ -790,7 +808,7 @@ function createToolExecutor({
           sessionId: session.sessionId,
           reason: 'NO_ANSWER',
           urgency: 'routine',
-          summary: `Bệnh nhân hỏi 2 lần liên tiếp chưa có trong KB. Câu gần nhất: ${args.query}`,
+          summary: `Bệnh nhân hỏi 2 lần liên tiếp chưa có thông tin trong tài liệu phòng khám. Câu gần nhất: ${args.query}`,
           lastMessages: session.turns,
           req,
         });

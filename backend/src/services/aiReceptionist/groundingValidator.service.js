@@ -1,4 +1,5 @@
 const { validateAnswerContent } = require('../chatbot.service');
+const { getBookingGuideData } = require('../chatbotOps.service');
 const { configService } = require('../../config/config.service');
 const { removeVietnameseTones } = require('../../utils/chatText');
 
@@ -202,6 +203,7 @@ function validateGroundedResponse(answerText, { activeSpecialties = [], evidence
  * when LLM hallucinates numbers, violates safety rules, or exhausts step budget after calling tools.
  */
 function buildStructuredFallbackAnswer({
+  intent = null,
   kbResults = [],
   slotOptions = [],
   appointments = [],
@@ -212,6 +214,7 @@ function buildStructuredFallbackAnswer({
   suggestedSpecialty = null,
   specialtiesList = null,
   requestedDateExhausted = null,
+  emptyReason = null,
 } = {}) {
   if (pendingAction?.preview?.summaryText) {
     return pendingAction.preview.summaryText;
@@ -236,11 +239,19 @@ function buildStructuredFallbackAnswer({
       return `${idx + 1}. **${s.date}** (${s.startTime} - ${s.endTime}) — ${s.doctorName}${s.specialtyName ? ` (${s.specialtyName})` : ''}${feeText}`;
     });
     const prefix = requestedDateExhausted
-      ? `Ngày ${requestedDateExhausted} hiện đã hết khung giờ trống còn hiệu lực. Bạn có thể tham khảo các khung giờ trống ngày kế tiếp:`
+      ? emptyReason === 'NO_SHIFT_SCHEDULED'
+        ? `Ngày ${requestedDateExhausted} hiện phòng khám chưa có lịch trực bác sĩ trên hệ thống. Bạn có thể tham khảo các khung giờ trống ngày kế tiếp:`
+        : `Hôm nay (${requestedDateExhausted}) đã hết khung giờ trống còn hiệu lực (các giờ chưa qua). Bạn có thể tham khảo các khung giờ trống ngày kế tiếp:`
       : 'Mình tìm thấy các khung giờ trống phù hợp dưới đây:';
     parts.push(`${prefix}\n\n${lines.join('\n')}\n\nBạn có thể bấm chọn khung giờ muốn đặt hoặc đổi nhé.`);
   } else if (requestedDateExhausted) {
-    parts.push(`Hiện ngày ${requestedDateExhausted} đã hết khung giờ trống phù hợp. Bạn có thể chọn ngày khác hoặc liên hệ lễ tân để được sắp xếp lịch sớm nhất.`);
+    if (emptyReason === 'NO_SHIFT_SCHEDULED') {
+      parts.push(`Ngày ${requestedDateExhausted} hiện phòng khám chưa có lịch trực bác sĩ trên hệ thống. Bạn vui lòng chọn ngày khác hoặc liên hệ lễ tân để được hỗ trợ.`);
+    } else if (emptyReason === 'TODAY_EXHAUSTED') {
+      parts.push(`Hôm nay (${requestedDateExhausted}) các khung giờ khám đều đã qua hoặc đã kín chỗ. Bạn vui lòng chọn ngày khác hoặc liên hệ lễ tân để được hỗ trợ sớm nhất.`);
+    } else {
+      parts.push(`Hiện ngày ${requestedDateExhausted} đã hết khung giờ trống phù hợp. Bạn có thể chọn ngày khác hoặc liên hệ lễ tân để được sắp xếp lịch sớm nhất.`);
+    }
   }
 
   if (appointments.length > 0) {
@@ -277,6 +288,22 @@ function buildStructuredFallbackAnswer({
     }
   }
 
+  if (intent === 'clinic_booking_guide' || clinicInfo?.topic === 'BOOKING_GUIDE') {
+    const fallbackGuide = getBookingGuideData();
+    const steps =
+      Array.isArray(clinicInfo?.bookingSteps) && clinicInfo.bookingSteps.length > 0
+        ? clinicInfo.bookingSteps
+        : fallbackGuide.steps;
+    const paymentMethods =
+      Array.isArray(clinicInfo?.paymentMethods) && clinicInfo.paymentMethods.length > 0
+        ? clinicInfo.paymentMethods
+        : fallbackGuide.paymentMethods;
+    const stepLines = steps.map((stepText, idx) => `${idx + 1}. ${stepText}`);
+    parts.push(
+      `📋 **Quy trình đặt lịch khám:**\n${stepLines.join('\n')}\n\n💳 **Hình thức thanh toán:** ${paymentMethods.join('; ')}.`,
+    );
+  }
+
   if (Array.isArray(specialtiesList) && specialtiesList.length > 0) {
     const specLines = specialtiesList.map((s) => `- **${s.name}**: ${s.description || 'Khám chuyên khoa'}`);
     parts.push(`Các chuyên khoa đang phục vụ tại phòng khám:\n\n${specLines.join('\n')}`);
@@ -301,7 +328,7 @@ function buildStructuredFallbackAnswer({
       infoLines.push(`- Địa chỉ: ${clinicInfo.clinicAddress}`);
       infoLines.push(`- Hotline: ${clinicInfo.clinicHotline}`);
       if (clinicInfo.parkingInfo && (clinicInfo.topic === 'ADDRESS' || parts.length === 0)) {
-        infoLines.push(`- Gửi xe: ${clinicInfo.parkingInfo}`);
+        infoLines.push(`- Khu vực đỗ xe: ${clinicInfo.parkingInfo}`);
       }
     }
     if (Array.isArray(clinicInfo.activeVouchers)) {

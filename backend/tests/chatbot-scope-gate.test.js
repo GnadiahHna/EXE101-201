@@ -662,12 +662,14 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
       const origPace = process.env.EVAL_LIVE_PACE_MS;
       process.env.EVAL_LIVE_PACE_MS = '0';
 
+      const cleanGitState = () => ({ gitHead: 'unit-resume-test-commit', workingTreeDirty: false, dirtyFiles: [] });
       const interrupted = await evaluateScopeDataset({
         mode: 'live',
         datasetName: 'unit-resume-demo',
         cases: miniCases,
         checkpointDir: tmpCkpt,
         silent: true,
+        getGitState: cleanGitState,
       });
 
       assert.equal(seenHeaders.every((k) => k === 'dedicated-eval-key-never-logged'), true, 'Must prefer GEMINI_API_KEY_EVAL');
@@ -707,6 +709,7 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
         resume: true,
         checkpointDir: tmpCkpt,
         silent: true,
+        getGitState: cleanGitState,
       });
       assert.equal(resumedCalls, 2, 'Resume must call LLM only for remaining r3 and r4');
       assert.equal(resumed.liveRunValid, true);

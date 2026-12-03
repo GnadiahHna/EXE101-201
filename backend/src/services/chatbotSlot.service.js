@@ -120,6 +120,48 @@ async function getSuggestedSlotsForSpecialty(specialtyId, limit = 4) {
   }
 }
 
+async function resolveMatchingDoctorIds({ specialtyId = null, doctorId = null } = {}) {
+  const doctorFilter = {
+    $or: [{ role: 'Doctor' }, { userType: 'Doctor' }],
+    isEnable: true,
+    isDeleted: { $ne: true },
+  };
+  if (doctorId) {
+    doctorFilter.id = Number(doctorId);
+  } else if (specialtyId) {
+    doctorFilter.specialtyId = Number(specialtyId);
+  }
+  const doctors = await User.find(doctorFilter)
+    .select('id fullName degree specialtyId consultationFee')
+    .lean();
+  return doctors;
+}
+
+/**
+ * Determine whether any active DoctorShift exists on `date` for matching doctor/specialty/shift.
+ * Distinguishes "no shift scheduled on that day" from "all future slots passed/booked".
+ */
+async function hasActiveShiftForDate({
+  specialtyId = null,
+  doctorId = null,
+  date,
+  partOfDay = null,
+} = {}) {
+  if (!date) return false;
+  const doctors = await resolveMatchingDoctorIds({ specialtyId, doctorId });
+  if (!doctors.length) return false;
+  const shiftFilter = {
+    doctorId: { $in: doctors.map((d) => d.id) },
+    status: 'ACTIVE',
+    date,
+  };
+  if (partOfDay && ['MORNING', 'AFTERNOON', 'EVENING'].includes(partOfDay)) {
+    shiftFilter.shift = partOfDay;
+  }
+  const found = await DoctorShift.exists(shiftFilter);
+  return Boolean(found);
+}
+
 /**
  * Find real available slots filtered by specialty/doctor, date window, partOfDay/time window,
  * and consecutive slot count (supports multi-patient rescheduling).
@@ -140,20 +182,7 @@ async function findAvailableSlotOptions({
   const todayStr = toClinicDateString(now, tz);
   const currentTimeStr = toClinicTimeString(now, tz);
 
-  const doctorFilter = {
-    $or: [{ role: 'Doctor' }, { userType: 'Doctor' }],
-    isEnable: true,
-    isDeleted: { $ne: true },
-  };
-  if (doctorId) {
-    doctorFilter.id = Number(doctorId);
-  } else if (specialtyId) {
-    doctorFilter.specialtyId = Number(specialtyId);
-  }
-
-  const doctors = await User.find(doctorFilter)
-    .select('id fullName degree specialtyId consultationFee')
-    .lean();
+  const doctors = await resolveMatchingDoctorIds({ specialtyId, doctorId });
   if (!doctors.length) return [];
 
   const specialties = await Specialty.find({ isEnable: true }).select('id name').lean();
@@ -218,4 +247,5 @@ async function findAvailableSlotOptions({
 module.exports = {
   getSuggestedSlotsForSpecialty,
   findAvailableSlotOptions,
+  hasActiveShiftForDate,
 };

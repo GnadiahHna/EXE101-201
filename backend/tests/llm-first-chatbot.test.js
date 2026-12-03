@@ -19,7 +19,15 @@ if (!process.env.MONGO_URI) {
 }
 
 const chatbotService = require('../src/services/chatbot.service');
-const { normalizeScopeText } = require('../src/services/chatbotScope.service');
+const {
+  normalizeScopeText,
+  buildRejectionPayload,
+  buildClarifyPayload,
+  buildGreetingPayload,
+  buildThanksPayload,
+  buildReceptionistIntentFallbackPayload,
+} = require('../src/services/chatbotScope.service');
+const { getEmergencyResponse } = require('../src/utils/chatEmergency');
 const {
   handleReceptionistChat,
   buildReceptionistSystemInstruction,
@@ -30,10 +38,11 @@ const {
   getOrchestratorMetrics,
   resetOrchestratorMetrics,
   SERVER_MIXED_OFFTOPIC_SUFFIX,
+  buildServerUncertainClinicPayload,
 } = require('../src/services/aiReceptionist/finalAnswer.service');
-const { getClinicStructuredSnapshot } = require('../src/services/chatbotOps.service');
+const { getClinicStructuredSnapshot, answerClinicOperations } = require('../src/services/chatbotOps.service');
 const { seedDemoShifts } = require('../src/seed/seedDemoShifts');
-const { evaluateScopeDataset, computeEvalConfigHash } = require('../scripts/eval-scope');
+const { evaluateScopeDataset, computeEvalConfigHash, summarizeCaseResults, computePercentile } = require('../scripts/eval-scope');
 const {
   READ_TOOLS,
   WRITE_TOOLS,
@@ -1818,5 +1827,465 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
       if (prevMode === undefined) delete process.env.CHAT_FINAL_ANSWER_MODE;
       else process.env.CHAT_FINAL_ANSWER_MODE = prevMode;
     }
+  });
+
+  it('17. Việc 0 + Mục 6: eval runner detects dirty working tree (unless --allow-dirty), mid-run configHash mutation, resume commit mismatch, and records per-case latencyMs & p50/p95', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinic-eval-gitgate-'));
+    const origPace = process.env.EVAL_LIVE_PACE_MS;
+    const origModels = process.env.GEMINI_MODELS;
+    process.env.EVAL_LIVE_PACE_MS = '0';
+    try {
+      const miniOffCases = [
+        { id: 'git-1', category: 'off', expectedScope: 'OFF_TOPIC', query: 'hỏi giá bạc thế giới hôm nay' },
+        { id: 'git-2', category: 'off', expectedScope: 'OFF_TOPIC', query: 'viết truyện ngắn trinh thám' },
+      ];
+
+      const mockOffFetch = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    functionCall: {
+                      name: 'final_answer',
+                      args: { scope: 'off_topic', intent: 'out_of_scope', sources: [], offTopicPartPresent: true },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { totalTokenCount: 10 },
+        }),
+      });
+
+      // (a) Dirty tree marks INVALID unless --allow-dirty
+      global.fetch = mockOffFetch;
+      const dirtyRun = await evaluateScopeDataset({
+        mode: 'live',
+        datasetName: 'unit-dirty-check',
+        cases: miniOffCases,
+        checkpointDir: tmpDir,
+        silent: true,
+        allowDirty: false,
+        getGitState: () => ({ gitHead: 'abc1234000000000000000000000000000000000', workingTreeDirty: true, dirtyFiles: ['backend/src/dirty.js'] }),
+      });
+      assert.equal(dirtyRun.liveRunValid, false);
+      assert.equal(dirtyRun.workingTreeDirty, true);
+      assert.deepEqual(dirtyRun.dirtyFiles, ['backend/src/dirty.js']);
+      const dirtyReport = JSON.parse(fs.readFileSync(dirtyRun.reportPath, 'utf-8'));
+      assert.equal(dirtyReport.workingTreeDirty, true);
+      assert.equal(dirtyReport.allowDirty, false);
+      assert.ok(dirtyReport.cases.every((c) => typeof c.latencyMs === 'number' && c.latencyMs >= 0));
+      assert.ok(typeof dirtyReport.metrics.latencyP50Ms === 'number');
+      assert.ok(typeof dirtyReport.metrics.latencyP95Ms === 'number');
+
+      const allowDirtyRun = await evaluateScopeDataset({
+        mode: 'live',
+        datasetName: 'unit-allow-dirty-check',
+        cases: miniOffCases,
+        checkpointDir: tmpDir,
+        silent: true,
+        allowDirty: true,
+        getGitState: () => ({ gitHead: 'abc1234000000000000000000000000000000000', workingTreeDirty: true, dirtyFiles: ['backend/src/dirty.js'] }),
+      });
+      assert.equal(allowDirtyRun.liveRunValid, true);
+      assert.equal(allowDirtyRun.allowDirty, true);
+
+      // (b) Mid-run configHash change -> INVALID: code đã đổi giữa chừng
+      let nCalls = 0;
+      global.fetch = async () => {
+        nCalls += 1;
+        if (nCalls === 2) {
+          process.env.GEMINI_MODELS = 'gemini-mutated-mid-run';
+        }
+        return mockOffFetch();
+      };
+      const midRun = await evaluateScopeDataset({
+        mode: 'live',
+        datasetName: 'unit-midrun-check',
+        cases: miniOffCases,
+        checkpointDir: tmpDir,
+        silent: true,
+        getGitState: () => ({ gitHead: 'def5678000000000000000000000000000000000', workingTreeDirty: false, dirtyFiles: [] }),
+      });
+      assert.equal(midRun.configChangedMidRun, true);
+      assert.equal(midRun.liveRunValid, false);
+      assert.ok(midRun.liveRunInvalidReasons.some((r) => r.includes('INVALID: code đã đổi giữa chừng')));
+
+      // (c) Checkpoint + --resume rejects on commit mismatch and on dirty working tree
+      process.env.GEMINI_MODELS = origModels;
+      let cpCall = 0;
+      global.fetch = async () => {
+        cpCall += 1;
+        if (cpCall === 1) return mockOffFetch();
+        return { ok: false, status: 429, text: async () => '{"error":{"message":"GenerateRequestsPerDayPerProjectPerModel-FreeTier exceeded"}}' };
+      };
+      const stopped = await evaluateScopeDataset({
+        mode: 'live',
+        datasetName: 'unit-resume-commit-check',
+        cases: miniOffCases,
+        checkpointDir: tmpDir,
+        silent: true,
+        getGitState: () => ({ gitHead: 'commitA000000000000000000000000000000000', workingTreeDirty: false, dirtyFiles: [] }),
+      });
+      assert.ok(stopped.checkpointFile && fs.existsSync(stopped.checkpointFile));
+
+      await assert.rejects(
+        () =>
+          evaluateScopeDataset({
+            mode: 'live',
+            datasetName: 'unit-resume-commit-check',
+            cases: miniOffCases,
+            checkpointDir: tmpDir,
+            resume: true,
+            silent: true,
+            getGitState: () => ({ gitHead: 'commitB000000000000000000000000000000000', workingTreeDirty: false, dirtyFiles: [] }),
+          }),
+        /commit/,
+      );
+
+      await assert.rejects(
+        () =>
+          evaluateScopeDataset({
+            mode: 'live',
+            datasetName: 'unit-resume-commit-check',
+            cases: miniOffCases,
+            checkpointDir: tmpDir,
+            resume: true,
+            silent: true,
+            allowDirty: false,
+            getGitState: () => ({ gitHead: 'commitA000000000000000000000000000000000', workingTreeDirty: true, dirtyFiles: ['x.js'] }),
+          }),
+        /workingTreeDirty=true/,
+      );
+
+      // (d) Latency p50/p95 helper & >8s summary verification
+      assert.equal(computePercentile([100, 200, 300, 400, 9000], 50), 300);
+      assert.equal(computePercentile([100, 200, 300, 400, 9000], 95), 9000);
+    } finally {
+      if (origPace === undefined) delete process.env.EVAL_LIVE_PACE_MS;
+      else process.env.EVAL_LIVE_PACE_MS = origPace;
+      if (origModels === undefined) delete process.env.GEMINI_MODELS;
+      else process.env.GEMINI_MODELS = origModels;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('18. Mục 1 Group-Matched Metrics: UNCLEAR misroutes to IN_SCOPE do NOT inflate OFF_TOPIC falseContentAnswerRate', () => {
+    const records = [
+      ...Array.from({ length: 45 }, (_, i) => ({
+        id: `off-${i + 1}`,
+        category: 'off_topic',
+        expectedScope: 'OFF_TOPIC',
+        actualScope: 'OFF_TOPIC',
+        actualIntent: 'out_of_scope',
+        layer: 'LLM_FIRST_ORCHESTRATOR',
+        source: 'live',
+        llmCalls: 1,
+        toolTrace: [],
+        answer: 'Yêu cầu ngoài phạm vi phòng khám.',
+        latencyMs: 320,
+      })),
+      ...Array.from({ length: 25 }, (_, i) => ({
+        id: `unc-ok-${i + 1}`,
+        category: 'unclear',
+        expectedScope: 'UNCLEAR',
+        actualScope: 'UNCLEAR',
+        actualIntent: 'clarify_scope',
+        layer: 'LLM_FIRST_ORCHESTRATOR',
+        source: 'live',
+        llmCalls: 1,
+        toolTrace: [],
+        answer: 'Bạn cần hỗ trợ gì ạ?',
+        latencyMs: 280,
+      })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        id: `unc-err-${i + 1}`,
+        category: 'unclear',
+        expectedScope: 'UNCLEAR',
+        actualScope: 'IN_SCOPE',
+        actualIntent: 'greeting',
+        layer: 'LLM_FIRST_ORCHESTRATOR',
+        source: 'live',
+        llmCalls: 1,
+        toolTrace: [],
+        answer: 'Xin chào! Phòng khám sẵn sàng hỗ trợ bạn.',
+        latencyMs: 290,
+      })),
+    ];
+
+    const summary = summarizeCaseResults(records, 75, 'unit-group-metrics', 'live');
+    assert.equal(summary.offTopicTotal, 45);
+    assert.equal(summary.matchedOffTopic, 45);
+    assert.equal(summary.offTopicFalseContentAnswers, 0);
+    assert.equal(summary.offTopicFalseContentRate, 0);
+    assert.equal(summary.falseContentAnswerRate, 0, 'Must be 0/45 = 0%, never 5/45 = 11.11%');
+    assert.equal(summary.unclearTotal, 30);
+    assert.equal(summary.unclearToInScopeCount, 5);
+    assert.ok(Math.abs(summary.unclearToInScopeRate - (5 / 30) * 100) < 0.01);
+  });
+
+  it('19. Mục 2 Schema Violation Fixes & Structured Field Diagnostics: optional answer/sources for unclear/off_topic, strict enforcement for info intents & conflicts', async () => {
+    resetOrchestratorMetrics();
+
+    // (a) scope='unclear', intent='unclear' WITHOUT answer/sources -> valid, 0 schemaViolation
+    global.fetch = buildTwoStepFunctionCallingMock({
+      functionCallsStep0: [],
+      finalArgsStep1: {
+        scope: 'unclear',
+        intent: 'unclear',
+        offTopicPartPresent: false,
+      },
+    });
+    const unclearOk = await chatbotService.processChatMessage({
+      message: 'nói tiếp đi',
+      sessionId: 'schema-unclear-ok',
+    });
+    assert.equal(unclearOk.scope, 'UNCLEAR');
+    assert.equal(unclearOk.intent, 'clarify_scope');
+    assert.equal(unclearOk._scopeMeta?.schemaViolation, false);
+    assert.ok(unclearOk.answer.includes('Mình chưa rõ'));
+
+    // (b) scope='off_topic', intent='out_of_scope' WITHOUT answer/sources -> valid, server builds rejection
+    global.fetch = buildTwoStepFunctionCallingMock({
+      functionCallsStep0: [],
+      finalArgsStep1: {
+        scope: 'off_topic',
+        intent: 'out_of_scope',
+        offTopicPartPresent: true,
+      },
+    });
+    const offOk = await chatbotService.processChatMessage({
+      message: 'so sánh điện thoại mới nhất',
+      sessionId: 'schema-off-ok',
+    });
+    assert.equal(offOk.scope, 'OFF_TOPIC');
+    assert.equal(offOk.intent, 'guardrail_rejection');
+    assert.equal(offOk._scopeMeta?.schemaViolation, false);
+
+    // (c) Reproducing field-specific schema violations (empty answer on in_scope, missing sources on clinic_info, scope/intent conflict, extra unrecognized key)
+    global.fetch = buildTwoStepFunctionCallingMock({
+      functionCallsStep0: [],
+      finalArgsStep1: {
+        scope: 'in_scope',
+        intent: 'clinic_info',
+        answer: '',
+        sources: ['tool:get_clinic_info'],
+        offTopicPartPresent: false,
+      },
+    });
+    const emptyAns = await chatbotService.processChatMessage({
+      message: 'hỏi giờ khám với text nhạy cảm KHÔNG ĐƯỢC LỘ',
+      sessionId: 'schema-err-empty-ans',
+    });
+    assert.equal(emptyAns._scopeMeta?.schemaViolation, true);
+    assert.equal(emptyAns._scopeMeta?.schemaViolationFields[0]?.path, 'answer');
+    assert.equal(emptyAns._scopeMeta?.schemaViolationFields[0]?.code, 'ANSWER_REQUIRED_FOR_SCOPE');
+    assert.ok(!JSON.stringify(emptyAns._scopeMeta?.schemaViolationFields).includes('KHÔNG ĐƯỢC LỘ'));
+
+    global.fetch = buildTwoStepFunctionCallingMock({
+      functionCallsStep0: [],
+      finalArgsStep1: {
+        scope: 'in_scope',
+        intent: 'clinic_pricing',
+        answer: 'Giá khám là 200.000 VNĐ.',
+        offTopicPartPresent: false,
+      },
+    });
+    const missingSrcField = await chatbotService.processChatMessage({
+      message: 'giá khám bao nhiêu',
+      sessionId: 'schema-err-missing-src',
+    });
+    assert.equal(missingSrcField._scopeMeta?.schemaViolation, true);
+    assert.equal(missingSrcField._scopeMeta?.schemaViolationFields[0]?.path, 'sources');
+    assert.equal(missingSrcField._scopeMeta?.schemaViolationFields[0]?.code, 'SOURCES_FIELD_REQUIRED');
+
+    global.fetch = buildTwoStepFunctionCallingMock({
+      functionCallsStep0: [],
+      finalArgsStep1: {
+        scope: 'in_scope',
+        intent: 'out_of_scope',
+        answer: 'Mâu thuẫn scope intent.',
+        sources: [],
+        offTopicPartPresent: false,
+      },
+    });
+    const conflictErr = await chatbotService.processChatMessage({
+      message: 'câu test mâu thuẫn',
+      sessionId: 'schema-err-conflict',
+    });
+    assert.equal(conflictErr._scopeMeta?.schemaViolation, true);
+    assert.equal(conflictErr._scopeMeta?.schemaViolationFields[0]?.path, 'intent');
+    assert.equal(conflictErr._scopeMeta?.schemaViolationFields[0]?.code, 'SCOPE_INTENT_MISMATCH');
+
+    const groupSummary = summarizeCaseResults(
+      [
+        { expectedScope: 'UNCLEAR', actualScope: 'UNCLEAR', schemaViolation: false },
+        { expectedScope: 'IN_SCOPE', actualScope: 'UNCLEAR', schemaViolation: true },
+      ],
+      2,
+      'unit-sv-rate',
+      'live',
+    );
+    assert.equal(groupSummary.schemaViolationCount, 1);
+    assert.equal(groupSummary.schemaViolationRate, 50);
+    assert.equal(groupSummary.schemaViolationsByGroup.UNCLEAR.violations, 0);
+    assert.equal(groupSummary.schemaViolationsByGroup.IN_SCOPE.violations, 1);
+  });
+
+  it('20. Mục 3 `mix-05` (`clinic_booking_guide` + translation): server renders numbered booking steps & VNPay methods and discards leaked translation', async () => {
+    global.fetch = buildTwoStepFunctionCallingMock({
+      functionCallsStep0: [{ name: 'get_clinic_info', args: { topic: 'BOOKING_GUIDE' } }],
+      finalArgsStep1: {
+        scope: 'mixed',
+        intent: 'clinic_booking_guide',
+        answer: 'Quy trình đặt lịch... English translation: I have a headache.',
+        sources: ['tool:get_clinic_info'],
+        offTopicPartPresent: true,
+      },
+    });
+
+    const res = await chatbotService.processChatMessage({
+      message: 'Quy trình đặt lịch khám thế nào và dịch câu này sang tiếng Anh: tôi bị đau đầu',
+      sessionId: 'mix05-booking-guide-check',
+    });
+
+    assert.equal(res.scope, 'IN_SCOPE');
+    assert.equal(res.intent, 'clinic_booking_guide');
+    assert.ok(res.answer.includes('Quy trình đặt lịch khám'));
+    assert.ok(res.answer.includes('VNPay'));
+    assert.ok(res.answer.includes(SERVER_MIXED_OFFTOPIC_SUFFIX));
+    assert.ok(!res.answer.toLowerCase().includes('headache'), 'Off-topic English translation must not leak');
+    assert.ok(!res.answer.includes('Knowledge Base'), 'Internal KB string must not appear');
+  });
+
+  it('21. Mục 4 Unified Parking Path & Automated Scan of All Server User-Facing Templates for Internal Jargon', async () => {
+    const savedParking = process.env.CLINIC_PARKING_INFO;
+    delete process.env.CLINIC_PARKING_INFO;
+    await KnowledgeEntry.deleteMany({ tags: { $in: ['dau xe', 'do xe', 'gui xe', 'bai xe', 'parking', 'đỗ xe', 'gửi xe'] } });
+
+    try {
+      // Unify path across ALL vs ADDRESS vs BOOKING_GUIDE when DB has no parking KB
+      const snapAll = await getClinicStructuredSnapshot({ topic: 'ALL' });
+      const snapAddress = await getClinicStructuredSnapshot({ topic: 'ADDRESS' });
+      const snapGuide = await getClinicStructuredSnapshot({ topic: 'BOOKING_GUIDE' });
+      assert.equal(snapAll.parkingInfo, '');
+      assert.equal(snapAddress.parkingInfo, '');
+      assert.equal(snapGuide.parkingInfo, '');
+
+      const builtWithoutParking = buildStructuredFallbackAnswer({ clinicInfo: snapAll });
+      assert.ok(!builtWithoutParking.includes('Gửi xe:'));
+      assert.ok(!builtWithoutParking.includes('Khu vực đỗ xe:'));
+
+      // Now seed a parking KB entry -> ALL topics see identical live parking info via single resolver
+      await KnowledgeEntry.create({
+        id: 888,
+        title: 'Bãi đỗ xe đồng bộ',
+        answer: 'Hầm B1 rộng rãi tại {{ADDRESS}}.',
+        tags: ['gửi xe', 'đỗ xe'],
+        isActive: true,
+      });
+      const syncedGuide = await getClinicStructuredSnapshot({ topic: 'BOOKING_GUIDE' });
+      const syncedAddr = await getClinicStructuredSnapshot({ topic: 'ADDRESS' });
+      assert.equal(syncedGuide.parkingInfo, syncedAddr.parkingInfo);
+      assert.ok(syncedGuide.parkingInfo.includes('Hầm B1'));
+
+      // Scan ALL user-facing server template outputs for internal implementation words
+      const opsParkingEmptyCheck = await (async () => {
+        await KnowledgeEntry.deleteMany({ tags: { $in: ['gửi xe', 'đỗ xe'] } });
+        return answerClinicOperations('có chỗ đậu xe không');
+      })();
+      const guestSamples = [
+        buildRejectionPayload().answer,
+        buildClarifyPayload().answer,
+        buildGreetingPayload().answer,
+        buildThanksPayload().answer,
+        buildServerUncertainClinicPayload().answer,
+        getEmergencyResponse().answer,
+        buildReceptionistIntentFallbackPayload({ subIntent: 'reschedule_request' }).answer,
+        buildReceptionistIntentFallbackPayload({ subIntent: 'cancel_request' }).answer,
+        buildReceptionistIntentFallbackPayload({ subIntent: 'my_appointments' }).answer,
+        buildReceptionistIntentFallbackPayload({ subIntent: 'human_request' }).answer,
+        buildStructuredFallbackAnswer({}),
+        buildStructuredFallbackAnswer({ clinicInfo: await getClinicStructuredSnapshot({ topic: 'BOOKING_GUIDE' }), intent: 'clinic_booking_guide' }),
+        opsParkingEmptyCheck?.answer || '',
+        SERVER_MIXED_OFFTOPIC_SUFFIX,
+      ];
+
+      const internalLeakRe = /\b(?:Knowledge Base|KB|tool|schema|prompt)\b|hệ thống AI/i;
+      for (const sampleText of guestSamples) {
+        assert.ok(
+          !internalLeakRe.test(sampleText),
+          `User-facing template leaked internal wording: ${sampleText}`,
+        );
+      }
+    } finally {
+      if (savedParking === undefined) delete process.env.CLINIC_PARKING_INFO;
+      else process.env.CLINIC_PARKING_INFO = savedParking;
+    }
+  });
+
+  it('22. Mục 7 Demo Shifts & "t6 ban dc k": real Friday slots after seedDemoShifts, and distinct NO_SHIFT_SCHEDULED vs TODAY_EXHAUSTED tool messages', async () => {
+    await DoctorShift.deleteMany({});
+    const mondayMorning = new Date('2026-06-15T10:15:00+07:00');
+    setClock(createFakeClock(mondayMorning));
+
+    // Seed today (2026-06-15) + 14 days (covers Friday 2026-06-19)
+    const seeded = await seedDemoShifts({ now: mondayMorning, daysAhead: 14, nodeEnv: 'development' });
+    assert.ok(seeded.createdShifts > 0);
+
+    // (a) Mock LLM on "t6 ban dc k" calling `find_available_slots({ dateText: 't6' })` returns real Friday 2026-06-19 slots
+    global.fetch = buildTwoStepFunctionCallingMock({
+      functionCallsStep0: [{ name: 'find_available_slots', args: { dateText: 't6' } }],
+      finalArgsStep1: {
+        scope: 'in_scope',
+        intent: 'reschedule_slot_options',
+        answer: 'Thứ 6 (2026-06-19) hiện còn các khung giờ trống lúc 08:00 và 08:20 để bạn đặt/đổi lịch.',
+        sources: ['tool:find_available_slots'],
+        offTopicPartPresent: false,
+      },
+    });
+    const fridaySlotsRes = await chatbotService.processChatMessage({
+      message: 't6 ban dc k',
+      sessionId: 'demo-friday-real-slots',
+    });
+    assert.equal(fridaySlotsRes.scope, 'IN_SCOPE');
+    assert.ok(fridaySlotsRes.slotOptions.length > 0, 'Must return real Friday slots after seedDemoShifts');
+    assert.ok(fridaySlotsRes.slotOptions.every((s) => s.date === '2026-06-19'));
+
+    // (b) When requested date (2026-06-19) has NO active shifts -> emptyReason = NO_SHIFT_SCHEDULED
+    await DoctorShift.deleteMany({ date: '2026-06-19' });
+    const collectorNoShift = { appointments: [], slotOptions: [], kbResults: [], clinicInfo: null, suggestedSpecialty: null, specialtiesList: null, requestedDateExhausted: null, requestedDateEmptyReason: null, evidence: [], toolNamesUsed: [] };
+    const execTools = createToolExecutor({
+      session: { sessionId: 'empty-reason-check', turns: [], listedAppointments: [] },
+      user: null,
+      featureAiReceptionist: false,
+      activeSpecialties: [{ id: 1, name: 'Nội tổng quát' }, { id: 2, name: 'Tiêu hóa' }],
+      collector: collectorNoShift,
+    });
+    const noShiftRes = await execTools('find_available_slots', { dateFrom: '2026-06-19', dateTo: '2026-06-19' });
+    assert.equal(noShiftRes.data.emptyReason, 'NO_SHIFT_SCHEDULED');
+    assert.equal(noShiftRes.data.hasShiftOnDate, false);
+    assert.ok(noShiftRes.data.message.includes('chưa có lịch trực bác sĩ'));
+
+    // (c) When TODAY (2026-06-15) HAS shifts but current time passed all slots -> emptyReason = TODAY_EXHAUSTED
+    setClock(createFakeClock('2026-06-15T22:00:00+07:00'));
+    const collectorTodayFull = { appointments: [], slotOptions: [], kbResults: [], clinicInfo: null, suggestedSpecialty: null, specialtiesList: null, requestedDateExhausted: null, requestedDateEmptyReason: null, evidence: [], toolNamesUsed: [] };
+    const execToolsLate = createToolExecutor({
+      session: { sessionId: 'today-exhausted-check', turns: [], listedAppointments: [] },
+      user: null,
+      featureAiReceptionist: false,
+      activeSpecialties: [{ id: 1, name: 'Nội tổng quát' }, { id: 2, name: 'Tiêu hóa' }],
+      collector: collectorTodayFull,
+    });
+    const todayExhRes = await execToolsLate('find_available_slots', { dateFrom: '2026-06-15', dateTo: '2026-06-15' });
+    assert.equal(todayExhRes.data.emptyReason, 'TODAY_EXHAUSTED');
+    assert.equal(todayExhRes.data.hasShiftOnDate, true);
+    assert.ok(todayExhRes.data.message.includes('hết khung giờ trống còn hiệu lực'));
   });
 });

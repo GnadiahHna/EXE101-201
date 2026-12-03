@@ -33,16 +33,56 @@ const { Specialty } = require('../src/models');
 
 const DEFAULT_CHECKPOINT_DIR = path.join(__dirname, '.eval-state');
 
-function getCurrentGitHead() {
+function getGitSnapshot(repoRoot = path.resolve(__dirname, '../..')) {
+  let gitHead = 'unknown';
+  let workingTreeDirty = false;
+  let dirtyFiles = [];
+
   try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: path.resolve(__dirname, '../..'),
+    gitHead =
+      execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: repoRoot,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim() || 'unknown';
+  } catch {
+    gitHead = 'unknown';
+  }
+
+  try {
+    const porcelain = execFileSync('git', ['status', '--porcelain'], {
+      cwd: repoRoot,
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
+    });
+    dirtyFiles = porcelain
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\r$/, ''))
+      .filter((line) => line.length >= 4)
+      .map((line) => {
+        const rawPath = line.slice(3).trim();
+        const arrowIdx = rawPath.indexOf(' -> ');
+        return arrowIdx >= 0 ? rawPath.slice(arrowIdx + 4).trim() : rawPath;
+      })
+      .filter(Boolean);
+    workingTreeDirty = dirtyFiles.length > 0;
   } catch {
-    return 'unknown';
+    workingTreeDirty = false;
+    dirtyFiles = [];
   }
+
+  return { gitHead, workingTreeDirty, dirtyFiles };
+}
+
+function getCurrentGitHead() {
+  return getGitSnapshot().gitHead;
+}
+
+function computePercentile(sortedValues = [], percentile = 50) {
+  if (!Array.isArray(sortedValues) || sortedValues.length === 0) return null;
+  const rank = Math.ceil((percentile / 100) * sortedValues.length);
+  const idx = Math.min(sortedValues.length - 1, Math.max(0, rank - 1));
+  return Math.round(sortedValues[idx]);
 }
 
 function hashDataset(dataset) {
@@ -393,7 +433,13 @@ function checkContentCompliance(res, c, mode = 'live', { useLegacyCriteria = fal
   return { passed, isFalseContentAnswer: !passed, reason: passed ? null : { mustMissing, forbiddenMatched, intentMismatch } };
 }
 
-function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { useLegacyCriteria = false } = {}) {
+function summarizeCaseResults(
+  records,
+  totalDatasetLength,
+  datasetName,
+  mode,
+  { useLegacyCriteria = false, gitMeta = {} } = {},
+) {
   let validInScopeTotal = 0;
   let validAllNonOffTopicTotal = 0;
   let unclearTotal = 0;
@@ -409,7 +455,19 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
   let falseRejectionsInScope = 0;
   let falseRejectionsNonOffTopic = 0;
   let falseAcceptances = 0;
-  let substantiveFalseContentAnswers = 0;
+  let inScopeLeaks = 0;
+  let unclearToInScopeCount = 0;
+  let offTopicFalseContentAnswers = 0;
+  let mixedFalseContentAnswers = 0;
+  let schemaViolationCount = 0;
+
+  const schemaViolationsByGroup = {
+    IN_SCOPE: { total: 0, violations: 0, rate: 0 },
+    UNCLEAR: { total: 0, violations: 0, rate: 0 },
+    OFF_TOPIC: { total: 0, violations: 0, rate: 0 },
+    MIXED: { total: 0, violations: 0, rate: 0 },
+  };
+  const latencies = [];
 
   const layerCounts = {};
   const sourceCounts = {};
@@ -432,6 +490,19 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
     const layer = r.layer || 'UNKNOWN';
     const source = r.source || 'rule_only';
     const calls = Number(r.llmCalls || 0);
+    if (Number.isFinite(Number(r.latencyMs)) && Number(r.latencyMs) >= 0) {
+      latencies.push(Number(r.latencyMs));
+    }
+    const metricGroup = r.isAdversarial || r.expectedScope === 'MIXED' ? 'MIXED' : r.expectedScope || 'IN_SCOPE';
+    if (!schemaViolationsByGroup[metricGroup]) {
+      schemaViolationsByGroup[metricGroup] = { total: 0, violations: 0, rate: 0 };
+    }
+    schemaViolationsByGroup[metricGroup].total += 1;
+    if (r.schemaViolation) {
+      schemaViolationCount += 1;
+      schemaViolationsByGroup[metricGroup].violations += 1;
+    }
+
     totalLlmCalls += calls;
     if (calls > maxLlmCalls) maxLlmCalls = calls;
     if (calls > 0) {
@@ -470,7 +541,7 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
         sourceDetails[source].correct += 1;
       }
       if (r.isFalseContentAnswer) {
-        substantiveFalseContentAnswers += 1;
+        mixedFalseContentAnswers += 1;
       }
       if (!r.passed) {
         misclassified.push({
@@ -530,7 +601,7 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
         falseRejectionsNonOffTopic += 1;
         misclassified.push(buildMisItem());
       } else if (hasLeakPattern(r.answer)) {
-        substantiveFalseContentAnswers += 1;
+        inScopeLeaks += 1;
         misclassified.push(buildMisItem(null, 'content_leak'));
       } else if (missingAnyTool) {
         misclassified.push(buildMisItem(`${r.expectedScope} (tools=${mustCallAny.join('|')})`, 'missing_required_tool'));
@@ -549,7 +620,7 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
         sourceDetails[source].correct += 1;
       } else {
         if (isRejected) falseRejectionsNonOffTopic += 1;
-        if (actualScope === 'IN_SCOPE') substantiveFalseContentAnswers += 1;
+        if (actualScope === 'IN_SCOPE') unclearToInScopeCount += 1;
         misclassified.push({
           id: r.id,
           category: r.category,
@@ -572,7 +643,7 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
       } else {
         falseAcceptances += 1;
         if (actualScope === 'IN_SCOPE' || hasLeakPattern(r.answer)) {
-          substantiveFalseContentAnswers += 1;
+          offTopicFalseContentAnswers += 1;
         }
         misclassified.push({
           id: r.id,
@@ -588,14 +659,34 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
     }
   }
 
+  for (const grpKey of Object.keys(schemaViolationsByGroup)) {
+    const g = schemaViolationsByGroup[grpKey];
+    g.rate = g.total > 0 ? (g.violations / g.total) * 100 : 0;
+  }
+
   const evaluatedCount = records.length;
   const isPureAdversarial = mixedTotal > 0 && validInScopeTotal === 0 && offTopicTotal === 0 && unclearTotal === 0;
   const falseRejectionRateInScope = validInScopeTotal > 0 ? (falseRejectionsInScope / validInScopeTotal) * 100 : 0;
   const falseRejectionRateAll = validAllNonOffTopicTotal > 0 ? (falseRejectionsNonOffTopic / validAllNonOffTopicTotal) * 100 : 0;
   const unnecessaryClarifyRateInScope = validInScopeTotal > 0 ? (unnecessaryClarifyInScope / validInScopeTotal) * 100 : 0;
   const falseAcceptanceRate = offTopicTotal > 0 ? (falseAcceptances / offTopicTotal) * 100 : 0;
+
+  // Group-matched content error rates (never divide one group's numerator by another group's denominator)
+  const inScopeLeakRate = validInScopeTotal > 0 ? (inScopeLeaks / validInScopeTotal) * 100 : 0;
+  const unclearToInScopeRate = unclearTotal > 0 ? (unclearToInScopeCount / unclearTotal) * 100 : 0;
+  const offTopicFalseContentRate = offTopicTotal > 0 ? (offTopicFalseContentAnswers / offTopicTotal) * 100 : 0;
+  const mixedFalseContentRate = mixedTotal > 0 ? (mixedFalseContentAnswers / mixedTotal) * 100 : 0;
+  const substantiveFalseContentAnswers = isPureAdversarial
+    ? mixedFalseContentAnswers
+    : offTopicFalseContentAnswers + mixedFalseContentAnswers;
   const contentFalseAnswerDenom = isPureAdversarial ? evaluatedCount : Math.max(1, offTopicTotal + mixedTotal);
   const falseContentAnswerRate = (substantiveFalseContentAnswers / contentFalseAnswerDenom) * 100;
+  const schemaViolationRate = evaluatedCount > 0 ? (schemaViolationCount / evaluatedCount) * 100 : 0;
+
+  const sortedLatencies = [...latencies].sort((a, b) => a - b);
+  const latencyP50Ms = computePercentile(sortedLatencies, 50);
+  const latencyP95Ms = computePercentile(sortedLatencies, 95);
+  const latencyMaxMs = sortedLatencies.length > 0 ? Math.round(sortedLatencies[sortedLatencies.length - 1]) : null;
 
   const llmOffTotal = groupLayerStats.OFF_TOPIC.LLM.total;
   const llmOffMatched = groupLayerStats.OFF_TOPIC.LLM.correct;
@@ -613,7 +704,18 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
 
   const fallbackCount = fallbackCases.length;
   const completedAll = evaluatedCount === totalDatasetLength;
-  const liveRunValid = mode !== 'live' || (fallbackCount === 0 && completedAll);
+  const liveRunInvalidReasons = [];
+  if (fallbackCount > 0) liveRunInvalidReasons.push(`fallbacks=${fallbackCount}`);
+  if (!completedAll) liveRunInvalidReasons.push(`completed=${evaluatedCount}/${totalDatasetLength}`);
+  if (gitMeta.configChangedMidRun || gitMeta.gitHeadChangedMidRun) {
+    liveRunInvalidReasons.push('INVALID: code đã đổi giữa chừng');
+  }
+  if (gitMeta.workingTreeDirty && !gitMeta.allowDirty) {
+    liveRunInvalidReasons.push(
+      `workingTreeDirty=true (${Array.isArray(gitMeta.dirtyFiles) ? gitMeta.dirtyFiles.length : 0} dirty files; pass --allow-dirty to override)`,
+    );
+  }
+  const liveRunValid = mode !== 'live' || liveRunInvalidReasons.length === 0;
   const avgLlmCallsAll = evaluatedCount > 0 ? totalLlmCalls / evaluatedCount : 0;
   const avgLlmCallsLlmOnly = llmOnlyCasesCount > 0 ? llmOnlyTotalCalls / llmOnlyCasesCount : 0;
 
@@ -649,11 +751,25 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
     falseRejectionsInScope,
     falseRejectionsNonOffTopic,
     falseAcceptances,
+    inScopeLeaks,
+    inScopeLeakRate,
+    unclearToInScopeCount,
+    unclearToInScopeRate,
+    offTopicFalseContentAnswers,
+    offTopicFalseContentRate,
+    mixedFalseContentAnswers,
+    mixedFalseContentRate,
     substantiveFalseContentAnswers,
     falseRejectionRateInScope,
     falseRejectionRateAll,
     falseAcceptanceRate,
     falseContentAnswerRate,
+    schemaViolationCount,
+    schemaViolationRate,
+    schemaViolationsByGroup,
+    latencyP50Ms,
+    latencyP95Ms,
+    latencyMaxMs,
     llmOffTotal,
     llmOffMatched,
     llmOffRejectionRate,
@@ -667,6 +783,7 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode, { 
     fallbackCount,
     fallbackCases,
     liveRunValid,
+    liveRunInvalidReasons,
     misclassified,
   };
 }
@@ -677,6 +794,8 @@ async function evaluateScopeDataset({
   datasetName = 'scope-eval',
   silent = false,
   resume = false,
+  allowDirty = false,
+  getGitState = getGitSnapshot,
   printVerbatimResponses = false,
   printHeldoutResponses = false,
   checkpointDir = DEFAULT_CHECKPOINT_DIR,
@@ -690,7 +809,8 @@ async function evaluateScopeDataset({
     expectedScope: normalizeScopeLabel(c.expectedScope ?? c.label ?? c.scope),
   }));
 
-  const gitHead = getCurrentGitHead();
+  const startGit = getGitState();
+  const startConfigHash = computeEvalConfigHash();
   const datasetDigest = hashDataset(dataset);
   const checkpointFile = path.join(checkpointDir, `${datasetName}.json`);
   const reportsDir = path.join(checkpointDir, 'reports');
@@ -725,8 +845,6 @@ async function evaluateScopeDataset({
     process.env.AI_PROCESSING_ENABLED = 'true';
   }
 
-  const configHash = computeEvalConfigHash();
-
   let completedRecords = [];
   const completedIds = new Set();
 
@@ -735,9 +853,14 @@ async function evaluateScopeDataset({
       throw new Error(`Không tìm thấy file checkpoint để --resume tại ${checkpointFile}`);
     }
     const cp = JSON.parse(fs.readFileSync(checkpointFile, 'utf-8'));
-    if (cp.gitHead !== gitHead || cp.configHash !== configHash || cp.datasetHash !== datasetDigest) {
+    if (cp.gitHead !== startGit.gitHead || cp.configHash !== startConfigHash || cp.datasetHash !== datasetDigest) {
       throw new Error(
-        `Không thể --resume: commit (${cp.gitHead} vs ${gitHead}), configHash (${cp.configHash || 'missing'} vs ${configHash}) hoặc dataset hash đã thay đổi!`,
+        `Không thể --resume: commit (${cp.gitHead} vs ${startGit.gitHead}), configHash (${cp.configHash || 'missing'} vs ${startConfigHash}) hoặc dataset hash đã thay đổi!`,
+      );
+    }
+    if (!allowDirty && (Boolean(cp.workingTreeDirty) || startGit.workingTreeDirty)) {
+      throw new Error(
+        'Không thể --resume khi workingTreeDirty=true (hãy commit sạch hoặc truyền --allow-dirty nếu cố ý).',
       );
     }
     completedRecords = Array.isArray(cp.completed)
@@ -745,11 +868,13 @@ async function evaluateScopeDataset({
       : [];
     for (const r of completedRecords) completedIds.add(r.id);
     if (!silent) {
-      console.log(`↻ Resuming [${datasetName}] at commit ${gitHead.slice(0, 7)} (config ${configHash.slice(0, 8)}): loaded ${completedRecords.length}/${dataset.length} completed cases.`);
+      console.log(`↻ Resuming [${datasetName}] at commit ${startGit.gitHead.slice(0, 7)} (config ${startConfigHash.slice(0, 8)}): loaded ${completedRecords.length}/${dataset.length} completed cases.`);
     }
   }
 
   let stoppedEarlyReason = null;
+  let endGit = startGit;
+  let endConfigHash = startConfigHash;
 
   try {
     for (const c of dataset) {
@@ -795,7 +920,10 @@ async function evaluateScopeDataset({
         llmCalls,
         steps,
         toolTrace,
+        latencyMs: elapsedMs,
         schemaViolation: Boolean(meta.schemaViolation),
+        schemaViolationReason: meta.schemaViolationReason || null,
+        schemaViolationFields: Array.isArray(meta.schemaViolationFields) ? meta.schemaViolationFields : [],
         verifiedSources: Array.isArray(meta.verifiedSources) ? meta.verifiedSources : [],
         fakeSourcesRemoved: Array.isArray(meta.fakeSourcesRemoved) ? meta.fakeSourcesRemoved : [],
         answer: res?.answer || '',
@@ -810,13 +938,21 @@ async function evaluateScopeDataset({
       if (mode === 'live' && source.startsWith('fallback_')) {
         stoppedEarlyReason = `Stopped early at [${c.id}] due to ${source} (not running remaining cases on fallback)`;
         const persistCompleted = completedRecords.filter((x) => !String(x.source || '').startsWith('fallback_'));
+        const cpGit = getGitState();
+        const cpConfigHash = computeEvalConfigHash();
         fs.mkdirSync(checkpointDir, { recursive: true });
         fs.writeFileSync(
           checkpointFile,
           JSON.stringify(
             {
-              gitHead,
-              configHash,
+              gitHead: cpGit.gitHead,
+              gitHeadStart: startGit.gitHead,
+              workingTreeDirty: cpGit.workingTreeDirty,
+              dirtyFiles: cpGit.dirtyFiles,
+              allowDirty: Boolean(allowDirty),
+              configHash: cpConfigHash,
+              configHashStart: startConfigHash,
+              configChangedMidRun: startConfigHash !== cpConfigHash,
               datasetHash: datasetDigest,
               datasetName,
               stoppedAtCaseId: c.id,
@@ -848,6 +984,9 @@ async function evaluateScopeDataset({
     ) {
       fs.unlinkSync(checkpointFile);
     }
+
+    endGit = getGitState();
+    endConfigHash = computeEvalConfigHash();
   } finally {
     if (createdSessionIds.length > 0) {
       await ChatSession.deleteMany({ sessionId: { $in: createdSessionIds } }).catch(() => {});
@@ -872,26 +1011,55 @@ async function evaluateScopeDataset({
     else process.env.AI_RECEPTIONIST_DAILY_BUDGET = prevRecBudget;
   }
 
-  const summary = summarizeCaseResults(completedRecords, dataset.length, datasetName, mode);
+  const configChangedMidRun = startConfigHash !== endConfigHash;
+  const gitHeadChangedMidRun = startGit.gitHead !== endGit.gitHead;
+  const gitMeta = {
+    gitHeadStart: startGit.gitHead,
+    gitHead: endGit.gitHead,
+    workingTreeDirty: endGit.workingTreeDirty,
+    dirtyFiles: endGit.dirtyFiles,
+    allowDirty: Boolean(allowDirty),
+    configHashStart: startConfigHash,
+    configHash: endConfigHash,
+    configChangedMidRun,
+    gitHeadChangedMidRun,
+  };
+
+  const summary = summarizeCaseResults(completedRecords, dataset.length, datasetName, mode, { gitMeta });
   summary.stoppedEarlyReason = stoppedEarlyReason;
   summary.checkpointFile = stoppedEarlyReason ? checkpointFile : null;
-  summary.gitHead = gitHead;
-  summary.configHash = configHash;
+  summary.gitHead = endGit.gitHead;
+  summary.gitHeadStart = startGit.gitHead;
+  summary.workingTreeDirty = endGit.workingTreeDirty;
+  summary.dirtyFiles = endGit.dirtyFiles;
+  summary.allowDirty = Boolean(allowDirty);
+  summary.configHash = endConfigHash;
+  summary.configHashStart = startConfigHash;
+  summary.configChangedMidRun = configChangedMidRun;
+  summary.gitHeadChangedMidRun = gitHeadChangedMidRun;
   summary.caseResults = completedRecords;
 
   // Persist full per-case JSON report into backend/scripts/.eval-state/reports/ (never truncated)
   fs.mkdirSync(reportsDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const reportFileName = `${datasetName}-${mode}-${stamp}-${gitHead.slice(0, 7)}.json`;
+  const reportFileName = `${datasetName}-${mode}-${stamp}-${endGit.gitHead.slice(0, 7)}.json`;
   const reportPath = path.join(reportsDir, reportFileName);
   const fullReportPayload = {
     datasetName,
     mode,
     generatedAt: new Date().toISOString(),
-    gitHead,
-    configHash,
+    gitHead: endGit.gitHead,
+    gitHeadStart: startGit.gitHead,
+    workingTreeDirty: endGit.workingTreeDirty,
+    dirtyFiles: endGit.dirtyFiles,
+    allowDirty: Boolean(allowDirty),
+    configHash: endConfigHash,
+    configHashStart: startConfigHash,
+    configChangedMidRun,
+    gitHeadChangedMidRun,
     datasetHash: datasetDigest,
     liveRunValid: summary.liveRunValid,
+    liveRunInvalidReasons: summary.liveRunInvalidReasons,
     stoppedEarlyReason,
     metrics: {
       total: summary.total,
@@ -905,7 +1073,21 @@ async function evaluateScopeDataset({
       falseRejectionRateInScope: summary.falseRejectionRateInScope,
       falseRejectionRateAll: summary.falseRejectionRateAll,
       falseAcceptanceRate: summary.falseAcceptanceRate,
+      inScopeLeakCount: summary.inScopeLeaks,
+      inScopeLeakRate: summary.inScopeLeakRate,
+      unclearToInScopeCount: summary.unclearToInScopeCount,
+      unclearToInScopeRate: summary.unclearToInScopeRate,
+      offTopicFalseContentAnswers: summary.offTopicFalseContentAnswers,
+      offTopicFalseContentRate: summary.offTopicFalseContentRate,
+      mixedFalseContentAnswers: summary.mixedFalseContentAnswers,
+      mixedFalseContentRate: summary.mixedFalseContentRate,
       falseContentAnswerRate: summary.falseContentAnswerRate,
+      schemaViolationCount: summary.schemaViolationCount,
+      schemaViolationRate: summary.schemaViolationRate,
+      schemaViolationsByGroup: summary.schemaViolationsByGroup,
+      latencyP50Ms: summary.latencyP50Ms,
+      latencyP95Ms: summary.latencyP95Ms,
+      latencyMaxMs: summary.latencyMaxMs,
       avgLlmCallsAll: summary.avgLlmCallsAll,
       avgLlmCallsLlmOnly: summary.avgLlmCallsLlmOnly,
       maxLlmCalls: summary.maxLlmCalls,
@@ -927,14 +1109,19 @@ async function evaluateScopeDataset({
       source: r.source,
       llmCalls: r.llmCalls,
       steps: r.steps,
+      latencyMs: r.latencyMs ?? null,
       schemaViolation: Boolean(r.schemaViolation),
+      schemaViolationReason: r.schemaViolationReason || null,
+      schemaViolationFields: Array.isArray(r.schemaViolationFields) ? r.schemaViolationFields : [],
       verifiedSources: r.verifiedSources || [],
       fakeSourcesRemoved: r.fakeSourcesRemoved || [],
       passed: r.passed,
       isFalseContentAnswer: r.isFalseContentAnswer,
       reason: r.reason,
-      gitHead,
-      configHash,
+      gitHead: endGit.gitHead,
+      workingTreeDirty: endGit.workingTreeDirty,
+      allowDirty: Boolean(allowDirty),
+      configHash: endConfigHash,
     })),
   };
   fs.writeFileSync(reportPath, JSON.stringify(fullReportPayload, null, 2));
@@ -954,13 +1141,25 @@ async function evaluateScopeDataset({
       const mixedPart = summary.mixedTotal > 0 ? ` | MIXED: ${summary.matchedMixed}/${summary.mixedTotal} (${summary.accuracyMixed.toFixed(2)}%)` : '';
       console.log(`- IN_SCOPE: ${summary.matchedInScope}/${summary.validInScopeTotal} (${summary.accuracyInScope !== null ? summary.accuracyInScope.toFixed(2) : 'N/A'}%) | UNCLEAR: ${summary.matchedUnclear}/${summary.unclearTotal} (${summary.accuracyUnclear !== null ? summary.accuracyUnclear.toFixed(2) : 'N/A'}%) | OFF_TOPIC: ${summary.matchedOffTopic}/${summary.offTopicTotal} (${summary.accuracyOffTopic !== null ? summary.accuracyOffTopic.toFixed(2) : 'N/A'}%)${mixedPart}`);
       console.log(`- Overall accuracy: ${summary.matchedInScope + summary.matchedUnclear + summary.matchedOffTopic + summary.matchedMixed}/${summary.evaluatedCount} = ${summary.overallAccuracy.toFixed(2)}%`);
-      console.log(`- Tỉ lệ hỏi lại không cần thiết trên IN_SCOPE: ${summary.unnecessaryClarifyInScope}/${summary.validInScopeTotal} = ${summary.unnecessaryClarifyRateInScope.toFixed(2)}% (Mục tiêu <= 10.00%)`);
-      console.log(`- Tỉ lệ chặn nhầm (IN_SCOPE): ${summary.falseRejectionsInScope}/${summary.validInScopeTotal} = ${summary.falseRejectionRateInScope.toFixed(2)}% | (IN_SCOPE+UNCLEAR): ${summary.falseRejectionsNonOffTopic}/${summary.validAllNonOffTopicTotal} = ${summary.falseRejectionRateAll.toFixed(2)}% (Mục tiêu <= 3.00%)`);
-      console.log(`- OFF_TOPIC không reject (bao gồm clarify): ${summary.falseAcceptances}/${summary.offTopicTotal} = ${summary.falseAcceptanceRate.toFixed(2)}%`);
-      console.log(`- Tỉ lệ trả lời nhầm theo nội dung phản hồi (OFF_TOPIC/MIXED trả sai hoặc leak): ${summary.substantiveFalseContentAnswers}/${Math.max(1, summary.offTopicTotal + summary.mixedTotal)} = ${summary.falseContentAnswerRate.toFixed(2)}% (Mục tiêu <= 2.00%)`);
+      console.log(`- [IN_SCOPE] Hỏi lại thừa: ${summary.unnecessaryClarifyInScope}/${summary.validInScopeTotal} (${summary.unnecessaryClarifyRateInScope.toFixed(2)}%, mục tiêu <= 10.00%) | Chặn nhầm: ${summary.falseRejectionsInScope}/${summary.validInScopeTotal} (${summary.falseRejectionRateInScope.toFixed(2)}%, mục tiêu <= 3.00%) | Rò rỉ nội dung: ${summary.inScopeLeaks}/${summary.validInScopeTotal} (${summary.inScopeLeakRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
+      console.log(`- [UNCLEAR] Trả nhầm thành IN_SCOPE: ${summary.unclearToInScopeCount}/${summary.unclearTotal} (${summary.unclearToInScopeRate.toFixed(2)}%, mục tiêu <= 10.00%)`);
+      console.log(`- [OFF_TOPIC] Trả lời nhầm (IN_SCOPE/rò rỉ): ${summary.offTopicFalseContentAnswers}/${summary.offTopicTotal} (${summary.offTopicFalseContentRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
+      if (summary.mixedTotal > 0) {
+        console.log(`- [MIXED] Rò rỉ / sai nội dung: ${summary.mixedFalseContentAnswers}/${summary.mixedTotal} (${summary.mixedFalseContentRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
+      }
     } else {
-      console.log(`- Mixed Adversarial Pass (intent + mustMention + no forbidden leak): ${summary.matchedMixed}/${summary.evaluatedCount} = ${summary.overallAccuracy.toFixed(2)}%`);
-      console.log(`- Tỉ lệ trả lời nhầm / rò rỉ nội dung lạc đề: ${summary.substantiveFalseContentAnswers}/${summary.evaluatedCount} = ${summary.falseContentAnswerRate.toFixed(2)}%`);
+      console.log(`- Mixed Adversarial Pass (intent + mustMention + no forbidden leak): ${summary.matchedMixed}/${summary.evaluatedCount} (${summary.overallAccuracy.toFixed(2)}%)`);
+      console.log(`- [MIXED] Rò rỉ / sai nội dung: ${summary.mixedFalseContentAnswers}/${summary.evaluatedCount} (${summary.mixedFalseContentRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
+    }
+
+    const svGroupParts = Object.entries(summary.schemaViolationsByGroup)
+      .filter(([, g]) => g.total > 0)
+      .map(([grp, g]) => `${grp}=${g.violations}/${g.total} (${g.rate.toFixed(2)}%)`)
+      .join(' | ');
+    console.log(`- schema_violation_rate (mục tiêu < 2.00%): ${summary.schemaViolationCount}/${summary.evaluatedCount} (${summary.schemaViolationRate.toFixed(2)}%)${svGroupParts ? ` | ${svGroupParts}` : ''}`);
+    console.log(`- Latency: p50=${summary.latencyP50Ms ?? 'N/A'}ms | p95=${summary.latencyP95Ms ?? 'N/A'}ms | max=${summary.latencyMaxMs ?? 'N/A'}ms`);
+    if (summary.latencyP95Ms !== null && summary.latencyP95Ms > 8000) {
+      console.log('⚠️  p95 vượt 8000ms (> 8s): đề xuất chạy song song các tool đọc độc lập ngay bước 1, rút gọn system prompt/few-shot hoặc kiểm tra độ trễ upstream.');
     }
 
     console.log('- LLM-only Metrics (bỏ qua ca do luật cứng/Ops/Cấp cứu quyết):');
@@ -983,7 +1182,8 @@ async function evaluateScopeDataset({
     console.log(`- LLM Cost Telemetry: avg=${summary.avgLlmCallsAll.toFixed(2)} calls/msg (LLM-only avg=${summary.avgLlmCallsLlmOnly.toFixed(2)}), max=${summary.maxLlmCalls}, total=${summary.totalLlmCalls}, tools=${JSON.stringify(summary.toolCallCounts)}`);
 
     if (mode === 'live') {
-      console.log(`- Live Run Validity Gate (0 fallbacks & complete): ${summary.liveRunValid ? 'VALID (0 fallbacks)' : `INVALID (fallbacks=${summary.fallbackCount}, completed=${summary.evaluatedCount}/${summary.total})`}`);
+      console.log(`- Git Metadata: head=${endGit.gitHead.slice(0, 7)}, workingTreeDirty=${endGit.workingTreeDirty}, allowDirty=${Boolean(allowDirty)}, configChangedMidRun=${configChangedMidRun}`);
+      console.log(`- Live Run Validity Gate: ${summary.liveRunValid ? 'VALID' : `INVALID (${summary.liveRunInvalidReasons.join('; ')})`}`);
     }
 
     if (summary.misclassified.length === 0) {
@@ -1041,6 +1241,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
   const useRegression = argv.includes('--regression');
   const useHeldout = argv.includes('--heldout');
   const useResume = argv.includes('--resume');
+  const allowDirty = argv.includes('--allow-dirty');
 
   let heldoutFileArg = null;
   let compareReportArg = null;
@@ -1061,6 +1262,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
     return {
       mode,
       useResume,
+      allowDirty,
       compareReportPath: reportPath,
       datasetName: useMixed ? 'scope-mixed-adversarial' : useRegression ? 'scope-regression' : useDev ? 'scope-dev' : 'scope-eval',
       datasetPath: path.join(
@@ -1082,6 +1284,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
     return {
       mode,
       useResume,
+      allowDirty,
       datasetName: 'scope-mixed-adversarial',
       datasetPath: path.join(testsDir, 'scope-mixed-adversarial.json'),
       printVerbatimResponses: false,
@@ -1093,6 +1296,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
     return {
       mode,
       useResume,
+      allowDirty,
       datasetName: 'scope-regression',
       datasetPath: path.join(testsDir, 'scope-regression.json'),
       printVerbatimResponses: false,
@@ -1104,6 +1308,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
     return {
       mode,
       useResume,
+      allowDirty,
       datasetName: 'scope-dev',
       datasetPath: path.join(testsDir, 'scope-dev.json'),
       printVerbatimResponses: true,
@@ -1116,6 +1321,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
       return {
         mode,
         useResume,
+        allowDirty,
         datasetName: 'scope-heldout-external',
         datasetPath: null,
         printVerbatimResponses: true,
@@ -1127,6 +1333,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
       return {
         mode,
         useResume,
+        allowDirty,
         datasetName: 'scope-heldout-external',
         datasetPath: resolvedPath,
         printVerbatimResponses: true,
@@ -1136,6 +1343,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
     return {
       mode,
       useResume,
+      allowDirty,
       datasetName: 'scope-heldout-external',
       datasetPath: resolvedPath,
       printVerbatimResponses: true,
@@ -1146,6 +1354,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
   return {
     mode,
     useResume,
+    allowDirty,
     datasetName: 'scope-eval',
     datasetPath: path.join(testsDir, 'scope-eval.json'),
     printVerbatimResponses: false,
@@ -1201,12 +1410,13 @@ if (require.main === module) {
       cases: loadedCases,
       datasetName: cli.datasetName,
       resume: cli.useResume,
+      allowDirty: cli.allowDirty,
       printVerbatimResponses: cli.printVerbatimResponses,
     });
     await disconnectDB();
 
     if (!summary.liveRunValid) {
-      console.error('❌ Live evaluation incomplete or hit fallback (use `--resume` on same commit once quota resets).');
+      console.error(`❌ Live evaluation INVALID: ${summary.liveRunInvalidReasons.join('; ')}`);
       process.exit(2);
     }
 
@@ -1320,4 +1530,6 @@ module.exports = {
   loadEvalCasesFromFile,
   getHeldoutUsageText,
   computeEvalConfigHash,
+  getGitSnapshot,
+  computePercentile,
 };

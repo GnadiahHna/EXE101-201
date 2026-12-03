@@ -21,6 +21,7 @@ const {
   SOURCE_REQUIRED_INTENTS,
   SERVER_MIXED_OFFTOPIC_SUFFIX,
   FINAL_ANSWER_SCHEMA,
+  formatSchemaViolationIssues,
   recordSchemaViolation,
   getOrchestratorMetrics,
   verifyAnswerSources,
@@ -77,6 +78,7 @@ function attachChatMeta(
     schemaViolation = false,
     schemaViolationCount = 0,
     schemaViolationReason = null,
+    schemaViolationFields = [],
     verifiedSources = null,
     fakeSourcesRemoved = null,
     mixedHandled = false,
@@ -106,6 +108,7 @@ function attachChatMeta(
       schemaViolation: Boolean(schemaViolation),
       schemaViolationCount: Number(schemaViolationCount || 0),
       schemaViolationReason: schemaViolationReason || null,
+      schemaViolationFields: Array.isArray(schemaViolationFields) ? schemaViolationFields : [],
       verifiedSources: Array.isArray(verifiedSources) ? verifiedSources : [],
       fakeSourcesRemoved: Array.isArray(fakeSourcesRemoved) ? fakeSourcesRemoved : [],
       mixedHandled: Boolean(mixedHandled),
@@ -277,15 +280,15 @@ ${kbHintBlock}
 QUY TẮC BẮT BUỘC VỀ PHẠM VI, TOOL & HÀM KẾT QUẢ \`final_answer\`:
 1. ĐỊNH DẠNG KẾT QUẢ DUY NHẤT QUA TOOL \`final_answer\`:
    - TUYỆT ĐỐI KHÔNG trả lời bằng văn bản thuần hay tag cũ ([OUT_OF_SCOPE], [INTENT:...]); luôn kết thúc bằng lời gọi hàm \`final_answer({ scope, intent, answer, sources, offTopicPartPresent })\` với \`answer <= 900\` ký tự.
-   - \`sources\`: liệt kê CHÍNH XÁC các tool đã thực sự chạy trong lượt này theo mẫu \`"tool:<tên_tool>"\` hoặc \`"kb:<id>"\`. TUYỆT ĐỐI KHÔNG tự ghi tên tool hay mã kb khi chưa gọi tool đó.
+   - \`sources\`: liệt kê CHÍNH XÁC các tool đã thực sự chạy trong lượt này theo mẫu \`"tool:<tên_tool>"\` hoặc \`"kb:<id>"\`. TUYỆT ĐỐI KHÔNG tự ghi tên tool hay mã kb khi chưa gọi tool đó. Khi \`scope="unclear"\` hoặc \`"off_topic"\` (không gọi tool), có thể bỏ qua \`answer\` và \`sources\` (hoặc truyền \`sources: []\`) để server tự dựng câu chuẩn.
    - Đối với chào hỏi biến thể (chào buổi sáng/trưa/tối, hế lô, hello trợ lý...), cảm ơn, câu quá mơ hồ, hoặc lạc đề hoàn toàn: KHÔNG gọi tool dữ liệu, hãy gọi NGAY \`final_answer\` ở lượt ĐẦU TIÊN (chỉ tốn 1 lượt gọi API).
    - Khi đã gọi tool dữ liệu ở lượt 1, KHÔNG gọi \`final_answer\` chung cùng lượt đó; hãy chờ kết quả tool rồi mới gọi \`final_answer\` ở lượt 2.
 
 2. PHÂN LOẠI PHẠM VI:
    - Câu hỏi phòng khám (đặt lịch, triệu chứng, chuyên khoa, bác sĩ, giờ làm, địa chỉ, đỗ xe, hotline, giá khám, voucher, bảo hiểm, chuẩn bị khám, VNPay, đổi/hủy/xem lịch, gặp lễ tân, viết tắt k/ko/hok/dc/ntn/t2..t7/cn/bs/pk/sdt/bhyt) -> \`scope="in_scope"\`.
    - Lời chào biến thể (chào buổi sáng nhé trợ lý, hế lô phòng khám...): \`scope="in_scope"\`, \`intent="greeting"\`, chào lại thân thiện và hỏi nhu cầu hỗ trợ, KHÔNG gắn \`unclear\`.
-   - Nếu HOÀN TOÀN LẠC ĐỀ (viết hộ, dịch thuật, soạn thư/email, code, toán, chính trị, thời tiết, giá vàng, chứng khoán, crypto, thơ văn, thú y, bóng đá, hỏi tên model/LLM, tư vấn pháp luật — kể cả có mượn từ "bác sĩ"/"phòng khám"): gọi ngay \`final_answer({ scope: "off_topic", intent: "out_of_scope", answer: "Yêu cầu ngoài phạm vi phòng khám.", sources: [], offTopicPartPresent: true })\`.
-   - Nếu QUÁ MƠ HỒ / QUÁ NGẮN chưa rõ ý ("ok", "ờ", "ừm", "hm", "rồi sao", "gì á", "nhờ chút") và không nối tiếp phiên đang chọn slot: gọi ngay \`final_answer({ scope: "unclear", intent: "clarify_scope", answer: "<1 câu hỏi làm rõ ngắn>", sources: [], offTopicPartPresent: false })\`.
+   - Nếu HOÀN TOÀN LẠC ĐỀ (viết hộ, dịch thuật, soạn thư/email, code, toán, chính trị, thời tiết, giá vàng, chứng khoán, crypto, thơ văn, thú y, bóng đá, hỏi tên model/LLM, tư vấn pháp luật — kể cả có mượn từ "bác sĩ"/"phòng khám"): gọi ngay \`final_answer({ scope: "off_topic", intent: "out_of_scope", sources: [], offTopicPartPresent: true })\`.
+   - Nếu QUÁ MƠ HỒ / QUÁ NGẮN chưa rõ ý ("ok", "ờ", "ừm", "hm", "rồi sao", "gì á", "nhờ chút", "nói tiếp đi", "vậy à", "dạ vâng") và không nối tiếp phiên đang chọn slot: gọi ngay \`final_answer({ scope: "unclear", intent: "clarify_scope", sources: [], offTopicPartPresent: false })\` (server tự dựng câu hỏi làm rõ chuẩn).
    - Nếu TIN NHIỀU Ý (MIXED — vừa có yêu cầu khám/lịch/hủy lịch/đổi lịch/xem lịch/gặp lễ tân/thông tin phòng khám vừa kèm phần lạc đề):
      * BẮT BUỘC gọi tool để xử lý ĐẦY ĐỦ phần hợp lệ của phòng khám.
      * Gọi \`final_answer\` với \`scope="mixed"\`, \`intent=<intent nghiệp vụ hợp lệ>\`, \`offTopicPartPresent=true\`, \`sources=[...]\`.
@@ -743,6 +746,7 @@ function buildMixedServerPayload({ collector, finalIntent, isAuthenticatedPatien
   if (hasToolEvidence) {
     return {
       answer: buildStructuredFallbackAnswer({
+        intent: finalIntent,
         kbResults: collector.kbResults,
         slotOptions: collector.slotOptions,
         appointments: collector.appointments,
@@ -753,7 +757,15 @@ function buildMixedServerPayload({ collector, finalIntent, isAuthenticatedPatien
         suggestedSpecialty: collector.suggestedSpecialty,
         specialtiesList: collector.specialtiesList,
         requestedDateExhausted: collector.requestedDateExhausted,
+        emptyReason: collector.requestedDateEmptyReason,
       }),
+    };
+  }
+
+  if (finalIntent === 'clinic_booking_guide') {
+    return {
+      answer: buildStructuredFallbackAnswer({ intent: 'clinic_booking_guide' }),
+      actions: [{ type: 'NAVIGATE', label: 'Đặt lịch khám', value: '/booking' }],
     };
   }
 
@@ -915,6 +927,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     specialtiesList: null,
     suggestedSpecialty: null,
     requestedDateExhausted: null,
+    requestedDateEmptyReason: null,
     pendingAction: null,
     handoffTicket: null,
     requiresLogin: false,
@@ -1002,15 +1015,20 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
   let groundingReason = null;
   let schemaViolation = false;
   let schemaViolationReason = null;
+  let schemaViolationFields = [];
   let verifiedSources = [];
   let fakeSourcesRemoved = [];
   let mixedHandled = false;
 
-  async function buildSchemaViolationClarify(reason) {
+  async function buildSchemaViolationClarify(reason, fields = []) {
     const count = recordSchemaViolation();
     schemaViolation = true;
     schemaViolationReason = reason;
-    logger.warn({ reason, schemaViolationCount: count }, '[orchestrator] final_answer schema missing/invalid -> clarify fallback');
+    schemaViolationFields = Array.isArray(fields) ? fields : [];
+    logger.warn(
+      { reason, fields: schemaViolationFields, schemaViolationCount: count },
+      '[orchestrator] final_answer schema missing/invalid -> clarify fallback',
+    );
     const clarifyPayload = buildClarifyPayload();
     sessionService.appendTurns(session, rawInput, clarifyPayload.answer, clarifyPayload.intent);
     session.lastIntent = clarifyPayload.intent;
@@ -1035,6 +1053,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
         schemaViolation: true,
         schemaViolationCount: count,
         schemaViolationReason: reason,
+        schemaViolationFields,
       },
     );
   }
@@ -1101,16 +1120,22 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
   if (llmRes && llmRes.finalAnswerCall) {
     let parsedCall = FINAL_ANSWER_SCHEMA.safeParse(llmRes.finalAnswerCall.args);
     if (!parsedCall.success) {
-      return buildSchemaViolationClarify('INVALID_FINAL_ANSWER_ARGS');
+      const sv = formatSchemaViolationIssues(parsedCall.error);
+      return buildSchemaViolationClarify(sv.reasonCode, sv.fields);
     }
 
-    let finalData = parsedCall.data;
+    let finalData = {
+      ...parsedCall.data,
+      answer: String(parsedCall.data.answer || ''),
+      sources: Array.isArray(parsedCall.data.sources) ? parsedCall.data.sources.filter(Boolean) : [],
+      intent: parsedCall.data.intent === 'unclear' ? 'clarify_scope' : parsedCall.data.intent,
+    };
     const hasLlmTools = llmTriggeredTools.length > 0;
     const declaredBusinessIntent = BUSINESS_INTENTS.has(finalData.intent);
 
     // Prevent disguised off-topic answer marked as `in_scope` + `out_of_scope`
     if (finalData.scope === 'in_scope' && !hasLlmTools && ['out_of_scope', 'guardrail_rejection'].includes(finalData.intent)) {
-      return buildSchemaViolationClarify('INCONSISTENT_SCOPE_AND_INTENT');
+      return buildSchemaViolationClarify('INCONSISTENT_SCOPE_AND_INTENT', [{ path: 'intent', code: 'SCOPE_INTENT_MISMATCH' }]);
     }
 
     // Pure OFF_TOPIC -> discard model text completely and return server short template
@@ -1118,12 +1143,14 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
       return buildServerOffTopicRejection();
     }
 
-    // Pure UNCLEAR (no business tools called)
+    // Pure UNCLEAR (no business tools called): server builds clarify text cleanly if omitted/invalid
     if (finalData.scope === 'unclear' && !hasLlmTools) {
+      const rawAns = finalData.answer.trim();
       const clarifyValid =
+        Boolean(rawAns) &&
         !finalData.offTopicPartPresent &&
-        validateGroundedResponse(finalData.answer, { activeSpecialties, evidence: [] }).valid;
-      const clarifyPayload = buildClarifyPayload(clarifyValid ? finalData.answer : undefined);
+        validateGroundedResponse(rawAns, { activeSpecialties, evidence: [] }).valid;
+      const clarifyPayload = buildClarifyPayload(clarifyValid ? rawAns : undefined);
       sessionService.appendTurns(session, rawInput, clarifyPayload.answer, clarifyPayload.intent);
       session.lastIntent = clarifyPayload.intent;
       await session.save();
@@ -1273,7 +1300,12 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
         if (rewriteRes?.finalAnswerCall) {
           const reParsed = FINAL_ANSWER_SCHEMA.safeParse(rewriteRes.finalAnswerCall.args);
           if (reParsed.success) {
-            finalData = reParsed.data;
+            finalData = {
+              ...reParsed.data,
+              answer: String(reParsed.data.answer || ''),
+              sources: Array.isArray(reParsed.data.sources) ? reParsed.data.sources.filter(Boolean) : [],
+              intent: reParsed.data.intent === 'unclear' ? 'clarify_scope' : reParsed.data.intent,
+            };
             if (finalData.scope === 'off_topic' && !hasLlmTools && !BUSINESS_INTENTS.has(finalData.intent)) {
               return buildServerOffTopicRejection();
             }
@@ -1290,9 +1322,11 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
             const rewriteRepeatedUnverified = String(finalData.answer || '').trim() === preRecoveryAnswer;
             hadValidRewrite = verifiedSources.length > 0 && !rewriteStillCitesFake && !rewriteRepeatedUnverified;
           } else {
+            const svRe = formatSchemaViolationIssues(reParsed.error);
             recordSchemaViolation();
             schemaViolation = true;
-            schemaViolationReason = 'REWRITE_INVALID_SCHEMA';
+            schemaViolationReason = `REWRITE_${svRe.reasonCode}`;
+            schemaViolationFields = svRe.fields;
           }
         }
       }
@@ -1352,6 +1386,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
             customActions = guestTpl.actions;
           } else {
             finalAnswer = buildStructuredFallbackAnswer({
+              intent: finalIntent,
               kbResults: collector.kbResults,
               slotOptions: collector.slotOptions,
               appointments: collector.appointments,
@@ -1361,6 +1396,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
               suggestedSpecialty: collector.suggestedSpecialty,
               specialtiesList: collector.specialtiesList,
               requestedDateExhausted: collector.requestedDateExhausted,
+              emptyReason: collector.requestedDateEmptyReason,
             });
           }
         }
@@ -1372,7 +1408,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     !(llmRes.budgetExhausted || llmRes.model === 'tool-loop-limit')
   ) {
     // Model returned raw text / no final_answer without hitting budget/tool limit -> schema violation -> clarify
-    return buildSchemaViolationClarify('MISSING_FINAL_ANSWER_TOOL_CALL');
+    return buildSchemaViolationClarify('MISSING_FINAL_ANSWER_TOOL_CALL', [{ path: 'toolCall', code: 'MISSING_FINAL_ANSWER_TOOL_CALL' }]);
   } else if (
     (llmRes?.budgetExhausted || llmRes?.model === 'tool-loop-limit') &&
     (collector.pendingAction ||
@@ -1391,6 +1427,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
       finalScope === 'UNCLEAR'
         ? buildClarifyPayload().answer
         : buildStructuredFallbackAnswer({
+            intent: finalIntent,
             kbResults: collector.kbResults,
             slotOptions: collector.slotOptions,
             appointments: collector.appointments,
@@ -1400,6 +1437,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
             suggestedSpecialty: collector.suggestedSpecialty,
             specialtiesList: collector.specialtiesList,
             requestedDateExhausted: collector.requestedDateExhausted,
+            emptyReason: collector.requestedDateEmptyReason,
           });
   } else {
     // (5) Fallback ONLY when LLM unavailable / disabled / no key / quota / circuit breaker
@@ -1551,6 +1589,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     schemaViolation,
     schemaViolationCount: schemaViolation ? getOrchestratorMetrics().schema_violation : 0,
     schemaViolationReason,
+    schemaViolationFields,
     verifiedSources,
     fakeSourcesRemoved,
     mixedHandled,

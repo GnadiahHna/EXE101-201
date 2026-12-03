@@ -25,6 +25,7 @@ const FINAL_ANSWER_INTENTS = [
   'human_request',
   'handoff',
   'clarify_scope',
+  'unclear',
   'out_of_scope',
   'guardrail_rejection',
 ];
@@ -85,11 +86,92 @@ const FINAL_ANSWER_SCHEMA = z
   .object({
     scope: z.enum(['in_scope', 'off_topic', 'unclear', 'mixed']),
     intent: z.enum(FINAL_ANSWER_INTENTS),
-    answer: z.string().trim().min(1).max(900),
-    sources: z.array(z.string().trim().min(1)),
+    answer: z.string().trim().max(900).optional(),
+    sources: z.array(z.string().trim()).optional(),
     offTopicPartPresent: z.boolean(),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    const isMinimalScope = val.scope === 'unclear' || val.scope === 'off_topic';
+    const cleanAnswer = String(val.answer || '').trim();
+
+    if (!isMinimalScope && !cleanAnswer) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['answer'],
+        message: 'answer required for in_scope or mixed',
+        params: { reasonCode: 'ANSWER_REQUIRED_FOR_SCOPE' },
+      });
+    }
+
+    if (!isMinimalScope && SOURCE_REQUIRED_INTENTS.has(val.intent) && !Array.isArray(val.sources)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['sources'],
+        message: 'sources required for info/booking intents',
+        params: { reasonCode: 'SOURCES_FIELD_REQUIRED' },
+      });
+    }
+
+    if (!isMinimalScope && Array.isArray(val.sources)) {
+      val.sources.forEach((item, idx) => {
+        if (!String(item || '').trim()) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['sources', idx],
+            message: 'empty source entry',
+            params: { reasonCode: 'EMPTY_SOURCE_ENTRY' },
+          });
+        }
+      });
+    }
+
+    if (val.scope === 'unclear' && !['unclear', 'clarify_scope'].includes(val.intent)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['intent'],
+        message: 'unclear scope must pair with unclear/clarify_scope',
+        params: { reasonCode: 'SCOPE_INTENT_MISMATCH' },
+      });
+    }
+
+    if (val.scope === 'in_scope' && ['out_of_scope', 'guardrail_rejection', 'unclear'].includes(val.intent)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['intent'],
+        message: 'in_scope conflicts with off-topic or unclear intent',
+        params: { reasonCode: 'SCOPE_INTENT_MISMATCH' },
+      });
+    }
+
+    if (val.scope === 'off_topic' && ['unclear', 'clarify_scope'].includes(val.intent)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['intent'],
+        message: 'off_topic conflicts with unclear intent',
+        params: { reasonCode: 'SCOPE_INTENT_MISMATCH' },
+      });
+    }
+  });
+
+/**
+ * Extract structured field paths and reason codes from Zod errors without logging user text.
+ */
+function formatSchemaViolationIssues(zodError) {
+  const rawIssues = Array.isArray(zodError?.issues) ? zodError.issues : [];
+  const fields = rawIssues.map((issue) => {
+    const pathStr = Array.isArray(issue.path) && issue.path.length > 0 ? issue.path.join('.') : '(root)';
+    let reasonCode = issue.params?.reasonCode || issue.code || 'INVALID_VALUE';
+    if (issue.code === 'unrecognized_keys') {
+      reasonCode = 'UNRECOGNIZED_KEYS';
+    }
+    return { path: pathStr, code: String(reasonCode) };
+  });
+  return {
+    reasonCode: fields[0]?.code || 'INVALID_FINAL_ANSWER_ARGS',
+    fields,
+  };
+}
 
 const FINAL_ANSWER_FUNCTION_DECLARATION = {
   name: FINAL_ANSWER_TOOL_NAME,
@@ -107,25 +189,25 @@ const FINAL_ANSWER_FUNCTION_DECLARATION = {
       intent: {
         type: 'STRING',
         enum: FINAL_ANSWER_INTENTS,
-        description: 'Intent chính xác nhất của phần yêu cầu hợp lệ (hoặc out_of_scope/clarify_scope).',
+        description: 'Intent chính xác nhất (dùng clarify_scope hoặc unclear nếu scope=unclear; out_of_scope nếu scope=off_topic).',
       },
       answer: {
         type: 'STRING',
         description:
-          'Câu trả lời tiếng Việt ngắn gọn <= 900 ký tự. Nếu scope=mixed, CHỈ trả lời phần phòng khám (server tự thêm câu từ chối phần lạc đề).',
+          'Câu trả lời tiếng Việt ngắn gọn <= 900 ký tự. BẮT BUỘC với in_scope/mixed; có thể bỏ qua khi scope=unclear hoặc off_topic (server tự dựng).',
       },
       sources: {
         type: 'ARRAY',
         items: { type: 'STRING' },
         description:
-          'Danh sách nguồn đã thực sự gọi trong lượt theo mẫu "tool:<ten_tool>" hoặc "kb:<id>". Không được tự bịa nguồn chưa gọi.',
+          'Danh sách nguồn đã thực sự gọi theo mẫu "tool:<ten_tool>" hoặc "kb:<id>". BẮT BUỘC cho intent tra cứu thông tin/lịch hẹn/chuyên khoa; truyền [] hoặc bỏ qua khi unclear/off_topic/greeting/thanks.',
       },
       offTopicPartPresent: {
         type: 'BOOLEAN',
         description: 'true nếu tin nhắn có chứa yêu cầu ngoài phạm vi phòng khám, ngược lại false.',
       },
     },
-    required: ['scope', 'intent', 'answer', 'sources', 'offTopicPartPresent'],
+    required: ['scope', 'intent', 'offTopicPartPresent'],
   },
 };
 
@@ -257,6 +339,7 @@ module.exports = {
   SERVER_MIXED_OFFTOPIC_SUFFIX,
   FINAL_ANSWER_SCHEMA,
   FINAL_ANSWER_FUNCTION_DECLARATION,
+  formatSchemaViolationIssues,
   recordSchemaViolation,
   getOrchestratorMetrics,
   resetOrchestratorMetrics,

@@ -81,7 +81,8 @@ Mặc định của ứng dụng là `TRUST_PROXY=false` (an toàn khi chạy tr
 - **Điều kiện công nhận kết quả `VALID`:**
   - `evaluated == total` (chạy đủ 100% số ca trong tập, không dừng giữa chừng).
   - **`0` ca fallback** (`source` không bắt đầu bằng `fallback_`, không có `fallback_quota_daily` / `fallback_budget` / `fallback_error`).
-  - Khớp `gitHead` và `configHash` của mã nguồn hiện tại (`eval-scope` tự chặn `--resume` nếu code/prompt/config thay đổi).
+  - Cây làm việc sạch (`workingTreeDirty=false`, trừ khi cố ý chạy thử nghiệm với `--allow-dirty`), và không đổi code/cấu hình giữa chừng (`configHash` đầu = `configHash` cuối, `gitHead` đầu = `gitHead` cuối).
+  - `eval-scope` đo `latencyMs` từng ca + `p50`/`p95` và `schema_violation_rate` theo nhóm (`Mục tiêu < 2.00%`); nếu `p95 > 8s` cần rút gọn prompt hoặc gọi song song các tool độc lập ngay bước 1.
 - **Dấu hiệu PHẢI DỪNG ngay khi chạy live:**
   - Tỷ lệ `fallback_error` tăng cao bất thường hoặc liên tục có cảnh báo `schema_violation`.
   - Upstream trả **HTTP `400`** từ `toolConfig` (`mode: 'ANY' + allowedFunctionNames`): dừng chạy, đổi **`CHAT_FINAL_ANSWER_MODE=two_step`** trong `.env` (chuyển sang cơ chế 2 bước dùng `mode: 'AUTO'`, bước cuối chỉ truyền declaration `final_answer`, **không cần sửa code**) rồi chạy lại.
