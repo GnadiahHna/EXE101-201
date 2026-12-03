@@ -11,6 +11,7 @@ process.env.AI_PROCESSING_ENABLED = 'true';
 process.env.GEMINI_API_KEY = 'scope-gate-dummy-key';
 process.env.GEMINI_MODELS = 'gemini-2.5-flash';
 process.env.FEATURE_AI_RECEPTIONIST = 'false';
+process.env.CHAT_LLM_FIRST = 'false';
 
 function buildIsolatedMongoUri(defaultDb) {
   const base = process.env.MONGO_URI || `mongodb://127.0.0.1:27017/${defaultDb}`;
@@ -88,6 +89,7 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
 
   beforeEach(async () => {
     process.env.FEATURE_AI_RECEPTIONIST = 'false';
+    process.env.CHAT_LLM_FIRST = 'false';
     process.env.AI_PROCESSING_ENABLED = 'true';
     process.env.DEMO_MODE = 'true';
     process.env.CHAT_OFFTOPIC_MIN_CONFIDENCE = '0.8';

@@ -1,5 +1,4 @@
 const { z } = require('zod');
-const { User, Specialty } = require('../../models');
 const { configService } = require('../../config/config.service');
 const { ROLES, APPOINTMENT_STATUSES, HANDOFF_REASONS } = require('../../constants/enums');
 const { toClinicDateString } = require('../../utils/timezone');
@@ -8,6 +7,8 @@ const { parseViDateExpression, addDaysToDateStr } = require('../../utils/viDateP
 const { clock } = require('../clock.service');
 const patientAppointmentService = require('../patientAppointment.service');
 const { findAvailableSlotOptions } = require('../chatbotSlot.service');
+const { getClinicStructuredSnapshot, getSpecialtiesData } = require('../chatbotOps.service');
+const { getCachedSpecialties } = require('../geminiTriage.service');
 const knowledgeService = require('./knowledge.service');
 const handoffService = require('./handoff.service');
 const sessionService = require('./session.service');
@@ -28,11 +29,37 @@ function checkPerToolRateLimit(sessionId, toolName, maxPerMin = 15) {
   return entry.count <= maxPerMin;
 }
 
+const READ_TOOLS = new Set([
+  'list_specialties',
+  'get_clinic_info',
+  'search_knowledge',
+  'find_available_slots',
+  'suggest_specialty',
+  'get_my_appointments',
+]);
+
+const WRITE_TOOLS = new Set([
+  'propose_reschedule',
+  'propose_cancel',
+  'handoff_to_receptionist',
+]);
+
+const requiredPositiveInt = z.preprocess(
+  (v) => (v === null || v === undefined || v === '' ? NaN : Number(v)),
+  z.number().int().positive(),
+);
+
+const optionalPositiveInt = z.preprocess(
+  (v) => (v === null || v === undefined || v === '' ? null : Number(v)),
+  z.number().int().positive().nullable().optional(),
+);
+
 const TOOL_SCHEMAS = {
+  list_specialties: z.object({}).strict(),
   get_my_appointments: z.object({}).strict(),
   find_available_slots: z.object({
-    specialtyId: z.number().int().positive().nullable().optional(),
-    doctorId: z.number().int().positive().nullable().optional(),
+    specialtyId: optionalPositiveInt,
+    doctorId: optionalPositiveInt,
     dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
     dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
     partOfDay: z.enum(['MORNING', 'AFTERNOON', 'EVENING']).nullable().optional(),
@@ -40,6 +67,12 @@ const TOOL_SCHEMAS = {
     maxTime: z.string().regex(/^\d{2}:\d{2}$/).nullable().optional(),
     dateText: z.string().max(120).nullable().optional(),
     appointmentIndex: z.number().int().min(1).max(20).nullable().optional(),
+  }).strict(),
+  suggest_specialty: z.object({
+    specialtyId: requiredPositiveInt,
+    urgency: z.enum(['emergency', 'urgent', 'routine', 'info']).default('routine'),
+    reason: z.string().min(2).max(300),
+    redFlags: z.array(z.string().max(160)).max(6).optional(),
   }).strict(),
   propose_reschedule: z.object({
     appointmentIndex: z.number().int().min(1).max(20),
@@ -52,9 +85,11 @@ const TOOL_SCHEMAS = {
   }).strict(),
   search_knowledge: z.object({
     query: z.string().min(2).max(300),
-    specialtyId: z.number().int().positive().nullable().optional(),
+    specialtyId: optionalPositiveInt,
   }).strict(),
-  get_clinic_info: z.object({}).strict(),
+  get_clinic_info: z.object({
+    topic: z.enum(['ALL', 'HOURS', 'ADDRESS', 'PRICING', 'VOUCHERS', 'BOOKING_GUIDE', 'SPECIALTIES', 'DOCTORS']).optional(),
+  }).strict(),
   handoff_to_receptionist: z.object({
     reason: z.enum(HANDOFF_REASONS),
     urgency: z.enum(['emergency', 'urgent', 'routine', 'info']).optional(),
@@ -63,105 +98,184 @@ const TOOL_SCHEMAS = {
   }).strict(),
 };
 
-const GEMINI_FUNCTION_DECLARATIONS = [
-  {
-    name: 'get_my_appointments',
-    description: 'Lấy danh sách lịch hẹn sắp tới của bệnh nhân đã đăng nhập, đánh số 1..n trong phiên.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {},
-    },
-  },
-  {
-    name: 'find_available_slots',
-    description:
-      'Tìm tối đa 5 khung giờ khám còn trống theo chuyên khoa, bác sĩ, khoảng ngày (YYYY-MM-DD), buổi (MORNING/AFTERNOON/EVENING) hoặc mô tả ngày tiếng Việt. Trả về optionId mờ để bệnh nhân chọn.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {
-        specialtyId: { type: 'INTEGER', description: 'ID chuyên khoa nếu có' },
-        doctorId: { type: 'INTEGER', description: 'ID bác sĩ nếu có' },
-        dateFrom: { type: 'STRING', description: 'Ngày bắt đầu YYYY-MM-DD' },
-        dateTo: { type: 'STRING', description: 'Ngày kết thúc YYYY-MM-DD' },
-        partOfDay: { type: 'STRING', enum: ['MORNING', 'AFTERNOON', 'EVENING'] },
-        minTime: { type: 'STRING', description: 'Giờ bắt đầu tối thiểu HH:mm' },
-        maxTime: { type: 'STRING', description: 'Giờ bắt đầu tối đa HH:mm' },
-        dateText: { type: 'STRING', description: 'Cụm từ ngày giờ tiếng Việt gốc từ người dùng (vd: thu Sau chieu)' },
-        appointmentIndex: { type: 'INTEGER', description: 'Số thứ tự lịch (1..n) nếu đang tìm slot để đổi lịch' },
+/**
+ * Dynamically build Gemini function declarations:
+ * - Read tools are always enabled (guests and logged-in patients alike).
+ * - `suggest_specialty.specialtyId` enum is built dynamically from enabled Specialty IDs only (STRING enum per Gemini OpenAPI schema).
+ * - Write tools (`propose_reschedule`, `propose_cancel`, `handoff_to_receptionist`) are included only when FEATURE_AI_RECEPTIONIST=true.
+ */
+function buildGeminiFunctionDeclarations({
+  activeSpecialties = [],
+  featureAiReceptionist = configService.featureAiReceptionist,
+} = {}) {
+  const enabledSpecs = (Array.isArray(activeSpecialties) ? activeSpecialties : [])
+    .filter((s) => Number.isInteger(Number(s?.id)) && Number(s.id) > 0);
+  const enabledIds = enabledSpecs.map((s) => String(Number(s.id)));
+  const specHintList = enabledSpecs.map((s) => `${s.id}=${s.name}`).join(', ');
+
+  const readDeclarations = [
+    {
+      name: 'list_specialties',
+      description:
+        'Lấy toàn bộ danh sách chuyên khoa đang hoạt động tại phòng khám. CHỈ gọi khi người dùng hỏi có những chuyên khoa nào.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {},
       },
     },
-  },
-  {
-    name: 'propose_reschedule',
-    description:
-      'Tạo đề xuất đổi lịch chờ bệnh nhân bấm nút xác nhận trên giao diện (KHÔNG tự đổi DB). Dùng appointmentIndex (1..n) và optionId từ find_available_slots.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {
-        appointmentIndex: { type: 'INTEGER', description: 'Số thứ tự lịch hẹn trong danh sách đã tra (1..n)' },
-        optionId: { type: 'STRING', description: 'Mã optionId của slot mới từ find_available_slots' },
-        reason: { type: 'STRING', description: 'Lý do đổi lịch ngắn gọn' },
-      },
-      required: ['appointmentIndex', 'optionId'],
-    },
-  },
-  {
-    name: 'propose_cancel',
-    description:
-      'Tạo đề xuất hủy lịch hẹn chờ bệnh nhân bấm nút xác nhận trên giao diện (KHÔNG tự hủy DB). Kiểm tra chính sách 24h và cảnh báo số lần hủy.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {
-        appointmentIndex: { type: 'INTEGER', description: 'Số thứ tự lịch hẹn trong danh sách đã tra (1..n)' },
-        reason: { type: 'STRING', description: 'Lý do hủy ngắn gọn' },
-      },
-      required: ['appointmentIndex'],
-    },
-  },
-  {
-    name: 'search_knowledge',
-    description:
-      'Tra cứu Knowledge Base chính thức của phòng khám (giá/chính sách/đậu xe/nhịn ăn/chuẩn bị khám/giấy tờ/VNPay). Chỉ được trả lời dựa trên kết quả trả về.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {
-        query: { type: 'STRING', description: 'Câu hỏi hoặc từ khóa cần tìm' },
-        specialtyId: { type: 'INTEGER', description: 'ID chuyên khoa liên quan nếu biết' },
-      },
-      required: ['query'],
-    },
-  },
-  {
-    name: 'get_clinic_info',
-    description:
-      'Lấy thông tin hành chính sống từ hệ thống: tên phòng khám, địa chỉ, giờ mở cửa, hotline, các chuyên khoa và khoảng giá khám của bác sĩ.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {},
-    },
-  },
-  {
-    name: 'handoff_to_receptionist',
-    description:
-      'Tạo phiếu chuyển tiếp cho Lễ tân người thật khi bệnh nhân yêu cầu gặp người thật, khiếu nại, xin ngoại lệ chính sách, hoặc câu hỏi phức tạp không có trong KB.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {
-        reason: {
-          type: 'STRING',
-          enum: HANDOFF_REASONS,
+    {
+      name: 'suggest_specialty',
+      description:
+        'Ghi nhận kết quả phân luồng chuyên khoa phù hợp với triệu chứng của người dùng (CHỈ chọn specialtyId đang bật). Gọi khi phân luồng triệu chứng thuộc chuyên khoa phòng khám có.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          specialtyId: {
+            type: 'STRING',
+            ...(enabledIds.length > 0 ? { enum: enabledIds } : {}),
+            description: specHintList
+              ? `ID chuyên khoa đang bật (${specHintList})`
+              : 'ID chuyên khoa đang bật tại phòng khám',
+          },
+          urgency: {
+            type: 'STRING',
+            enum: ['emergency', 'urgent', 'routine', 'info'],
+            description: 'Mức độ khẩn cấp của triệu chứng',
+          },
+          reason: {
+            type: 'STRING',
+            description: 'Lý do ngắn gọn chọn chuyên khoa này (không chẩn đoán khẳng định bệnh)',
+          },
+          redFlags: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+            description: 'Dấu hiệu cảnh báo cần đi cấp cứu ngay (nếu cần lưu ý ngắn gọn)',
+          },
         },
-        urgency: {
-          type: 'STRING',
-          enum: ['emergency', 'urgent', 'routine', 'info'],
-        },
-        summary: { type: 'STRING', description: 'Tóm tắt ngắn gọn vấn đề cần lễ tân hỗ trợ' },
-        appointmentIndex: { type: 'INTEGER', description: 'Số thứ tự lịch hẹn liên quan nếu có' },
+        required: ['specialtyId', 'urgency', 'reason'],
       },
-      required: ['reason', 'summary'],
     },
-  },
-];
+    {
+      name: 'find_available_slots',
+      description:
+        'Tìm tối đa 5 khung giờ khám còn trống (tính theo giờ hiện tại Việt Nam, loại giờ đã qua; nếu hết slot hôm nay tự gợi ý ngày kế tiếp). Hỗ trợ cả khách vãng lai lẫn bệnh nhân đã đăng nhập.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          specialtyId: {
+            type: 'STRING',
+            ...(enabledIds.length > 0 ? { enum: enabledIds } : {}),
+            description: 'ID chuyên khoa nếu đã xác định',
+          },
+          doctorId: { type: 'INTEGER', description: 'ID bác sĩ nếu có' },
+          dateFrom: { type: 'STRING', description: 'Ngày bắt đầu YYYY-MM-DD' },
+          dateTo: { type: 'STRING', description: 'Ngày kết thúc YYYY-MM-DD' },
+          partOfDay: { type: 'STRING', enum: ['MORNING', 'AFTERNOON', 'EVENING'] },
+          minTime: { type: 'STRING', description: 'Giờ bắt đầu tối thiểu HH:mm' },
+          maxTime: { type: 'STRING', description: 'Giờ bắt đầu tối đa HH:mm' },
+          dateText: { type: 'STRING', description: 'Cụm từ ngày giờ tiếng Việt (vd: "hôm nay", "sáng mai", "thứ 7")' },
+          appointmentIndex: { type: 'INTEGER', description: 'Số thứ tự lịch (1..n) nếu tìm slot để đổi lịch' },
+        },
+      },
+    },
+    {
+      name: 'get_clinic_info',
+      description:
+        'Lấy thông tin vận hành sống có cấu trúc: giờ làm việc, địa chỉ, đỗ xe, hotline, khoảng giá bác sĩ, danh sách bác sĩ, mã voucher đang mở và chính sách đặt/đổi/hủy lịch.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          topic: {
+            type: 'STRING',
+            enum: ['ALL', 'HOURS', 'ADDRESS', 'PRICING', 'VOUCHERS', 'BOOKING_GUIDE', 'SPECIALTIES', 'DOCTORS'],
+            description: 'Chủ đề cụ thể cần tra cứu (mặc định ALL)',
+          },
+        },
+      },
+    },
+    {
+      name: 'search_knowledge',
+      description:
+        'Tra cứu Knowledge Base chính thức của phòng khám (chuẩn bị khám, nhịn ăn, đậu xe, giấy tờ/BHYT, VNPay, quy trình dịch vụ).',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          query: { type: 'STRING', description: 'Câu hỏi hoặc từ khóa cần tìm' },
+          specialtyId: { type: 'INTEGER', description: 'ID chuyên khoa liên quan nếu biết' },
+        },
+        required: ['query'],
+      },
+    },
+    {
+      name: 'get_my_appointments',
+      description:
+        'Tra cứu lịch hẹn sắp tới của bệnh nhân đã đăng nhập (đánh số 1..n) hoặc kiểm tra trạng thái đăng nhập & chính sách đổi/hủy nếu là khách vãng lai.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {},
+      },
+    },
+  ];
+
+  if (!featureAiReceptionist) {
+    return readDeclarations;
+  }
+
+  const writeDeclarations = [
+    {
+      name: 'propose_reschedule',
+      description:
+        'Tạo đề xuất đổi lịch chờ bệnh nhân bấm nút xác nhận trên giao diện (KHÔNG tự đổi DB). Yêu cầu đã đăng nhập, dùng appointmentIndex (1..n) và optionId từ find_available_slots.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          appointmentIndex: { type: 'INTEGER', description: 'Số thứ tự lịch hẹn trong danh sách đã tra (1..n)' },
+          optionId: { type: 'STRING', description: 'Mã optionId của slot mới từ find_available_slots' },
+          reason: { type: 'STRING', description: 'Lý do đổi lịch ngắn gọn' },
+        },
+        required: ['appointmentIndex', 'optionId'],
+      },
+    },
+    {
+      name: 'propose_cancel',
+      description:
+        'Tạo đề xuất hủy lịch hẹn chờ bệnh nhân bấm nút xác nhận trên giao diện (KHÔNG tự hủy DB). Yêu cầu đã đăng nhập.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          appointmentIndex: { type: 'INTEGER', description: 'Số thứ tự lịch hẹn trong danh sách đã tra (1..n)' },
+          reason: { type: 'STRING', description: 'Lý do hủy ngắn gọn' },
+        },
+        required: ['appointmentIndex'],
+      },
+    },
+    {
+      name: 'handoff_to_receptionist',
+      description:
+        'Tạo phiếu chuyển tiếp cho Lễ tân người thật khi bệnh nhân yêu cầu gặp người thật, khiếu nại, xin ngoại lệ chính sách, hoặc câu hỏi chưa có trong KB.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          reason: {
+            type: 'STRING',
+            enum: HANDOFF_REASONS,
+          },
+          urgency: {
+            type: 'STRING',
+            enum: ['emergency', 'urgent', 'routine', 'info'],
+          },
+          summary: { type: 'STRING', description: 'Tóm tắt ngắn gọn vấn đề cần lễ tân hỗ trợ' },
+          appointmentIndex: { type: 'INTEGER', description: 'Số thứ tự lịch hẹn liên quan nếu có' },
+        },
+        required: ['reason', 'summary'],
+      },
+    },
+  ];
+
+  return [...readDeclarations, ...writeDeclarations];
+}
+
+const GEMINI_FUNCTION_DECLARATIONS = buildGeminiFunctionDeclarations({ featureAiReceptionist: true });
 
 function wrapToolData(toolName, payload) {
   const serialized = JSON.stringify(payload);
@@ -176,12 +290,32 @@ function wrapToolData(toolName, payload) {
 /**
  * Create a scoped tool executor bound to the authenticated Principal (from JWT) and server ChatSession.
  */
-function createToolExecutor({ user = null, session, req = null, collector = {} }) {
+function createToolExecutor({
+  user = null,
+  session,
+  req = null,
+  collector = {},
+  activeSpecialties = null,
+  featureAiReceptionist = configService.featureAiReceptionist,
+} = {}) {
   const isAuthenticatedPatient = Boolean(user && user.userType === ROLES.PATIENT && user.id);
+  if (!Array.isArray(collector.evidence)) {
+    collector.evidence = [];
+  }
+  if (!Array.isArray(collector.toolNamesUsed)) {
+    collector.toolNamesUsed = [];
+  }
 
   return async function executeTool(toolName, rawArgs = {}) {
     if (!Object.prototype.hasOwnProperty.call(TOOL_SCHEMAS, toolName)) {
       return { error: `Tool '${toolName}' không được phép sử dụng.`, code: 'UNKNOWN_TOOL' };
+    }
+
+    if (WRITE_TOOLS.has(toolName) && !featureAiReceptionist) {
+      return {
+        error: 'Chức năng ghi/xác nhận qua chatbot hiện đang tắt (FEATURE_AI_RECEPTIONIST=false). Hãy hướng dẫn người dùng thao tác trên trang web hoặc gọi hotline.',
+        code: 'FEATURE_DISABLED',
+      };
     }
 
     if (!checkPerToolRateLimit(session.sessionId, toolName, 15)) {
@@ -197,13 +331,71 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
       };
     }
     const args = parsed.data;
+    collector.toolNamesUsed.push(toolName);
 
-    // 1. get_my_appointments
+    // 0a. list_specialties (read)
+    if (toolName === 'list_specialties') {
+      const specs = Array.isArray(activeSpecialties) && activeSpecialties.length > 0
+        ? activeSpecialties
+        : await getSpecialtiesData();
+      const safeSpecs = specs.map((s) => ({
+        id: s.id,
+        name: s.name,
+        description: s.description || 'Khám và điều trị chuyên sâu',
+        triageHints: Array.isArray(s.triageHints) ? s.triageHints : [],
+      }));
+      collector.specialtiesList = safeSpecs;
+      collector.evidence.push(safeSpecs);
+      return wrapToolData(toolName, {
+        count: safeSpecs.length,
+        specialties: safeSpecs,
+      });
+    }
+
+    // 0b. suggest_specialty (read/triage classification — enabled Specialty IDs only)
+    if (toolName === 'suggest_specialty') {
+      const liveSpecs =
+        Array.isArray(activeSpecialties) && activeSpecialties.length > 0
+          ? activeSpecialties
+          : await getCachedSpecialties();
+      const matched = liveSpecs.find((s) => Number(s.id) === Number(args.specialtyId));
+      if (!matched) {
+        return {
+          error: `Chuyên khoa #${args.specialtyId} không tồn tại hoặc đang tạm ngưng.`,
+          code: 'INVALID_SPECIALTY_ID',
+          availableSpecialtyIds: liveSpecs.map((s) => ({ id: s.id, name: s.name })),
+        };
+      }
+      const cleanRedFlags = Array.isArray(args.redFlags)
+        ? args.redFlags.map((r) => redactPII(String(r)).slice(0, 160)).filter(Boolean)
+        : [];
+      const suggested = {
+        specialtyId: Number(matched.id),
+        specialtyName: matched.name,
+        urgency: args.urgency || 'routine',
+        reason: redactPII(String(args.reason || '')).slice(0, 300),
+        redFlags: cleanRedFlags,
+      };
+      collector.suggestedSpecialty = suggested;
+      collector.evidence.push(suggested);
+      return wrapToolData(toolName, suggested);
+    }
+
+    // 1. get_my_appointments (read)
     if (toolName === 'get_my_appointments') {
+      const policy = {
+        cancelMinHours: configService.cancelMinHours || 24,
+        maxPatientReschedules: configService.maxPatientReschedules || 2,
+        cancelLockThreshold: configService.cancelLockThreshold || 3,
+        clinicHotline: configService.clinicHotline || '1900 6868',
+      };
+      collector.evidence.push(policy);
+
       if (!isAuthenticatedPatient) {
         collector.requiresLogin = true;
         return wrapToolData(toolName, {
           requiresLogin: true,
+          policy,
           message: 'Bạn cần đăng nhập tài khoản Bệnh nhân để xem lịch hẹn của mình.',
         });
       }
@@ -223,10 +415,11 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
       return wrapToolData(toolName, {
         count: safeList.length,
         appointments: safeList,
+        policy,
       });
     }
 
-    // 2. find_available_slots
+    // 2. find_available_slots (read — works for guests too)
     if (toolName === 'find_available_slots') {
       const tz = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
       const now = clock.now();
@@ -284,6 +477,10 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
         }
       }
 
+      if (!specialtyId && collector.suggestedSpecialty?.specialtyId) {
+        specialtyId = collector.suggestedSpecialty.specialtyId;
+      }
+
       const rawSlots = await findAvailableSlotOptions({
         specialtyId,
         doctorId,
@@ -296,17 +493,55 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
         limit: 5,
       });
 
+      const isSingleDayRequested = Boolean(dateFrom && dateTo && dateFrom === dateTo);
+      const isTodayExhausted = isSingleDayRequested && dateFrom === today && rawSlots.length === 0;
+
+      if (rawSlots.length === 0 && isSingleDayRequested && addDaysToDateStr(dateTo, 1) <= maxAllowedDate) {
+        const nextStart = addDaysToDateStr(dateTo, 1);
+        const nextRawSlots = await findAvailableSlotOptions({
+          specialtyId,
+          doctorId,
+          dateFrom: nextStart,
+          dateTo: maxAllowedDate,
+          partOfDay: isTodayExhausted ? null : partOfDay,
+          minTime: isTodayExhausted ? null : minTime,
+          maxTime: isTodayExhausted ? null : maxTime,
+          neededSlotCount,
+          limit: 5,
+        });
+
+        const opaqueNextSlots = sessionService.saveSlotOptions(session, nextRawSlots);
+        collector.slotOptions = opaqueNextSlots;
+        collector.requestedDateExhausted = dateFrom;
+        collector.evidence.push(opaqueNextSlots);
+
+        return wrapToolData(toolName, {
+          count: 0,
+          requestedDate: dateFrom,
+          requestedDateExhausted: true,
+          message:
+            dateFrom === today
+              ? `Hôm nay (${today}) đã hết khung giờ trống còn hiệu lực (các giờ chưa qua).`
+              : `Ngày ${dateFrom} hiện không còn khung giờ trống phù hợp.`,
+          nextAvailableDate: opaqueNextSlots[0]?.date || null,
+          nextDaySlots: opaqueNextSlots,
+          slots: [],
+        });
+      }
+
       const opaqueSlots = sessionService.saveSlotOptions(session, rawSlots);
       collector.slotOptions = opaqueSlots;
       collector.evidence.push(opaqueSlots);
 
       return wrapToolData(toolName, {
         count: opaqueSlots.length,
+        requestedDate: dateFrom || null,
+        requestedDateExhausted: false,
         slots: opaqueSlots,
       });
     }
 
-    // 3. propose_reschedule
+    // 3. propose_reschedule (write)
     if (toolName === 'propose_reschedule') {
       if (!isAuthenticatedPatient) {
         collector.requiresLogin = true;
@@ -391,7 +626,6 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
           warnings: pendingData.warnings,
         });
       } catch (policyErr) {
-        // Policy denial -> automatically escalate to receptionist handoff
         const { ticket } = await handoffService.createHandoffTicket({
           patientId: user.id,
           sessionId: session.sessionId,
@@ -416,7 +650,7 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
       }
     }
 
-    // 4. propose_cancel
+    // 4. propose_cancel (write)
     if (toolName === 'propose_cancel') {
       if (!isAuthenticatedPatient) {
         collector.requiresLogin = true;
@@ -509,7 +743,7 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
       }
     }
 
-    // 5. search_knowledge
+    // 5. search_knowledge (read + anonymous unanswered tracking)
     if (toolName === 'search_knowledge') {
       const results = await knowledgeService.searchKnowledge({
         query: args.query,
@@ -535,7 +769,7 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
       await knowledgeService.recordUnansweredQuestion(args.query);
 
       let autoHandoff = null;
-      if (session.consecutiveKbMisses >= 2) {
+      if (featureAiReceptionist && session.consecutiveKbMisses >= 2) {
         const { ticket } = await handoffService.createHandoffTicket({
           patientId: user?.id || null,
           sessionId: session.sessionId,
@@ -556,49 +790,19 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
         consecutiveMisses: session.consecutiveKbMisses,
         autoHandoffCode: autoHandoff,
         instruction:
-          'KHÔNG có thông tin trong Knowledge Base. Phải trả lời "Mình chưa có thông tin chính xác về vấn đề này" và đề nghị chuyển lễ tân.',
+          'KHÔNG có thông tin trong Knowledge Base. Phải trả lời "Mình chưa có thông tin chính xác về vấn đề này" và đề nghị chuyển lễ tân hoặc gọi hotline.',
       });
     }
 
-    // 6. get_clinic_info
+    // 6. get_clinic_info (read — reuses structured data from chatbotOps)
     if (toolName === 'get_clinic_info') {
-      const [specialties, doctors] = await Promise.all([
-        Specialty.find({ isEnable: true }).select('id name description').lean(),
-        User.find({
-          $or: [{ role: 'Doctor' }, { userType: 'Doctor' }],
-          isEnable: true,
-          isDeleted: { $ne: true },
-        })
-          .select('id fullName degree specialtyId consultationFee')
-          .lean(),
-      ]);
-
-      const fees = doctors.map((d) => Number(d.consultationFee || 0)).filter((f) => f > 0);
-      const info = {
-        clinicName: configService.clinicName,
-        clinicAddress: configService.clinicAddress,
-        clinicHotline: configService.clinicHotline,
-        clinicOpenHours: configService.clinicOpenHours,
-        cancelMinHours: configService.cancelMinHours || 24,
-        maxPatientReschedules: configService.maxPatientReschedules || 2,
-        feeRange: fees.length
-          ? { minFee: Math.min(...fees), maxFee: Math.max(...fees), currency: 'VNĐ' }
-          : null,
-        specialties: specialties.map((s) => ({ id: s.id, name: s.name })),
-        doctors: doctors.slice(0, 15).map((d) => ({
-          id: d.id,
-          name: `${d.degree ? d.degree + ' ' : ''}${d.fullName}`,
-          specialtyId: d.specialtyId,
-          consultationFee: Number(d.consultationFee || 0),
-        })),
-      };
-
+      const info = await getClinicStructuredSnapshot({ topic: args.topic || 'ALL' });
       collector.clinicInfo = info;
       collector.evidence.push(info);
       return wrapToolData(toolName, info);
     }
 
-    // 7. handoff_to_receptionist
+    // 7. handoff_to_receptionist (write)
     if (toolName === 'handoff_to_receptionist') {
       const apptRef = args.appointmentIndex
         ? (session.listedAppointments || []).find((a) => a.index === args.appointmentIndex)?.appointmentId || null
@@ -633,7 +837,10 @@ function createToolExecutor({ user = null, session, req = null, collector = {} }
 }
 
 module.exports = {
+  READ_TOOLS,
+  WRITE_TOOLS,
   TOOL_SCHEMAS,
   GEMINI_FUNCTION_DECLARATIONS,
+  buildGeminiFunctionDeclarations,
   createToolExecutor,
 };

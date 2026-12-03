@@ -13,6 +13,7 @@ const evalCases = require('./chatbot-eval.json');
 test.describe('Phase 5: Chatbot Triage Evaluation & Medical Safety Suite', () => {
   let server;
   let port;
+  const prevAiEnabled = process.env.AI_PROCESSING_ENABLED;
 
   async function apiRequest(method, path, options = {}) {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -33,6 +34,7 @@ test.describe('Phase 5: Chatbot Triage Evaluation & Medical Safety Suite', () =>
   }
 
   test.before(async () => {
+    process.env.AI_PROCESSING_ENABLED = 'false';
     const mongoUri = process.env.MONGO_TEST_URI_PHASE5 || 'mongodb://127.0.0.1:27017/clinic_booking_test_phase5';
     if (mongoose.connection.readyState === 0) {
       await mongoose.connect(mongoUri);
@@ -57,6 +59,8 @@ test.describe('Phase 5: Chatbot Triage Evaluation & Medical Safety Suite', () =>
   });
 
   test.after(async () => {
+    if (prevAiEnabled === undefined) delete process.env.AI_PROCESSING_ENABLED;
+    else process.env.AI_PROCESSING_ENABLED = prevAiEnabled;
     invalidateSpecialtiesCache();
     if (server) {
       await new Promise((resolve) => server.close(resolve));

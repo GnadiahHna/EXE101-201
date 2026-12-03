@@ -9,6 +9,7 @@ const circuitBreakers = {
   triage: { failures: 0, lastFailure: 0, isOpen: false },
   intake_summary: { failures: 0, lastFailure: 0, isOpen: false },
   receptionist: { failures: 0, lastFailure: 0, isOpen: false },
+  embedding: { failures: 0, lastFailure: 0, isOpen: false },
 };
 
 // Optional mock hook for automated tests
@@ -20,7 +21,17 @@ const lastFailureSourceByPurpose = {
   triage: null,
   intake_summary: null,
   receptionist: null,
+  embedding: null,
 };
+
+let modelsListCache = {
+  data: null,
+  expiresAt: 0,
+};
+
+function resetModelsCache() {
+  modelsListCache = { data: null, expiresAt: 0 };
+}
 
 function setTestToolRunner(fn) {
   testToolRunnerHook = typeof fn === 'function' ? fn : null;
@@ -456,6 +467,7 @@ async function generateWithTools({
   const workingContents = Array.isArray(contents) ? [...contents] : [];
   const toolTrace = [];
   let totalTokensUsed = 0;
+  let httpCalls = 0;
   const effectiveMaxSteps = Math.min(Math.max(1, Number(configuredMaxSteps) || 2), 4);
   let lastQuotaSource = null;
 
@@ -476,6 +488,7 @@ async function generateWithTools({
           model: 'budget-exhausted',
           budgetExhausted: true,
           steps: step,
+          llmCalls: httpCalls,
           toolTrace,
           totalTokens: totalTokensUsed,
         };
@@ -484,6 +497,7 @@ async function generateWithTools({
       const controller = new AbortController();
       const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
       try {
+        httpCalls += 1;
         const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
         const requestBody = {
           contents: workingContents,
@@ -497,10 +511,13 @@ async function generateWithTools({
         }
         if (Array.isArray(tools) && tools.length > 0) {
           requestBody.tools = [{ functionDeclarations: tools }];
-          requestBody.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
+          const isFinalStepAfterTools = effectiveMaxSteps > 1 && step === effectiveMaxSteps - 1 && toolTrace.length > 0;
+          requestBody.toolConfig = {
+            functionCallingConfig: { mode: isFinalStepAfterTools ? 'NONE' : 'AUTO' },
+          };
         }
 
-        const res = await fetch(endpoint, {
+        let res = await fetch(endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -510,6 +527,27 @@ async function generateWithTools({
           signal: controller.signal,
         });
         clearTimeout(timeoutHandle);
+
+        // Retry once cleanly on transient 503 UNAVAILABLE spikes in live mode
+        if (res.status === 503 && process.env.NODE_ENV !== 'test') {
+          await new Promise((r) => setTimeout(r, 900));
+          const retryCtrl = new AbortController();
+          const retryTimer = setTimeout(() => retryCtrl.abort(), timeoutMs);
+          try {
+            httpCalls += 1;
+            res = await fetch(endpoint, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey,
+              },
+              body: JSON.stringify(requestBody),
+              signal: retryCtrl.signal,
+            });
+          } finally {
+            clearTimeout(retryTimer);
+          }
+        }
 
         if (res.status === 404 || res.status === 429 || res.status >= 500) {
           if (res.status === 429) {
@@ -565,6 +603,7 @@ async function generateWithTools({
         text,
         model: stepModel,
         steps: step + 1,
+        llmCalls: httpCalls,
         toolTrace,
         totalTokens: totalTokensUsed,
       };
@@ -607,15 +646,184 @@ async function generateWithTools({
     text: '',
     model: 'tool-loop-limit',
     steps: effectiveMaxSteps,
+    llmCalls: httpCalls,
     toolTrace,
     totalTokens: totalTokensUsed,
   };
+}
+
+/**
+ * List available Gemini API models via ListModels endpoint (`v1beta/models`) with 30m cache.
+ * Never guesses model names for embeddings or dynamic discovery.
+ */
+async function listAvailableModels({ forceRefresh = false, timeoutMs = 8000 } = {}) {
+  if (!configService.aiProcessingEnabled) {
+    return { ok: false, source: 'fallback_disabled', models: [] };
+  }
+  const apiKey = getEffectiveApiKey();
+  if (!apiKey) {
+    return { ok: false, source: 'fallback_no_key', models: [] };
+  }
+
+  const now = Date.now();
+  if (!forceRefresh && Array.isArray(modelsListCache.data) && modelsListCache.expiresAt > now) {
+    return { ok: true, source: 'cache', models: modelsListCache.data };
+  }
+
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      method: 'GET',
+      headers: { 'x-goog-api-key': apiKey },
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutHandle);
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        source: res.status === 429 ? classify429Quota(await res.text().catch(() => '')).source : 'fallback_error',
+        models: [],
+      };
+    }
+    const payload = await res.json();
+    const list = Array.isArray(payload?.models) ? payload.models : [];
+    modelsListCache = {
+      data: list,
+      expiresAt: now + 30 * 60 * 1000,
+    };
+    return { ok: true, source: 'live', models: list };
+  } catch {
+    clearTimeout(timeoutHandle);
+    return { ok: false, source: 'fallback_error', models: [] };
+  }
+}
+
+/**
+ * Discover an available embedding model dynamically via ListModels (`embedContent` capability).
+ */
+async function discoverEmbeddingModel({ forceRefresh = false } = {}) {
+  const configured = configService.chatEmbeddingModel;
+  if (configured) {
+    return { ok: true, model: configured.replace(/^models\//, ''), source: 'config' };
+  }
+
+  const listed = await listAvailableModels({ forceRefresh });
+  if (!listed.ok) {
+    return { ok: false, model: null, source: listed.source };
+  }
+
+  const embedCandidates = listed.models
+    .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('embedContent'))
+    .map((m) => String(m.name || '').replace(/^models\//, ''))
+    .filter(Boolean);
+
+  if (embedCandidates.length === 0) {
+    return { ok: false, model: null, source: 'fallback_no_embedding_model' };
+  }
+
+  const preferred =
+    embedCandidates.find((n) => n === 'gemini-embedding-001') ||
+    embedCandidates.find((n) => n.includes('gemini-embedding')) ||
+    embedCandidates[0];
+
+  return { ok: true, model: preferred, source: listed.source, available: embedCandidates };
+}
+
+/**
+ * Compute text embedding using separate `embedding` daily budget and circuit breaker.
+ */
+async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeoutMs = 8000 } = {}) {
+  const purpose = 'embedding';
+  lastFailureSourceByPurpose[purpose] = null;
+
+  if (!configService.aiProcessingEnabled) {
+    lastFailureSourceByPurpose[purpose] = 'fallback_disabled';
+    return { ok: false, vector: null, model: null, source: 'fallback_disabled' };
+  }
+  const apiKey = getEffectiveApiKey();
+  if (!apiKey) {
+    lastFailureSourceByPurpose[purpose] = 'fallback_no_key';
+    return { ok: false, vector: null, model: null, source: 'fallback_no_key' };
+  }
+  if (isCircuitOpen(purpose)) {
+    lastFailureSourceByPurpose[purpose] = 'fallback_circuit';
+    return { ok: false, vector: null, model: null, source: 'fallback_circuit' };
+  }
+
+  const modelInfo = await discoverEmbeddingModel();
+  if (!modelInfo.ok || !modelInfo.model) {
+    lastFailureSourceByPurpose[purpose] = modelInfo.source || 'fallback_error';
+    return { ok: false, vector: null, model: null, source: lastFailureSourceByPurpose[purpose] };
+  }
+
+  const budgetOk = await consumeDailyBudget(purpose, configService.embeddingDailyBudget);
+  if (!budgetOk) {
+    lastFailureSourceByPurpose[purpose] = 'fallback_budget';
+    return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_budget' };
+  }
+
+  const cleanText = String(text || '').trim().slice(0, 1000);
+  if (!cleanText) {
+    return { ok: false, vector: null, model: modelInfo.model, source: 'empty_input' };
+  }
+
+  const controller = new AbortController();
+  const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelInfo.model}:embedContent`;
+    const body = {
+      model: `models/${modelInfo.model}`,
+      content: { parts: [{ text: cleanText }] },
+    };
+    if (taskType) body.taskType = taskType;
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutHandle);
+
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      const src = res.status === 429 ? classify429Quota(errTxt).source : 'fallback_error';
+      recordFailure(purpose);
+      lastFailureSourceByPurpose[purpose] = src;
+      return { ok: false, vector: null, model: modelInfo.model, source: src };
+    }
+
+    const payload = await res.json();
+    const values = payload?.embedding?.values;
+    if (!Array.isArray(values) || values.length === 0) {
+      recordFailure(purpose);
+      lastFailureSourceByPurpose[purpose] = 'fallback_error';
+      return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_error' };
+    }
+
+    recordSuccess(purpose);
+    return { ok: true, vector: values, model: modelInfo.model, source: 'live' };
+  } catch {
+    clearTimeout(timeoutHandle);
+    recordFailure(purpose);
+    lastFailureSourceByPurpose[purpose] = 'fallback_error';
+    return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_error' };
+  }
 }
 
 module.exports = {
   generateStructured,
   generateStructuredWithOutcome,
   generateWithTools,
+  listAvailableModels,
+  discoverEmbeddingModel,
+  embedTextContent,
+  resetModelsCache,
   consumeDailyBudget,
   circuitBreakers,
   setTestToolRunner,

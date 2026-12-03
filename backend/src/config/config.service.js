@@ -374,7 +374,27 @@ class ConfigService {
     return this.getString('CLINIC_OPEN_HOURS', 'Thứ 2 - Thứ 7: 07:30 - 20:00, Chủ Nhật: 08:00 - 12:00');
   }
 
-  // --- AI Receptionist 24/7 ---
+  get chatLlmFirst() {
+    return this.getBoolean('CHAT_LLM_FIRST', true);
+  }
+
+  get chatSemanticRouter() {
+    return this.getBoolean('CHAT_SEMANTIC_ROUTER', false);
+  }
+
+  get embeddingDailyBudget() {
+    return this.getNumber('EMBEDDING_DAILY_BUDGET', 150);
+  }
+
+  get chatEmbeddingModel() {
+    return this.getString('CHAT_EMBEDDING_MODEL', '');
+  }
+
+  get chatSemanticTopK() {
+    const raw = this.getNumber('CHAT_SEMANTIC_TOP_K', 8);
+    return Math.min(20, Math.max(1, Number.isFinite(raw) ? raw : 8));
+  }
+
   get featureAiReceptionist() {
     return this.getBoolean('FEATURE_AI_RECEPTIONIST', false);
   }
@@ -465,6 +485,11 @@ class ConfigService {
       clinicAddress: this.clinicAddress,
       clinicHotline: this.clinicHotline,
       clinicOpenHours: this.clinicOpenHours,
+      chatLlmFirst: this.chatLlmFirst,
+      chatSemanticRouter: this.chatSemanticRouter,
+      embeddingDailyBudget: this.embeddingDailyBudget,
+      chatEmbeddingModel: this.chatEmbeddingModel,
+      chatSemanticTopK: this.chatSemanticTopK,
       featureAiReceptionist: this.featureAiReceptionist,
       aiReceptionistDailyBudget: this.aiReceptionistDailyBudget,
       chatMaxActionsPerDay: this.chatMaxActionsPerDay,

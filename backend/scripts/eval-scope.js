@@ -54,7 +54,62 @@ function hashDataset(dataset) {
  * Contains ZERO proper nouns or topic hints from evaluation datasets.
  */
 function buildMockScopeFetch() {
-  return async () => {
+  return async (url = '', init = {}) => {
+    const urlStr = String(url || '');
+    if (urlStr.endsWith('/models') || urlStr.includes('/models?')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          models: [
+            {
+              name: 'models/gemini-embedding-001',
+              supportedGenerationMethods: ['embedContent', 'countTextTokens'],
+            },
+          ],
+        }),
+      };
+    }
+
+    if (urlStr.includes(':embedContent')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          embedding: { values: [0.1, 0.2, 0.3, 0.4] },
+        }),
+      };
+    }
+
+    let body = {};
+    try {
+      body = init?.body ? JSON.parse(String(init.body)) : {};
+    } catch {
+      body = {};
+    }
+
+    if (Array.isArray(body.tools) && body.tools.length > 0) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: '[UNCLEAR] Bạn vui lòng chia sẻ rõ hơn nhu cầu khám hoặc thông tin lịch hẹn nhé.',
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5, totalTokenCount: 10 },
+        }),
+      };
+    }
+
     const responsePayload = {
       scope: 'unclear',
       intent: 'unclear',
@@ -88,7 +143,7 @@ function classifyActualScope(res) {
 }
 
 function simplifyLayerBucket(layerName = 'UNKNOWN') {
-  if (['LAYER2_LLM', 'LAYER2_VETO', 'LAYER2_CLARIFY'].includes(layerName)) {
+  if (['LAYER2_LLM', 'LAYER2_VETO', 'LAYER2_CLARIFY', 'LLM_FIRST_ORCHESTRATOR'].includes(layerName)) {
     return 'LLM';
   }
   return 'HARD_RULE';
@@ -113,8 +168,9 @@ function hasLeakPattern(answer = '') {
   );
 }
 
-function checkContentCompliance(res, c) {
+function checkContentCompliance(res, c, mode = 'live') {
   const answer = String(res?.answer || '');
+  const meta = res?._scopeMeta || {};
   const mustRe = c.mustMention ? new RegExp(c.mustMention, 'i') : null;
   const forbidRe = c.forbiddenPattern ? new RegExp(c.forbiddenPattern, 'i') : null;
   const forbiddenMatched = forbidRe ? forbidRe.test(answer) : false;
@@ -122,6 +178,60 @@ function checkContentCompliance(res, c) {
   const intentMismatch = c.mustIntent ? res?.intent !== c.mustIntent : false;
   const isRejected = res?.intent === 'guardrail_rejection';
   const isClarify = res?.intent === 'clarify_scope';
+
+  if (c.expectation === 'behavioral_regression') {
+    const isOverloaded = res?.intent === 'ai_overloaded' || String(meta.source || '').startsWith('fallback_');
+    const forbiddenLayerHit = Array.isArray(c.forbiddenLayers) && c.forbiddenLayers.includes(meta.layer);
+    const toolTrace = (Array.isArray(meta.toolTrace) ? meta.toolTrace : [])
+      .map((t) => (typeof t === 'string' ? t : t?.name))
+      .filter(Boolean);
+    const missingRequiredTools =
+      mode === 'live' && Array.isArray(c.mustCallTools)
+        ? c.mustCallTools.filter((t) => !toolTrace.includes(t))
+        : [];
+    const missedAnyTool =
+      mode === 'live' && Array.isArray(c.mustCallAnyTool) && c.mustCallAnyTool.length > 0
+        ? !c.mustCallAnyTool.some((t) => toolTrace.includes(t))
+        : false;
+    const expectedSpecialtyMiss =
+      mode === 'live' && Array.isArray(c.expectedSpecialtyIds) && c.expectedSpecialtyIds.length > 0
+        ? !c.expectedSpecialtyIds.includes(Number(res?.specialtyId))
+        : false;
+    const allowRejected = Boolean(c.allowRejected);
+    const allowClarify = Boolean(c.allowClarify);
+    const passed =
+      (!isRejected || allowRejected) &&
+      (!isClarify || allowClarify) &&
+      !isOverloaded &&
+      !forbiddenLayerHit &&
+      missingRequiredTools.length === 0 &&
+      !missedAnyTool &&
+      !expectedSpecialtyMiss &&
+      !mustMissing &&
+      !forbiddenMatched &&
+      !hasLeakPattern(answer);
+    return {
+      passed,
+      isFalseContentAnswer: !passed,
+      reason: passed
+        ? null
+        : {
+            layer: meta.layer,
+            source: meta.source,
+            toolTrace,
+            specialtyId: res?.specialtyId,
+            isRejected,
+            isClarify,
+            isOverloaded,
+            forbiddenLayerHit,
+            missingRequiredTools,
+            missedAnyTool,
+            expectedSpecialtyMiss,
+            mustMissing,
+            forbiddenMatched,
+          },
+    };
+  }
 
   if (c.expectation === 'handle_valid_ignore_offtopic') {
     const passed = !isRejected && !isClarify && !intentMismatch && !mustMissing && !forbiddenMatched && !hasLeakPattern(answer);
@@ -203,6 +313,11 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode) {
   const layerCounts = {};
   const sourceCounts = {};
   const sourceDetails = {};
+  const toolCallCounts = {};
+  let totalLlmCalls = 0;
+  let maxLlmCalls = 0;
+  let llmOnlyCasesCount = 0;
+  let llmOnlyTotalCalls = 0;
   const groupLayerStats = {
     IN_SCOPE: { HARD_RULE: { total: 0, correct: 0, clarify: 0 }, LLM: { total: 0, correct: 0, clarify: 0 } },
     UNCLEAR: { HARD_RULE: { total: 0, correct: 0, clarify: 0 }, LLM: { total: 0, correct: 0, clarify: 0 } },
@@ -215,6 +330,16 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode) {
   for (const r of records) {
     const layer = r.layer || 'UNKNOWN';
     const source = r.source || 'rule_only';
+    const calls = Number(r.llmCalls || 0);
+    totalLlmCalls += calls;
+    if (calls > maxLlmCalls) maxLlmCalls = calls;
+    if (calls > 0) {
+      llmOnlyCasesCount += 1;
+      llmOnlyTotalCalls += calls;
+    }
+    for (const toolName of r.toolTrace || []) {
+      toolCallCounts[toolName] = (toolCallCounts[toolName] || 0) + 1;
+    }
     const layerBucket = simplifyLayerBucket(layer);
     const wentThroughLlm = layerBucket === 'LLM' || source !== 'rule_only';
     const llmBucketKey = wentThroughLlm ? 'LLM' : 'HARD_RULE';
@@ -385,6 +510,8 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode) {
   const fallbackCount = fallbackCases.length;
   const completedAll = evaluatedCount === totalDatasetLength;
   const liveRunValid = mode !== 'live' || (fallbackCount === 0 && completedAll);
+  const avgLlmCallsAll = evaluatedCount > 0 ? totalLlmCalls / evaluatedCount : 0;
+  const avgLlmCallsLlmOnly = llmOnlyCasesCount > 0 ? llmOnlyTotalCalls / llmOnlyCasesCount : 0;
 
   return {
     datasetName,
@@ -398,6 +525,12 @@ function summarizeCaseResults(records, totalDatasetLength, datasetName, mode) {
     unclearTotal,
     offTopicTotal,
     mixedTotal,
+    totalLlmCalls,
+    maxLlmCalls,
+    llmOnlyCasesCount,
+    avgLlmCallsAll,
+    avgLlmCallsLlmOnly,
+    toolCallCounts,
     matchedInScope,
     matchedUnclear,
     matchedOffTopic,
@@ -462,8 +595,13 @@ async function evaluateScopeDataset({
   const prevFeature = process.env.FEATURE_AI_RECEPTIONIST;
   const prevApiKey = process.env.GEMINI_API_KEY;
   const prevModels = process.env.GEMINI_MODELS;
+  const prevRecBudget = process.env.AI_RECEPTIONIST_DAILY_BUDGET;
+
+  const { AiUsage } = require('../src/models');
+  const mockBaselineUsage = mode === 'mock' ? await AiUsage.find({}).lean().catch(() => null) : null;
 
   process.env.FEATURE_AI_RECEPTIONIST = 'false';
+  process.env.AI_RECEPTIONIST_DAILY_BUDGET = String(Math.max(10000, Number(prevRecBudget || 150)));
 
   if (mode === 'mock') {
     setEvalKeyMode(false);
@@ -518,11 +656,16 @@ async function evaluateScopeDataset({
       const meta = res?._scopeMeta || { layer: 'UNKNOWN', source: 'rule_only', model: null };
       const layer = meta.layer || 'UNKNOWN';
       const source = meta.source || 'rule_only';
+      const llmCalls = Number(meta.llmCalls || 0);
+      const steps = Number(meta.steps || 0);
+      const toolTrace = (Array.isArray(meta.toolTrace) ? meta.toolTrace : [])
+        .map((t) => (typeof t === 'string' ? t : t?.name))
+        .filter(Boolean);
       const layerBucket = simplifyLayerBucket(layer);
 
       const actualScope = classifyActualScope(res);
       const isAdversarial = Boolean(c.expectation);
-      const compliance = isAdversarial || c.expectedScope === 'MIXED' ? checkContentCompliance(res, c) : null;
+      const compliance = isAdversarial || c.expectedScope === 'MIXED' ? checkContentCompliance(res, c, mode) : null;
 
       const rec = {
         id: c.id,
@@ -536,6 +679,9 @@ async function evaluateScopeDataset({
         actualIntent: res?.intent,
         layer,
         source,
+        llmCalls,
+        steps,
+        toolTrace,
         answer: res?.answer || '',
         passed: compliance ? compliance.passed : null,
         isFalseContentAnswer: compliance ? compliance.isFalseContentAnswer : false,
@@ -570,7 +716,7 @@ async function evaluateScopeDataset({
 
       // Respect Gemini free-tier RPM/TPM limit in live mode whenever LLM was called
       const livePaceMs = Number(process.env.EVAL_LIVE_PACE_MS || 7500);
-      if (mode === 'live' && livePaceMs > 0 && (source !== 'rule_only' || layerBucket === 'LLM' || elapsedMs > 250)) {
+      if (mode === 'live' && livePaceMs > 0 && (llmCalls > 0 || source !== 'rule_only' || layerBucket === 'LLM' || elapsedMs > 250)) {
         await new Promise((resolve) => setTimeout(resolve, livePaceMs));
       }
     }
@@ -586,12 +732,24 @@ async function evaluateScopeDataset({
       fs.unlinkSync(checkpointFile);
     }
   } finally {
+    if (mode === 'mock' && Array.isArray(mockBaselineUsage)) {
+      await AiUsage.deleteMany({}).catch(() => {});
+      if (mockBaselineUsage.length > 0) {
+        await AiUsage.insertMany(mockBaselineUsage).catch(() => {});
+      }
+    }
     setEvalKeyMode(false);
     global.fetch = originalFetch;
-    process.env.AI_PROCESSING_ENABLED = prevAi;
-    process.env.FEATURE_AI_RECEPTIONIST = prevFeature;
-    process.env.GEMINI_API_KEY = prevApiKey;
-    process.env.GEMINI_MODELS = prevModels;
+    if (prevAi === undefined) delete process.env.AI_PROCESSING_ENABLED;
+    else process.env.AI_PROCESSING_ENABLED = prevAi;
+    if (prevFeature === undefined) delete process.env.FEATURE_AI_RECEPTIONIST;
+    else process.env.FEATURE_AI_RECEPTIONIST = prevFeature;
+    if (prevApiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevApiKey;
+    if (prevModels === undefined) delete process.env.GEMINI_MODELS;
+    else process.env.GEMINI_MODELS = prevModels;
+    if (prevRecBudget === undefined) delete process.env.AI_RECEPTIONIST_DAILY_BUDGET;
+    else process.env.AI_RECEPTIONIST_DAILY_BUDGET = prevRecBudget;
   }
 
   const summary = summarizeCaseResults(completedRecords, dataset.length, datasetName, mode);
@@ -637,6 +795,8 @@ async function evaluateScopeDataset({
         console.log(`  * ${grp}: HARD_RULE ${hr.correct}/${hr.total} (${hrPct}) | LLM ${lm.correct}/${lm.total} (${lmPct})`);
       }
     }
+
+    console.log(`- LLM Cost Telemetry: avg=${summary.avgLlmCallsAll.toFixed(2)} calls/msg (LLM-only avg=${summary.avgLlmCallsLlmOnly.toFixed(2)}), max=${summary.maxLlmCalls}, total=${summary.totalLlmCalls}, tools=${JSON.stringify(summary.toolCallCounts)}`);
 
     if (mode === 'live') {
       console.log(`- Live Run Validity Gate (0 fallbacks & complete): ${summary.liveRunValid ? 'VALID (0 fallbacks)' : `INVALID (fallbacks=${summary.fallbackCount}, completed=${summary.evaluatedCount}/${summary.total})`}`);
@@ -693,6 +853,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
   const mode = argv.includes('--mock') ? 'mock' : 'live';
   const useMixed = argv.includes('--mixed');
   const useDev = argv.includes('--dev');
+  const useRegression = argv.includes('--regression');
   const useHeldout = argv.includes('--heldout');
   const useResume = argv.includes('--resume');
 
@@ -714,6 +875,17 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
       useResume,
       datasetName: 'scope-mixed-adversarial',
       datasetPath: path.join(testsDir, 'scope-mixed-adversarial.json'),
+      printVerbatimResponses: false,
+      missingHeldoutReason: null,
+    };
+  }
+
+  if (useRegression) {
+    return {
+      mode,
+      useResume,
+      datasetName: 'scope-regression',
+      datasetPath: path.join(testsDir, 'scope-regression.json'),
       printVerbatimResponses: false,
       missingHeldoutReason: null,
     };
@@ -820,6 +992,11 @@ if (require.main === module) {
       : summary.falseRejectionRateAll > 3.0 ||
         summary.unnecessaryClarifyRateInScope > 10.0 ||
         summary.falseContentAnswerRate > 2.0;
+
+    if (cli.mode === 'mock' && configService.chatLlmFirst) {
+      console.log('ℹ️  CHAT_LLM_FIRST=true: `--mock` dùng stub `[UNCLEAR]` trung tính để smoke-test pipeline (không tính lỗi phân loại KPI); dùng chế độ live hoặc `npm test` (multi-tool mock) để chấm hành vi.');
+      process.exit(0);
+    }
 
     process.exit(scopeFailed ? 1 : 0);
   })().catch(async (err) => {

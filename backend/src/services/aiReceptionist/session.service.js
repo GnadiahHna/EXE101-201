@@ -77,15 +77,15 @@ async function createFreshSession({ sessionId, userId = null, channel = 'web', t
   });
 }
 
-function appendTurns(session, userText, assistantText) {
+function appendTurns(session, userText, assistantText, assistantIntent = null) {
   const now = clock.now();
   const cleanUser = redactPII(String(userText || '')).trim().slice(0, 500);
   const cleanBot = String(assistantText || '').trim().slice(0, 1200);
   if (cleanUser) {
-    session.turns.push({ role: 'user', text: cleanUser, createdAt: now });
+    session.turns.push({ role: 'user', text: cleanUser, intent: assistantIntent || null, createdAt: now });
   }
   if (cleanBot) {
-    session.turns.push({ role: 'assistant', text: cleanBot, createdAt: now });
+    session.turns.push({ role: 'assistant', text: cleanBot, intent: assistantIntent || null, createdAt: now });
   }
   if (session.turns.length > 10) {
     session.turns = session.turns.slice(-10);

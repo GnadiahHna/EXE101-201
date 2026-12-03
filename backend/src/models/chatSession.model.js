@@ -11,6 +11,10 @@ const chatTurnSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    intent: {
+      type: String,
+      default: null,
+    },
     createdAt: {
       type: Date,
       default: Date.now,

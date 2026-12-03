@@ -291,7 +291,8 @@ function ruleBasedDynamicFallback(normText, activeSpecialties) {
  * @returns {Promise<object>}
  */
 async function processChatMessage({ message, history = [], sessionId = '', user = null, channel = 'web', req = null }) {
-  if (configService.featureAiReceptionist) {
+  // New LLM-first architecture (CHAT_LLM_FIRST=true by default; FEATURE_AI_RECEPTIONIST controls write tools)
+  if (configService.chatLlmFirst || configService.featureAiReceptionist) {
     const { handleReceptionistChat } = require('./aiReceptionist/orchestrator.service');
     const { getChannelAdapter } = require('./aiReceptionist/channelAdapter');
     const adapter = getChannelAdapter(channel);
@@ -303,7 +304,16 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
       channel: normalized.channel,
       req,
     });
-    return adapter.formatOutbound(out);
+    const formatted = adapter.formatOutbound(out);
+    if (out && out._scopeMeta && !formatted._scopeMeta) {
+      Object.defineProperty(formatted, '_scopeMeta', {
+        value: out._scopeMeta,
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return formatted;
   }
 
   const rawInput = String(message || '').trim().slice(0, 500);
