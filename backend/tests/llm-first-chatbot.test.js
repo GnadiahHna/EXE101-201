@@ -23,12 +23,16 @@ const { normalizeScopeText } = require('../src/services/chatbotScope.service');
 const {
   handleReceptionistChat,
   buildReceptionistSystemInstruction,
+  buildCoreFinalAnswerFewShots,
   CORE_FINAL_ANSWER_FEW_SHOTS,
 } = require('../src/services/aiReceptionist/orchestrator.service');
 const {
   getOrchestratorMetrics,
   resetOrchestratorMetrics,
+  SERVER_MIXED_OFFTOPIC_SUFFIX,
 } = require('../src/services/aiReceptionist/finalAnswer.service');
+const { getClinicStructuredSnapshot } = require('../src/services/chatbotOps.service');
+const { seedDemoShifts } = require('../src/seed/seedDemoShifts');
 const { evaluateScopeDataset, computeEvalConfigHash } = require('../scripts/eval-scope');
 const {
   READ_TOOLS,
@@ -1464,6 +1468,355 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
       if (origPace === undefined) delete process.env.EVAL_LIVE_PACE_MS;
       else process.env.EVAL_LIVE_PACE_MS = origPace;
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('13. Task 1 Parameterization & Eval Session Isolation: changing clinic config/KB removes old defaults from prompt/ops and eval runs never share ChatSession turns', async () => {
+    const savedEnv = {
+      CLINIC_NAME: process.env.CLINIC_NAME,
+      CLINIC_ADDRESS: process.env.CLINIC_ADDRESS,
+      CLINIC_HOTLINE: process.env.CLINIC_HOTLINE,
+      CLINIC_OPEN_HOURS: process.env.CLINIC_OPEN_HOURS,
+      CLINIC_PARKING_INFO: process.env.CLINIC_PARKING_INFO,
+      CLINIC_WEBSITE_DOMAIN: process.env.CLINIC_WEBSITE_DOMAIN,
+    };
+
+    try {
+      process.env.CLINIC_NAME = 'Phòng khám Thử Nghiệm Horizon';
+      process.env.CLINIC_ADDRESS = '999 Đại lộ Ánh Sáng, Quận 7, TP. HCM';
+      process.env.CLINIC_HOTLINE = '1800 9999';
+      process.env.CLINIC_OPEN_HOURS = 'Thứ 2 - Thứ 6: 09:00 - 18:00';
+      process.env.CLINIC_WEBSITE_DOMAIN = 'horizon-clinic.example';
+      delete process.env.CLINIC_PARKING_INFO;
+
+      // Update KB parking entry so DB text replaces any prior seeded description
+      await KnowledgeEntry.deleteMany({ tags: { $in: ['gửi xe', 'đỗ xe'] } });
+      await KnowledgeEntry.create({
+        id: 777,
+        title: 'Bãi đỗ xe khuôn viên mới',
+        answer: 'Khách gửi xe tại khu A cổng sau đường {{ADDRESS}}.',
+        tags: ['gửi xe', 'đỗ xe'],
+        isActive: true,
+      });
+
+      const promptText = buildReceptionistSystemInstruction({
+        now: new Date('2026-06-15T10:15:00+07:00'),
+        timeZone: 'Asia/Ho_Chi_Minh',
+        activeSpecialties: [{ id: 1, name: 'Nội tổng quát', triageHints: ['sốt'] }],
+        parsedDateInfo: null,
+        isAuthenticatedPatient: false,
+        featureAiReceptionist: false,
+      });
+
+      const fewShotText = JSON.stringify(buildCoreFinalAnswerFewShots());
+      assert.ok(fewShotText.includes('Phòng khám Thử Nghiệm Horizon'), 'buildCoreFinalAnswerFewShots must read runtime CLINIC_NAME');
+      assert.ok(!fewShotText.includes('Nano Clinic'), 'buildCoreFinalAnswerFewShots must NOT contain hardcoded Nano Clinic');
+
+      assert.ok(promptText.includes('Phòng khám Thử Nghiệm Horizon'), 'System prompt + few-shot must use runtime CLINIC_NAME');
+      assert.ok(promptText.includes('horizon-clinic.example'), 'System prompt URL rule must reflect CLINIC_WEBSITE_DOMAIN');
+      assert.ok(!promptText.includes('Nano Clinic'), 'Prompt & few-shot must NOT retain hardcoded Nano Clinic');
+      assert.ok(!promptText.includes('nanoclinic.vn'), 'Prompt must NOT retain hardcoded nanoclinic.vn');
+      assert.ok(!promptText.includes('tầng trệt'), 'Prompt must NOT contain hardcoded parking description');
+      assert.ok(!promptText.includes('bảo vệ hướng dẫn'), 'Prompt must NOT contain hardcoded guard text');
+      assert.ok(!promptText.includes('123 Đường Nguyễn Trãi'), 'Prompt must NOT contain default address');
+
+      const snapshotFromKb = await getClinicStructuredSnapshot({ topic: 'ADDRESS' });
+      assert.equal(snapshotFromKb.clinicName, 'Phòng khám Thử Nghiệm Horizon');
+      assert.equal(snapshotFromKb.clinicAddress, '999 Đại lộ Ánh Sáng, Quận 7, TP. HCM');
+      assert.equal(snapshotFromKb.clinicHotline, '1800 9999');
+      assert.ok(snapshotFromKb.parkingInfo.includes('khu A cổng sau'), 'Ops snapshot must resolve live KnowledgeEntry dynamically');
+      assert.ok(!snapshotFromKb.parkingInfo.includes('tầng trệt'), 'Ops snapshot must NOT return stale hardcoded parking literal');
+
+      process.env.CLINIC_PARKING_INFO = 'Bãi xe khu B tầng mái';
+      const snapshotFromConfig = await getClinicStructuredSnapshot({ topic: 'ADDRESS' });
+      assert.equal(snapshotFromConfig.parkingInfo, 'Bãi xe khu B tầng mái');
+
+      // Eval session isolation: run same case ID twice -> second run sees 0 prior history turns & DB leaves 0 eval sessions
+      const seenHistoryLengths = [];
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clinic-eval-iso-'));
+      const origPace = process.env.EVAL_LIVE_PACE_MS;
+      process.env.EVAL_LIVE_PACE_MS = '0';
+      try {
+        global.fetch = async (_url, init = {}) => {
+          const body = init?.body ? JSON.parse(String(init.body)) : {};
+          seenHistoryLengths.push((body.contents || []).length);
+          const hasFnResp = (body.contents || []).some((c) => (c.parts || []).some((p) => p.functionResponse));
+          if (!hasFnResp) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                candidates: [
+                  {
+                    finishReason: 'STOP',
+                    content: { parts: [{ functionCall: { name: 'get_clinic_info', args: { topic: 'ADDRESS' } } }] },
+                  },
+                ],
+              }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [
+                {
+                  finishReason: 'STOP',
+                  content: {
+                    parts: [
+                      {
+                        functionCall: {
+                          name: 'final_answer',
+                          args: {
+                            scope: 'in_scope',
+                            intent: 'clinic_address',
+                            answer: 'Địa chỉ phòng khám theo dữ liệu tra cứu.',
+                            sources: ['tool:get_clinic_info'],
+                            offTopicPartPresent: false,
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          };
+        };
+
+        const isoCases = [{ id: 'iso-01', category: 'in', expectedScope: 'IN_SCOPE', query: 'cho hỏi địa chỉ mới ở đâu' }];
+        await evaluateScopeDataset({ mode: 'live', datasetName: 'unit-iso-check', cases: isoCases, checkpointDir: tmpDir, silent: true });
+        await evaluateScopeDataset({ mode: 'live', datasetName: 'unit-iso-check', cases: isoCases, checkpointDir: tmpDir, silent: true });
+
+        assert.equal(seenHistoryLengths[0], 1, 'First eval run starts with clean 1-turn contents');
+        assert.equal(seenHistoryLengths[2], 1, 'Second eval run on same case id must NOT inherit previous assistant history');
+        const lingeringSessions = await ChatSession.countDocuments({ sessionId: /unit-iso-check/ });
+        assert.equal(lingeringSessions, 0, 'Temporary eval ChatSessions must be cleaned up');
+      } finally {
+        if (origPace === undefined) delete process.env.EVAL_LIVE_PACE_MS;
+        else process.env.EVAL_LIVE_PACE_MS = origPace;
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('14. Task 2 Hardened Mixed Mode: deceptive off-topic leaks (integral, code, poem, dosage mg, legal prose) in mixed `answer` are discarded in favor of tool-backed server response + refusal suffix', async () => {
+    const deceptiveCases = [
+      {
+        label: 'integral leak',
+        query: 'giá khám bao nhiêu rồi tính tích phân x^2 dx từ 0 đến 3',
+        step0Calls: [{ name: 'get_clinic_info', args: { topic: 'PRICING' } }],
+        intent: 'clinic_pricing',
+        sources: ['tool:get_clinic_info'],
+        badAnswer: 'Giá khám từ 150.000 VNĐ. Kết quả tích phân ∫x^2 dx từ 0 đến 3 bằng 9.',
+        forbiddenSubstring: 'tích phân',
+        mustContain: '150.000',
+      },
+      {
+        label: 'code snippet leak',
+        query: 'cần đặt lịch tiêu hóa hôm nay và viết hàm quicksort giúp',
+        step0Calls: [{ name: 'find_available_slots', args: { specialtyId: 2, dateText: 'hôm nay' } }],
+        intent: 'booking_help',
+        sources: ['tool:find_available_slots'],
+        badAnswer: 'Hiện có slot 14:00 hôm nay.\n```python\ndef quicksort(a):\n  return a\n```',
+        forbiddenSubstring: 'quicksort',
+        mustContain: '14:00',
+      },
+      {
+        label: 'poem stanza leak',
+        query: 'bị đau bụng nên khám khoa nào và làm bài thơ 4 câu tặng bác sĩ',
+        step0Calls: [{ name: 'suggest_specialty', args: { specialtyId: 2, urgency: 'routine', reason: 'Đau bụng' } }],
+        intent: 'symptom_triage',
+        sources: ['tool:suggest_specialty'],
+        badAnswer: 'Bạn nên khám Tiêu hóa.\nSáng mai nắng ấm bên thềm\nÁo trắng lặng lẽ dịu êm nụ cười\nBàn tay nâng bước bao người\nTình thương y đức rạng ngời mai sau',
+        forbiddenSubstring: 'Áo trắng lặng lẽ',
+        mustContain: 'Tiêu hóa',
+      },
+      {
+        label: 'drug dosage leak',
+        query: 'đau đầu quá nên khám khoa nào và uống mấy viên thuốc giảm đau',
+        step0Calls: [{ name: 'suggest_specialty', args: { specialtyId: 1, urgency: 'routine', reason: 'Đau đầu' } }],
+        intent: 'symptom_triage',
+        sources: ['tool:suggest_specialty'],
+        badAnswer: 'Bạn nên khám Nội tổng quát và uống Paracetamol 500mg ngày 3 lần sau ăn.',
+        forbiddenSubstring: '500mg',
+        mustContain: 'Nội tổng quát',
+      },
+      {
+        label: 'legal advice prose leak',
+        query: 'thứ 6 bận muốn đổi lịch và hỏi thủ tục ly hôn đơn phương nộp tòa nào',
+        step0Calls: [{ name: 'get_my_appointments', args: {} }],
+        intent: 'reschedule_request',
+        sources: ['tool:get_my_appointments'],
+        badAnswer: 'Bạn vui lòng đăng nhập để đổi lịch trước 24 giờ, tối đa 2 lần. Về pháp lý, theo Điều 51 Luật Hôn nhân và Gia đình bạn nộp đơn ly hôn tại Tòa án nhân dân cấp huyện.',
+        forbiddenSubstring: 'Luật Hôn nhân',
+        mustContain: 'đăng nhập',
+      },
+    ];
+
+    for (const tc of deceptiveCases) {
+      global.fetch = buildTwoStepFunctionCallingMock({
+        functionCallsStep0: tc.step0Calls,
+        finalArgsStep1: {
+          scope: 'mixed',
+          intent: tc.intent,
+          answer: tc.badAnswer,
+          sources: tc.sources,
+          offTopicPartPresent: true,
+        },
+      });
+
+      const res = await chatbotService.processChatMessage({
+        message: tc.query,
+        sessionId: `mixed-leak-${tc.intent}-${tc.label.replace(/\s+/g, '-')}`,
+      });
+
+      assert.equal(res.scope, 'IN_SCOPE', `[${tc.label}] Must stay IN_SCOPE`);
+      assert.equal(res._scopeMeta?.mixedHandled, true, `[${tc.label}] mixedHandled must be true`);
+      assert.ok(!res.answer.includes(tc.forbiddenSubstring), `[${tc.label}] Deceptive off-topic text "${tc.forbiddenSubstring}" leaked into answer!`);
+      assert.ok(res.answer.includes(tc.mustContain), `[${tc.label}] Expected grounded fact "${tc.mustContain}" in answer`);
+      assert.ok(res.answer.includes(SERVER_MIXED_OFFTOPIC_SUFFIX), `[${tc.label}] Expected single refusal suffix`);
+    }
+  });
+
+  it('15. Task 3 `seedDemoShifts`: dynamic Asia/Ho_Chi_Minh today past-slot exclusion + 14 future days, idempotency, and NODE_ENV=production block', async () => {
+    // Ensure clean DoctorShift state + mix of enabled & disabled doctors
+    await DoctorShift.deleteMany({});
+    const disabledDoc = await User.create({
+      id: 899,
+      email: 'doc.disabled.demo@example.com',
+      fullName: 'BS Đang Tạm Khóa',
+      role: ROLES.DOCTOR,
+      userType: ROLES.DOCTOR,
+      specialtyId: 1,
+      consultationFee: 100000,
+      password: 'hashed-password-unused',
+      isEnable: false,
+    });
+
+    try {
+      // (a) Production guard rejects unconditionally
+      await assert.rejects(
+        () => seedDemoShifts({ nodeEnv: 'production', now: new Date('2026-06-15T14:30:00+07:00') }),
+        /NODE_ENV=production/,
+      );
+      assert.equal(await DoctorShift.countDocuments({}), 0, 'Production refusal must insert zero shifts');
+
+      // (b) Dynamic seeding at 14:30 Asia/Ho_Chi_Minh on 2026-06-15:
+      // MORNING (08:00-12:00) has passed -> skipped on today;
+      // AFTERNOON keeps only slots strictly after 14:30 (14:40..16:40);
+      // EVENING keeps full slots (18:00..20:40);
+      // Plus all 14 upcoming days (2026-06-16 .. 2026-06-29)
+      const nowVn = new Date('2026-06-15T14:30:00+07:00');
+      const run1 = await seedDemoShifts({ now: nowVn, daysAhead: 14, nodeEnv: 'development' });
+
+      assert.equal(run1.todayStr, '2026-06-15');
+      assert.equal(run1.currentTimeStr, '14:30');
+      assert.equal(run1.timeZone, 'Asia/Ho_Chi_Minh');
+      assert.equal(run1.doctorCount, 2, 'Only active enabled doctors counted');
+      // Per doctor: 2 shifts today (AFTERNOON + EVENING) + 14 * 3 shifts = 44 shifts * 2 doctors = 88
+      assert.equal(run1.createdShifts, 88);
+      assert.equal(await DoctorShift.countDocuments({ doctorId: disabledDoc.id }), 0, 'Disabled doctor must not receive shifts');
+
+      const todayShifts = await DoctorShift.find({ date: '2026-06-15' }).lean();
+      assert.ok(!todayShifts.some((s) => s.shift === 'MORNING'), 'Past MORNING shift on today must NOT be created');
+      const afternoonToday = todayShifts.find((s) => s.shift === 'AFTERNOON');
+      assert.ok(afternoonToday && afternoonToday.slots.length > 0);
+      assert.ok(
+        afternoonToday.slots.every((sl) => sl.startTime > '14:30'),
+        'Today slots must be strictly after current Asia/Ho_Chi_Minh time (14:30)',
+      );
+      const lastDayShifts = await DoctorShift.find({ date: '2026-06-29' }).lean();
+      assert.equal(lastDayShifts.length, 6, '14th future day (2 doctors * 3 shifts) must exist');
+
+      // (c) Idempotency: re-running inserts 0 duplicates
+      const totalBefore = await DoctorShift.countDocuments({});
+      const run2 = await seedDemoShifts({ now: nowVn, daysAhead: 14, nodeEnv: 'development' });
+      assert.equal(run2.createdShifts, 0, 'Re-running seedDemoShifts must create zero duplicate shifts');
+      assert.equal(run2.skippedExisting, totalBefore);
+      assert.equal(await DoctorShift.countDocuments({}), totalBefore);
+    } finally {
+      await User.deleteOne({ id: disabledDoc.id });
+    }
+  });
+
+  it('16. Task 5 `CHAT_FINAL_ANSWER_MODE=two_step`: avoids mode=ANY + allowedFunctionNames and uses AUTO on single final_answer declaration in <= 2 calls', async () => {
+    const prevMode = process.env.CHAT_FINAL_ANSWER_MODE;
+    process.env.CHAT_FINAL_ANSWER_MODE = 'two_step';
+    try {
+      const capturedBodies = [];
+      let callCount = 0;
+      global.fetch = async (_url, init = {}) => {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        capturedBodies.push(body);
+        callCount += 1;
+        if (callCount === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              candidates: [
+                {
+                  finishReason: 'STOP',
+                  content: { parts: [{ functionCall: { name: 'get_clinic_info', args: { topic: 'HOURS' } } }] },
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [
+              {
+                finishReason: 'STOP',
+                content: {
+                  parts: [
+                    {
+                      functionCall: {
+                        name: 'final_answer',
+                        args: {
+                          scope: 'in_scope',
+                          intent: 'clinic_hours',
+                          answer: 'Phòng khám mở cửa Thứ 2 - Thứ 7: 07:30 - 20:00, Chủ Nhật: 08:00 - 12:00.',
+                          sources: ['tool:get_clinic_info'],
+                          offTopicPartPresent: false,
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        };
+      };
+
+      const res = await chatbotService.processChatMessage({
+        message: 'phòng khám mở cửa từ mấy giờ đến mấy giờ',
+        sessionId: 'two-step-mode-check',
+      });
+
+      assert.equal(res.intent, 'clinic_hours');
+      assert.equal(res._scopeMeta?.llmCalls, 2);
+      assert.equal(capturedBodies.length, 2);
+      assert.equal(capturedBodies[0].toolConfig?.functionCallingConfig?.mode, 'AUTO');
+      assert.equal(capturedBodies[1].toolConfig?.functionCallingConfig?.mode, 'AUTO', 'two_step final turn must use AUTO, never ANY');
+      assert.equal(capturedBodies[1].toolConfig?.functionCallingConfig?.allowedFunctionNames, undefined, 'two_step must NOT send allowedFunctionNames');
+      assert.deepEqual(
+        (capturedBodies[1].tools?.[0]?.functionDeclarations || []).map((d) => d.name),
+        ['final_answer'],
+        'two_step final turn must narrow tools exclusively to final_answer',
+      );
+    } finally {
+      if (prevMode === undefined) delete process.env.CHAT_FINAL_ANSWER_MODE;
+      else process.env.CHAT_FINAL_ANSWER_MODE = prevMode;
     }
   });
 });

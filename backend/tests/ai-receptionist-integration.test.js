@@ -63,7 +63,7 @@ async function apiRequest(method, path, { token, body, headers = {} } = {}) {
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
-  return { status: res.status, body: json };
+  return { status: res.status, headers: res.headers, body: json };
 }
 
 function mockFinalAnswer(intent, answer, sources = []) {
@@ -1039,5 +1039,47 @@ describe('AI Receptionist 24/7 Integration Tests (Mocked Gemini Tool Calling)', 
     traceLog.push({ scenario: 3, urgency: r3.body.data.urgency, handoffCode: r3.body.data.handoffTicket.code });
 
     console.log('[E2E_MOCK_GEMINI_TRACE]', JSON.stringify(traceLog));
+  });
+
+  it('HTTP POST /chat/ask enforces per-IP & per-user chatRateLimiter (< 15 RPM) with HTTP 429 CHAT_RATE_LIMITED', async () => {
+    const prevGuestMax = process.env.CHAT_RATE_LIMIT_GUEST_MAX;
+    const prevUserMax = process.env.CHAT_RATE_LIMIT_USER_MAX;
+    process.env.CHAT_RATE_LIMIT_GUEST_MAX = '2';
+    process.env.CHAT_RATE_LIMIT_USER_MAX = '3';
+    try {
+      const rateHeaders = { 'x-test-rate-limit': '1' };
+      // Authenticated patientB bucket (separate from patientA) allowed 3/min -> 4th must return 429
+      for (let i = 1; i <= 3; i += 1) {
+        const okRes = await apiRequest('POST', '/chat/ask', {
+          token: patientBToken,
+          headers: rateHeaders,
+          body: { message: 'xin chào' },
+        });
+        assert.equal(okRes.status, 200, `User request #${i} within limit should return 200`);
+      }
+
+      const user429 = await apiRequest('POST', '/chat/ask', {
+        token: patientBToken,
+        headers: rateHeaders,
+        body: { message: 'xin chào' },
+      });
+      assert.equal(user429.status, 429);
+      assert.equal(user429.body.error?.code, 'CHAT_RATE_LIMITED');
+      assert.ok(Number(user429.headers.get('retry-after')) > 0, '429 response must include Retry-After header');
+
+      // Guest IP bucket (separate key from user:patientB.id) allowed 2/min -> 3rd must return 429
+      const g1 = await apiRequest('POST', '/chat/ask', { headers: rateHeaders, body: { message: 'xin chào' } });
+      const g2 = await apiRequest('POST', '/chat/ask', { headers: rateHeaders, body: { message: 'cảm ơn' } });
+      const g429 = await apiRequest('POST', '/chat/ask', { headers: rateHeaders, body: { message: 'xin chào' } });
+      assert.equal(g1.status, 200);
+      assert.equal(g2.status, 200);
+      assert.equal(g429.status, 429);
+      assert.equal(g429.body.error?.code, 'CHAT_RATE_LIMITED');
+    } finally {
+      if (prevGuestMax === undefined) delete process.env.CHAT_RATE_LIMIT_GUEST_MAX;
+      else process.env.CHAT_RATE_LIMIT_GUEST_MAX = prevGuestMax;
+      if (prevUserMax === undefined) delete process.env.CHAT_RATE_LIMIT_USER_MAX;
+      else process.env.CHAT_RATE_LIMIT_USER_MAX = prevUserMax;
+    }
   });
 });

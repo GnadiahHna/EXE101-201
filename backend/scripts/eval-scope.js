@@ -71,9 +71,12 @@ function computeEvalConfigHash() {
   const snapshot = {
     geminiModels: configService.geminiModels,
     chatLlmFirst: configService.chatLlmFirst,
+    chatFinalAnswerMode: configService.chatFinalAnswerMode,
     chatSemanticRouter: configService.chatSemanticRouter,
     featureAiReceptionist: configService.featureAiReceptionist,
     chatMaxLlmCallsPerMessage: configService.chatMaxLlmCallsPerMessage,
+    clinicName: configService.clinicName,
+    clinicWebsiteDomain: configService.clinicWebsiteDomain,
     coreFewShots: CORE_FINAL_ANSWER_FEW_SHOTS || [],
     scopeExamplesHash: hashFileSafe(scopeExamplesPath),
     orchestratorHash: hashFileSafe(orchestratorPath),
@@ -699,8 +702,10 @@ async function evaluateScopeDataset({
   const prevModels = process.env.GEMINI_MODELS;
   const prevRecBudget = process.env.AI_RECEPTIONIST_DAILY_BUDGET;
 
-  const { AiUsage } = require('../src/models');
+  const { AiUsage, ChatSession } = require('../src/models');
   const mockBaselineUsage = mode === 'mock' ? await AiUsage.find({}).lean().catch(() => null) : null;
+  const evalRunId = crypto.randomBytes(4).toString('hex');
+  const createdSessionIds = [];
 
   process.env.FEATURE_AI_RECEPTIONIST = 'false';
   process.env.AI_RECEPTIONIST_DAILY_BUDGET = String(Math.max(10000, Number(prevRecBudget || 150)));
@@ -750,10 +755,12 @@ async function evaluateScopeDataset({
     for (const c of dataset) {
       if (completedIds.has(c.id)) continue;
 
+      const caseSessionId = `scope-eval-${datasetName}-${evalRunId}-${c.id}`;
+      createdSessionIds.push(caseSessionId);
       const startedAt = Date.now();
       const res = await chatbotService.processChatMessage({
         message: c.query,
-        sessionId: `scope-eval-${datasetName}-${c.id}`,
+        sessionId: caseSessionId,
       });
       const elapsedMs = Date.now() - startedAt;
 
@@ -842,6 +849,9 @@ async function evaluateScopeDataset({
       fs.unlinkSync(checkpointFile);
     }
   } finally {
+    if (createdSessionIds.length > 0) {
+      await ChatSession.deleteMany({ sessionId: { $in: createdSessionIds } }).catch(() => {});
+    }
     if (mode === 'mock' && Array.isArray(mockBaselineUsage)) {
       await AiUsage.deleteMany({}).catch(() => {});
       if (mockBaselineUsage.length > 0) {

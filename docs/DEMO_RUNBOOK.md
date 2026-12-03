@@ -10,12 +10,19 @@ Tài liệu vận hành cho buổi demo trực tiếp nhằm tránh cạn quota 
   - `GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.5-flash`
   - Lý do rút gọn còn 2 model: các model `2.5` / `2.0` trả `404` (retired), trong khi trên Free Tier `gemini-3.5-flash-lite` có **500 RPD** còn `gemini-3.5-flash` / `3.8-flash` / `3-flash-preview` chỉ có **20 RPD**. Thử 6 model khi gặp `429` vừa chậm vừa đốt sạch hạn mức của mọi model dự phòng.
 - **Số lệnh gọi trên mỗi tin nhắn (`CHAT_MAX_LLM_CALLS_PER_MESSAGE=2`):**
-  - **Luồng không tốn LLM (`0` calls):** Cấp cứu (`115`), chào hỏi/cảm ơn (`hi`, `cảm ơn`), câu mơ hồ ngắn (`ok`, `...`), kiểm tra/hướng dẫn đổi/hủy lịch khi chưa đăng nhập hoặc khi `FEATURE_AI_RECEPTIONIST=false`, hỏi đáp vận hành lấy từ MongoDB (giá khám, giờ mở cửa, địa chỉ/đỗ xe, voucher, danh sách chuyên khoa).
-  - **Chatbot phân luồng (`chatbot.service.js`):** Tối đa **1 call/tin** (khi cần Layer 2), hoặc tối đa **2 calls** nếu model 1 fail sang model 2.
-  - **AI Lễ tân Tool Calling (`orchestrator.service.js`):** Tối đa **`CHAT_MAX_LLM_CALLS_PER_MESSAGE = 2` calls/tin** (ví dụ: bước 1 chọn tool + bước 2 tổng hợp phản hồi).
-- **Tổng ngân sách an toàn cho ngày demo:**
-  - `CHAT_DAILY_BUDGET=200` + `AI_RECEPTIONIST_DAILY_BUDGET=150` + `INTAKE_SUMMARY_DAILY_BUDGET=100` = **450 lượt/ngày** (`< 500 RPD` Free Tier của `gemini-3.5-flash-lite`, chừa biên 50 lượt tránh 429).
-  - Runner eval bắt buộc dùng **`GEMINI_API_KEY_EVAL`** (project riêng), không bao giờ dùng chung key demo vào ngày thuyết trình.
+  - **Luồng không tốn LLM (`0` calls):** Cấp cứu (`115`), chào hỏi/cảm ơn thuần (`hi`, `cảm ơn`), prompt injection bị Layer 1 chặn, hỏi đáp vận hành khi chạy deterministic fallback (`CHAT_LLM_FIRST=false`).
+  - **AI Lễ tân Tool Calling (`orchestrator.service.js`, `CHAT_LLM_FIRST=true`):** Đo được thực tế **1–2 lượt gọi/tin** (tối đa `2` calls/tin):
+    - Chào hỏi biến thể / câu mơ hồ / lạc đề thuần: **1 call/tin** (gọi `final_answer` ngay ở bước 1).
+    - Câu cần tra cứu DB / đặt lịch / KB / phân luồng: **2 calls/tin** (bước 1 gọi tool dữ liệu, bước 2 gọi `final_answer`).
+    - Trung bình đo được trên tập eval chuẩn trước đó: **`1.57` calls/tin** toàn tập (**`1.77` calls/tin** tính riêng các ca gọi LLM), trần **`2` calls/tin**.
+- **Ước tính sức chứa Free Tier & Khuyến nghị dự phòng:**
+  - `gemini-3.5-flash-lite`: **`500` RPD/project/model**, **`15` RPM**. Với **1.57–2.0 calls/tin**, Free Tier gánh tối đa **~250–318 tin nhắn/ngày** (khoảng **~7–10 tin/phút** ở trần 15 RPM).
+  - `gemini-3.5-flash` (fallback thứ 2): chỉ có **`20` RPD/project/model**.
+  - **Khuyến nghị vận hành demo:**
+    1. **Bật billing (Pay-as-you-go)** hoặc dùng **GCP Project tách biệt hoàn toàn** cho key demo (lưu ý quota Free Tier tính **theo Project**, dùng 2 key cùng một Project vẫn chia chung 500 RPD).
+    2. **Tuyệt đối KHÔNG chạy `eval:scope` / `eval:chat` trên key hoặc GCP Project dành cho demo.**
+    3. Cấu hình tổng 3 ngân sách nội bộ nhỏ hơn `500 RPD` (`CHAT_DAILY_BUDGET + INTAKE_SUMMARY_DAILY_BUDGET + AI_RECEPTIONIST_DAILY_BUDGET < 500`), ví dụ mặc định: **`200 + 100 + 150 = 450` RPD** (chừa 50 lượt dự phòng).
+    4. **Rate-limit HTTP phía API server (`chatRateLimiter`):** Giới hạn theo **`user:<id>`** (đã đăng nhập) hoặc **`ip:<req.ip>`** (khách vãng lai), mặc định **`CHAT_RATE_LIMIT_GUEST_MAX=8`** và **`CHAT_RATE_LIMIT_USER_MAX=10`** request/phút (`< 15 RPM` Free Tier) để chặn spam trước khi làm cạn quota upstream, trả HTTP `429 CHAT_RATE_LIMITED`.
 
 ---
 
@@ -27,7 +34,7 @@ Tài liệu vận hành cho buổi demo trực tiếp nhằm tránh cạn quota 
    - Đảm bảo `AiUsage` ngày hôm nay chưa chạm trần; đồng thời mở `/admin/scope-misses` rà xem có tin mẫu thử nào cần bỏ qua/gắn nhãn không.
 3. **Bật cờ & nạp dữ liệu seed mẫu:**
    - Đặt `FEATURE_AI_RECEPTIONIST=true`, `AI_PROCESSING_ENABLED=true`, `DEMO_MODE=true` trong `backend/.env`.
-   - Chạy `cd backend && npm run seed` để đảm bảo có `Specialty`, `DoctorShift` tuần hiện tại/thứ Sáu chiều, 26+ mục `KnowledgeEntry` và tài khoản mẫu (`patient.demo01@example.com`, `admin`, `receptionist`).
+   - Chạy `cd backend && npm run seed` rồi `npm run seed:demo-shifts` (chỉ dùng cho dev/demo, script tự từ chối khi `NODE_ENV=production`) để đảm bảo có `Specialty`, `KnowledgeEntry` và `DoctorShift` động cho hôm nay (chỉ các slot chưa qua theo `Asia/Ho_Chi_Minh`) cùng 14 ngày kế tiếp cho toàn bộ bác sĩ đang hoạt động.
    - Nếu cần kiểm tra Waitlist sau đổi lịch, đặt sẵn 1 mục Waitlist cho bác sĩ/chuyên khoa có lịch sắp nhả slot.
 4. **Chạy thử nhanh 3 kịch bản + câu lạc đề trước khi lên trình bày:**
    - **Kịch bản 1 (Đổi/Hủy lịch thật):** Đăng nhập Patient → nhắn `"Mai em bận, dời qua thứ Sáu chiều được không?"` → chọn 1 slot → bấm **Xác nhận đổi lịch** → kiểm tra lịch mới + slot cũ nhả/Waitlist.
@@ -63,6 +70,22 @@ Mặc định của ứng dụng là `TRUST_PROXY=false` (an toàn khi chạy tr
 - Toàn bộ request đi qua proxy đều có `req.ip` là IP nội bộ của Nginx/LB (ví dụ `127.0.0.1` hoặc `172.17.0.1`), khiến mọi user dùng **chung một rate-limit bucket** và dính lỗi **`429 Too Many Requests` hàng loạt**.
 - `AuditLog` và log bảo mật sẽ ghi nhầm IP của proxy thay vì IP thật của người dùng cuối.
 - Trong `NODE_ENV=production`, server sẽ tự ghi log cảnh báo theo chu kỳ với `event: "X_FORWARDED_FOR_WITH_TRUST_PROXY_OFF"` nếu nhận thấy header `X-Forwarded-For` khi `trust proxy` vẫn đang tắt.
+
+## 5. Quy trình chạy Live Eval & Điều kiện VALID / Dừng khẩn cấp
+
+- **Thứ tự chạy chuẩn** (luôn dùng `GEMINI_API_KEY_EVAL` thuộc Project riêng, sau khi đã chạy `npm run seed` + `npm run seed:demo-shifts`):
+  1. `cd backend && npm run eval:scope -- --regression` (kiểm tra lỗi hành vi/tool planning trước)
+  2. `cd backend && npm run eval:scope -- --mixed` (kiểm tra adversarial mixed-intent & chống rò rỉ nội dung lạc đề)
+  3. `cd backend && npm run eval:scope` (tập đánh giá phạm vi công khai đầy đủ)
+  4. `cd backend && npm run eval:scope -- --heldout --heldout-file <duong-dan-ngoai-repo>` (tập held-out riêng tư, chạy sau cùng)
+- **Điều kiện công nhận kết quả `VALID`:**
+  - `evaluated == total` (chạy đủ 100% số ca trong tập, không dừng giữa chừng).
+  - **`0` ca fallback** (`source` không bắt đầu bằng `fallback_`, không có `fallback_quota_daily` / `fallback_budget` / `fallback_error`).
+  - Khớp `gitHead` và `configHash` của mã nguồn hiện tại (`eval-scope` tự chặn `--resume` nếu code/prompt/config thay đổi).
+- **Dấu hiệu PHẢI DỪNG ngay khi chạy live:**
+  - Tỷ lệ `fallback_error` tăng cao bất thường hoặc liên tục có cảnh báo `schema_violation`.
+  - Upstream trả **HTTP `400`** từ `toolConfig` (`mode: 'ANY' + allowedFunctionNames`): dừng chạy, đổi **`CHAT_FINAL_ANSWER_MODE=two_step`** trong `.env` (chuyển sang cơ chế 2 bước dùng `mode: 'AUTO'`, bước cuối chỉ truyền declaration `final_answer`, **không cần sửa code**) rồi chạy lại.
+  - Chạm `429` (`PerDay` / `PerMinute`) hoặc hết budget nội bộ: `eval-scope` tự dừng và lưu checkpoint trong `backend/scripts/.eval-state/`; chỉ dùng `--resume` sau khi quota hồi hoặc đổi sang key thuộc GCP Project khác còn hạn mức.
 
 > Chi tiết cấu hình Nginx mẫu, danh sách biến môi trường liên quan và checklist go-live xem tại [`docs/DEPLOYMENT.md`](file:///c:/Code/FA26/SDN302/ClinicBooking/docs/DEPLOYMENT.md).
 
