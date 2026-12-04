@@ -25,6 +25,7 @@ process.env.MONGO_URI = TEST_DB_URI;
 
 const chatbotService = require('../src/services/chatbot.service');
 const { circuitBreakers } = require('../src/services/gemini.client');
+const { setClock, createFakeClock, RealClock } = require('../src/services/clock.service');
 const { invalidateSpecialtiesCache, callGeminiDynamicTriageWithMeta, buildSystemInstruction } = require('../src/services/geminiTriage.service');
 const { selectPromptExamples, normalizeScopeText } = require('../src/services/chatbotScope.service');
 const scopeExamples = require('../src/data/scopeExamples.json');
@@ -353,98 +354,97 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
   });
 
   it('7. FEATURE_AI_RECEPTIONIST=true: Layer 1 greetings/unclear skip Gemini & UnansweredQuestion; screenshot reschedule finds real Friday slots when authenticated', async () => {
-    process.env.FEATURE_AI_RECEPTIONIST = 'true';
-    process.env.AI_PROCESSING_ENABLED = 'false';
+    setClock(createFakeClock('2026-12-03T10:00:00+07:00'));
+    try {
+      process.env.FEATURE_AI_RECEPTIONIST = 'true';
+      process.env.AI_PROCESSING_ENABLED = 'false';
 
-    const hiRec = await chatbotService.processChatMessage({ message: 'hi', sessionId: 'rec-hi-1' });
-    assert.equal(hiRec.intent, 'greeting');
-    assert.equal(hiRec.quickReplies.length, 4);
+      const hiRec = await chatbotService.processChatMessage({ message: 'hi', sessionId: 'rec-hi-1' });
+      assert.equal(hiRec.intent, 'greeting');
+      assert.equal(hiRec.quickReplies.length, 4);
 
-    const okRec = await chatbotService.processChatMessage({ message: 'ok', sessionId: 'rec-ok-1' });
-    assert.equal(okRec.intent, 'clarify_scope');
-    assert.equal(await UnansweredQuestion.countDocuments({}), 0);
+      const okRec = await chatbotService.processChatMessage({ message: 'ok', sessionId: 'rec-ok-1' });
+      assert.equal(okRec.intent, 'clarify_scope');
+      assert.equal(await UnansweredQuestion.countDocuments({}), 0);
 
-    // Guest reschedule gives helpful guidance with requiresLogin=true
-    const guestRec = await chatbotService.processChatMessage({
-      message: 'thứ 6 tôi bận thì có thể đổi lịch khác được k',
-      sessionId: 'rec-guest-resched',
-    });
-    assert.equal(guestRec.intent, 'reschedule_request');
-    assert.equal(guestRec.requiresLogin, true);
+      // Guest reschedule gives helpful guidance with requiresLogin=true
+      const guestRec = await chatbotService.processChatMessage({
+        message: 'thứ 6 tôi bận thì có thể đổi lịch khác được k',
+        sessionId: 'rec-guest-resched',
+      });
+      assert.equal(guestRec.intent, 'reschedule_request');
+      assert.equal(guestRec.requiresLogin, true);
 
-    // Authenticated patient with appointment gets real slots when AI receptionist is enabled
-    const passwordHash = await bcrypt.hash('Test@1234', 4);
-    const doctor = await User.create({
-      id: 710,
-      email: 'doctor.scope@example.com',
-      fullName: 'BS Scope Test',
-      role: ROLES.DOCTOR,
-      userType: ROLES.DOCTOR,
-      specialtyId: 1,
-      consultationFee: 200000,
-      password: passwordHash,
-      isEnable: true,
-    });
-    const patient = await User.create({
-      id: 711,
-      email: 'patient.scope@example.com',
-      fullName: 'Benh Nhan Scope',
-      role: ROLES.PATIENT,
-      userType: ROLES.PATIENT,
-      password: passwordHash,
-      isEnable: true,
-    });
+      // Authenticated patient with appointment gets real slots when AI receptionist is enabled
+      const passwordHash = await bcrypt.hash('Test@1234', 4);
+      const doctor = await User.create({
+        id: 710,
+        email: 'doctor.scope@example.com',
+        fullName: 'BS Scope Test',
+        role: ROLES.DOCTOR,
+        userType: ROLES.DOCTOR,
+        specialtyId: 1,
+        consultationFee: 200000,
+        password: passwordHash,
+        isEnable: true,
+      });
+      const patient = await User.create({
+        id: 711,
+        email: 'patient.scope@example.com',
+        fullName: 'Benh Nhan Scope',
+        role: ROLES.PATIENT,
+        userType: ROLES.PATIENT,
+        password: passwordHash,
+        isEnable: true,
+      });
 
-    const today = new Date();
-    // Pick next Friday in Asia/Ho_Chi_Minh (+7 days max ahead)
-    const targetFri = new Date(today.getTime());
-    do {
-      targetFri.setUTCDate(targetFri.getUTCDate() + 1);
-    } while (targetFri.getUTCDay() !== 5);
-    const friDate = targetFri.toISOString().slice(0, 10);
-    const monAfter = new Date(targetFri.getTime() + 86400000).toISOString().slice(0, 10);
+      const friDate = '2026-12-04';
+      const monAfter = '2026-12-07';
 
-    const oldShift = await DoctorShift.create({
-      id: 7101,
-      doctorId: doctor.id,
-      date: monAfter,
-      shift: 'MORNING',
-      startTime: '08:00',
-      endTime: '11:30',
-      status: 'ACTIVE',
-      slots: [{ id: 1, slotNumber: 1, startTime: '09:00', endTime: '09:30', status: 'BOOKED', bookingRef: 'OFFSCP01' }],
-    });
-    await DoctorShift.create({
-      id: 7102,
-      doctorId: doctor.id,
-      date: friDate,
-      shift: 'AFTERNOON',
-      startTime: '13:30',
-      endTime: '17:00',
-      status: 'ACTIVE',
-      slots: [{ id: 1, slotNumber: 1, startTime: '14:00', endTime: '14:30', status: 'AVAILABLE' }],
-    });
-    await Appointment.create({
-      id: 71001,
-      appointmentNo: 'OFFSCP01',
-      patientId: patient.id,
-      doctorId: doctor.id,
-      specialtyId: 1,
-      shiftId: oldShift.id,
-      slotIds: [1],
-      appointmentDate: monAfter,
-      appointmentTime: '09:00',
-      status: APPOINTMENT_STATUSES.CONFIRMED,
-    });
+      const oldShift = await DoctorShift.create({
+        id: 7101,
+        doctorId: doctor.id,
+        date: monAfter,
+        shift: 'MORNING',
+        startTime: '08:00',
+        endTime: '11:30',
+        status: 'ACTIVE',
+        slots: [{ id: 1, slotNumber: 1, startTime: '09:00', endTime: '09:30', status: 'BOOKED', bookingRef: 'OFFSCP01' }],
+      });
+      await DoctorShift.create({
+        id: 7102,
+        doctorId: doctor.id,
+        date: friDate,
+        shift: 'AFTERNOON',
+        startTime: '13:30',
+        endTime: '17:00',
+        status: 'ACTIVE',
+        slots: [{ id: 1, slotNumber: 1, startTime: '14:00', endTime: '14:30', status: 'AVAILABLE' }],
+      });
+      await Appointment.create({
+        id: 71001,
+        appointmentNo: 'OFFSCP01',
+        patientId: patient.id,
+        doctorId: doctor.id,
+        specialtyId: 1,
+        shiftId: oldShift.id,
+        slotIds: [1],
+        appointmentDate: monAfter,
+        appointmentTime: '09:00',
+        status: APPOINTMENT_STATUSES.CONFIRMED,
+      });
 
-    const authRec = await chatbotService.processChatMessage({
-      message: 'thứ 6 tôi bận thì có thể đổi lịch khác được k',
-      sessionId: 'rec-auth-resched',
-      user: patient,
-    });
-    assert.equal(authRec.intent, 'reschedule_slot_options');
-    assert.ok(Array.isArray(authRec.slotOptions) && authRec.slotOptions.length >= 1);
-    assert.equal(authRec.slotOptions[0].date, friDate);
+      const authRec = await chatbotService.processChatMessage({
+        message: 'thứ 6 tôi bận thì có thể đổi lịch khác được k',
+        sessionId: 'rec-auth-resched',
+        user: patient,
+      });
+      assert.equal(authRec.intent, 'reschedule_slot_options');
+      assert.ok(Array.isArray(authRec.slotOptions) && authRec.slotOptions.length >= 1);
+      assert.equal(authRec.slotOptions[0].date, friDate);
+    } finally {
+      setClock(new RealClock());
+    }
   });
 
   it('8. scopeExamples.json has >= 60 balanced samples and selectPromptExamples returns 20-30 keyword-matched samples', () => {

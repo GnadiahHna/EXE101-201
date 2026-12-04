@@ -82,7 +82,7 @@ describe('Fallback Specific Schedule/Time, Budget vs Google Quota Telemetry, Eva
   after(async () => {
     setUsageNamespace(null);
     delete process.env.AI_USAGE_NAMESPACE;
-    setClock(RealClock);
+    setClock(new RealClock());
     global.fetch = realFetch;
     if (server) {
       await new Promise((resolve) => server.close(resolve));
