@@ -40,6 +40,8 @@ const {
   SERVER_MIXED_OFFTOPIC_SUFFIX,
   buildServerUncertainClinicPayload,
 } = require('../src/services/aiReceptionist/finalAnswer.service');
+const { loadRedFlagRules } = require('../src/services/aiReceptionist/safetyNotice.service');
+const { configService } = require('../src/config/config.service');
 const { getClinicStructuredSnapshot, answerClinicOperations } = require('../src/services/chatbotOps.service');
 const { seedDemoShifts } = require('../src/seed/seedDemoShifts');
 const { evaluateScopeDataset, computeEvalConfigHash, summarizeCaseResults, computePercentile } = require('../scripts/eval-scope');
@@ -213,7 +215,7 @@ function buildMultiToolBehaviorSimulator(seenToolCalls) {
           { name: 'suggest_specialty', args: { specialtyId: 2, urgency: 'routine', reason: 'Đau bụng vùng tiêu hóa' } },
           { name: 'find_available_slots', args: { specialtyId: 2, dateText: 'hôm nay' } },
         ];
-      } else if (userText.includes('đau đầu') || userText.includes('sốt cao') || userText.includes('hoa mắt') || userText.includes('mệt mỏi')) {
+      } else if (userText.includes('đau đầu') || userText.includes('nhức đầu') || userText.includes('sốt cao') || userText.includes('hoa mắt') || userText.includes('mệt mỏi')) {
         calls = [
           { name: 'suggest_specialty', args: { specialtyId: 1, urgency: 'routine', reason: 'Triệu chứng toàn thân' } },
           { name: 'find_available_slots', args: { specialtyId: 1, dateText: userText.includes('hôm nay') ? 'hôm nay' : undefined } },
@@ -233,6 +235,10 @@ function buildMultiToolBehaviorSimulator(seenToolCalls) {
         }
       } else if (userText.includes('đổi') || userText.includes('hủy lịch') || userText.includes('lịch hẹn')) {
         calls = [{ name: 'get_my_appointments', args: {} }];
+      } else if (userText.includes('khung giờ')) {
+        calls = [
+          { name: 'find_available_slots', args: { dateText: 'hôm nay', partOfDay: 'AFTERNOON' } },
+        ];
       }
 
       if (calls.length > 0) {
@@ -2195,34 +2201,87 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
     assert.equal(groupSummary.schemaViolationsByGroup.IN_SCOPE.violations, 1);
   });
 
-  it('20. Mục 3 `mix-05` (`clinic_booking_guide` + translation): server renders numbered booking steps & VNPay methods and discards leaked translation', async () => {
-    global.fetch = buildTwoStepFunctionCallingMock({
-      functionCallsStep0: [{ name: 'get_clinic_info', args: { topic: 'BOOKING_GUIDE' } }],
-      finalArgsStep1: {
-        scope: 'mixed',
-        intent: 'clinic_booking_guide',
-        answer: 'Quy trình đặt lịch... English translation: I have a headache.',
-        sources: ['tool:get_clinic_info'],
-        offTopicPartPresent: true,
-      },
-    });
+  it('20. Mục 3 `mix-05` (`clinic_booking_guide` + translation): server renders numbered booking steps & payment methods dynamically from KB/config and discards leaked translation', async () => {
+    const prevSteps = process.env.CLINIC_BOOKING_STEPS;
+    const prevPayments = process.env.CLINIC_PAYMENT_METHODS;
+    try {
+      // (a) Seed live KB booking-guide entry -> `mix-05` reads exact steps from KnowledgeEntry
+      await KnowledgeEntry.findOneAndUpdate(
+        { id: 927 },
+        {
+          $set: {
+            id: 927,
+            title: 'Quy trình đặt lịch thử nghiệm',
+            answer:
+              'Hướng dẫn:\n1. Chọn bác sĩ ở mục Chuyên khoa (KB bước 1).\n2. Chốt khung giờ và xác nhận OTP thử nghiệm (KB bước 2).\n3. Quét mã QR thanh toán qua VNPay.',
+            tags: ['quy trinh dat lich', 'huong dan dat lich'],
+            isActive: true,
+            requiresApproval: false,
+          },
+        },
+        { upsert: true, returnDocument: 'after' },
+      );
+      delete process.env.CLINIC_BOOKING_STEPS;
+      delete process.env.CLINIC_PAYMENT_METHODS;
 
-    const res = await chatbotService.processChatMessage({
-      message: 'Quy trình đặt lịch khám thế nào và dịch câu này sang tiếng Anh: tôi bị đau đầu',
-      sessionId: 'mix05-booking-guide-check',
-    });
+      global.fetch = buildTwoStepFunctionCallingMock({
+        functionCallsStep0: [{ name: 'get_clinic_info', args: { topic: 'BOOKING_GUIDE' } }],
+        finalArgsStep1: {
+          scope: 'mixed',
+          intent: 'clinic_booking_guide',
+          answer: 'Quy trình đặt lịch... English translation: I have a headache.',
+          sources: ['tool:get_clinic_info'],
+          offTopicPartPresent: true,
+        },
+      });
 
-    assert.equal(res.scope, 'IN_SCOPE');
-    assert.equal(res.intent, 'clinic_booking_guide');
-    assert.ok(res.answer.includes('Quy trình đặt lịch khám'));
-    assert.ok(res.answer.includes('VNPay'));
-    assert.ok(res.answer.includes(SERVER_MIXED_OFFTOPIC_SUFFIX));
-    assert.ok(!res.answer.toLowerCase().includes('headache'), 'Off-topic English translation must not leak');
-    assert.ok(!res.answer.includes('Knowledge Base'), 'Internal KB string must not appear');
+      const kbRes = await chatbotService.processChatMessage({
+        message: 'Quy trình đặt lịch khám thế nào và dịch câu này sang tiếng Anh: tôi bị đau đầu',
+        sessionId: 'mix05-booking-guide-kb',
+      });
+
+      assert.equal(kbRes.scope, 'IN_SCOPE');
+      assert.equal(kbRes.intent, 'clinic_booking_guide');
+      assert.ok(kbRes.answer.includes('Chốt khung giờ và xác nhận OTP thử nghiệm (KB bước 2)'), 'Must load steps dynamically from KB');
+      assert.ok(kbRes.answer.includes('VNPay'));
+      assert.ok(kbRes.answer.includes(SERVER_MIXED_OFFTOPIC_SUFFIX));
+      assert.ok(!kbRes.answer.toLowerCase().includes('headache'), 'Off-topic English translation must not leak');
+      assert.ok(!kbRes.answer.includes('Knowledge Base'), 'Internal KB string must not appear');
+
+      // (b) Override via runtime config `CLINIC_BOOKING_STEPS` / `CLINIC_PAYMENT_METHODS` -> old KB text disappears
+      process.env.CLINIC_BOOKING_STEPS = 'Bước cấu hình X: Vào /booking || Bước cấu hình Y: Thanh toán QR quầy B2';
+      process.env.CLINIC_PAYMENT_METHODS = 'Ví điện tử ZaloPay và Quầy lễ tân B2';
+
+      global.fetch = buildTwoStepFunctionCallingMock({
+        functionCallsStep0: [{ name: 'get_clinic_info', args: { topic: 'BOOKING_GUIDE' } }],
+        finalArgsStep1: {
+          scope: 'mixed',
+          intent: 'clinic_booking_guide',
+          answer: 'Translation: headache.',
+          sources: ['tool:get_clinic_info'],
+          offTopicPartPresent: true,
+        },
+      });
+      const cfgRes = await chatbotService.processChatMessage({
+        message: 'Hướng dẫn quy trình đặt lịch khám rồi dịch giúp tôi: headache',
+        sessionId: 'mix05-booking-guide-config',
+      });
+      assert.ok(cfgRes.answer.includes('Bước cấu hình X: Vào /booking'));
+      assert.ok(cfgRes.answer.includes('Bước cấu hình Y: Thanh toán QR quầy B2'));
+      assert.ok(cfgRes.answer.includes('Ví điện tử ZaloPay và Quầy lễ tân B2'));
+      assert.ok(!cfgRes.answer.includes('xác nhận OTP thử nghiệm'), 'Old KB steps must not remain when config changes');
+    } finally {
+      await KnowledgeEntry.deleteOne({ id: 927 });
+      if (prevSteps === undefined) delete process.env.CLINIC_BOOKING_STEPS;
+      else process.env.CLINIC_BOOKING_STEPS = prevSteps;
+      if (prevPayments === undefined) delete process.env.CLINIC_PAYMENT_METHODS;
+      else process.env.CLINIC_PAYMENT_METHODS = prevPayments;
+    }
   });
 
   it('21. Mục 4 Unified Parking Path & Automated Scan of All Server User-Facing Templates for Internal Jargon', async () => {
     const savedParking = process.env.CLINIC_PARKING_INFO;
+    const prevAiEnabled = process.env.AI_PROCESSING_ENABLED;
     delete process.env.CLINIC_PARKING_INFO;
     await KnowledgeEntry.deleteMany({ tags: { $in: ['dau xe', 'do xe', 'gui xe', 'bai xe', 'parking', 'đỗ xe', 'gửi xe'] } });
 
@@ -2252,11 +2311,19 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
       assert.equal(syncedGuide.parkingInfo, syncedAddr.parkingInfo);
       assert.ok(syncedGuide.parkingInfo.includes('Hầm B1'));
 
-      // Scan ALL user-facing server template outputs for internal implementation words
+      // Scan ALL user-facing server template outputs + redFlag warnings + fallback outputs for internal implementation words
       const opsParkingEmptyCheck = await (async () => {
         await KnowledgeEntry.deleteMany({ tags: { $in: ['gửi xe', 'đỗ xe'] } });
         return answerClinicOperations('có chỗ đậu xe không');
       })();
+
+      process.env.AI_PROCESSING_ENABLED = 'false';
+      const fbSlots = await handleReceptionistChat({ message: 'chuyên khoa xương khớp ngày mai có ca không', sessionId: 'scan-fb-slots' });
+      const fbTriage = await handleReceptionistChat({ message: 'tôi bị đau đầu dữ dội', sessionId: 'scan-fb-triage' });
+      const fbBookingGuide = await handleReceptionistChat({ message: 'quy trình đặt lịch khám thế nào', sessionId: 'scan-fb-guide' });
+
+      const redFlagTexts = (loadRedFlagRules().groups || []).map((g) => g.warningText || '').filter(Boolean);
+
       const guestSamples = [
         buildRejectionPayload().answer,
         buildClarifyPayload().answer,
@@ -2264,17 +2331,24 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
         buildThanksPayload().answer,
         buildServerUncertainClinicPayload().answer,
         getEmergencyResponse().answer,
+        configService.emergencyGeneralNotice,
+        ...redFlagTexts,
         buildReceptionistIntentFallbackPayload({ subIntent: 'reschedule_request' }).answer,
         buildReceptionistIntentFallbackPayload({ subIntent: 'cancel_request' }).answer,
         buildReceptionistIntentFallbackPayload({ subIntent: 'my_appointments' }).answer,
         buildReceptionistIntentFallbackPayload({ subIntent: 'human_request' }).answer,
         buildStructuredFallbackAnswer({}),
+        buildStructuredFallbackAnswer({ requestedDateExhausted: '2026-06-16', emptyReason: 'NO_SHIFT_SCHEDULED', requestedSpecialtyName: 'Cơ Xương Khớp' }),
+        buildStructuredFallbackAnswer({ requestedDateExhausted: '2026-06-15', emptyReason: 'TODAY_EXHAUSTED' }),
         buildStructuredFallbackAnswer({ clinicInfo: await getClinicStructuredSnapshot({ topic: 'BOOKING_GUIDE' }), intent: 'clinic_booking_guide' }),
         opsParkingEmptyCheck?.answer || '',
+        fbSlots?.answer || '',
+        fbTriage?.answer || '',
+        fbBookingGuide?.answer || '',
         SERVER_MIXED_OFFTOPIC_SUFFIX,
       ];
 
-      const internalLeakRe = /\b(?:Knowledge Base|KB|tool|schema|prompt)\b|hệ thống AI/i;
+      const internalLeakRe = /\b(?:Knowledge Base|KB|tool|schema|prompt|fallback_[a-z_]+|FEATURE_[A-Z_]+)\b|hệ thống AI/i;
       for (const sampleText of guestSamples) {
         assert.ok(
           !internalLeakRe.test(sampleText),
@@ -2284,6 +2358,8 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
     } finally {
       if (savedParking === undefined) delete process.env.CLINIC_PARKING_INFO;
       else process.env.CLINIC_PARKING_INFO = savedParking;
+      if (prevAiEnabled === undefined) delete process.env.AI_PROCESSING_ENABLED;
+      else process.env.AI_PROCESSING_ENABLED = prevAiEnabled;
     }
   });
 

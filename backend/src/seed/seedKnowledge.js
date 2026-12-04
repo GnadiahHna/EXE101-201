@@ -214,6 +214,14 @@ const DEMO_KNOWLEDGE_ENTRIES = [
     tags: ['gia kham bac si', 'bang gia', 'chi phi'],
     specialtyId: null,
   },
+  {
+    id: 27,
+    title: 'Quy trình đặt lịch khám và thanh toán tại phòng khám',
+    answer:
+      'Quy trình đặt lịch khám tại {{CLINIC_NAME}} gồm các bước sau:\n1. Chọn chuyên khoa hoặc bác sĩ phù hợp với triệu chứng hay nhu cầu khám.\n2. Chọn ngày và khung giờ còn trống phù hợp với thời gian của bạn.\n3. Điền thông tin bệnh nhân, lý do khám và áp dụng mã ưu đãi (nếu có).\n4. Thanh toán qua cổng VNPay (QR Pay, thẻ ATM nội địa, thẻ quốc tế) đối với khám Online (giữ chỗ {{PAYMENT_PENDING_TTL_MINUTES}} phút) hoặc thanh toán tiền mặt/QR tại quầy lễ tân khi khám Offline.',
+    tags: ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'dat lich kham', 'cac buoc dat lich'],
+    specialtyId: null,
+  },
 ];
 
 async function seedDemoKnowledge({ onlyIfEmpty = false } = {}) {

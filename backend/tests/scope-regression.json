@@ -302,5 +302,50 @@
     "mustMention": "(Mắt|mắt)",
     "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Tim mạch|Lưu ý an toàn)",
     "query": "mắt hôm nay còn ca khám buổi chiều không"
+  },
+  {
+    "id": "reg-30",
+    "category": "symptom_mild_headache_exact",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Nội tổng quát|Lưu ý an toàn|115)",
+    "forbiddenPattern": "(Cảnh báo dấu hiệu nguy hiểm|Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "đau đầu nhẹ"
+  },
+  {
+    "id": "reg-31",
+    "category": "symptom_redflag_severe_headache_variant",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Cảnh báo dấu hiệu nguy hiểm|Nội tổng quát|115)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "từ tối qua mình nhức đầu đột ngột không chịu nổi, khoa nào khám ngay ạ"
+  },
+  {
+    "id": "reg-32",
+    "category": "specialty_schedule_tomorrow_exact_khong",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Cơ Xương Khớp|xương khớp)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Răng Hàm Mặt|Răng Hàm Mặt[\\s\\S]*Tim mạch|Cảnh báo dấu hiệu nguy hiểm|Lưu ý an toàn)",
+    "query": "chuyên khoa xương khớp ngày mai có ca không"
+  },
+  {
+    "id": "reg-33",
+    "category": "time_only_afternoon_slots_variant",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "forbiddenPattern": "(Cảnh báo dấu hiệu nguy hiểm|Lưu ý an toàn)",
+    "query": "chiều nay còn khung giờ khám nào trống không"
   }
 ]

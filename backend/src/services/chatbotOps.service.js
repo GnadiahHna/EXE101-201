@@ -111,15 +111,40 @@ async function getSpecialtiesData() {
   }));
 }
 
+const DEFAULT_BOOKING_STEPS = [
+  'Chọn chuyên khoa hoặc bác sĩ theo triệu chứng hay nhu cầu khám.',
+  'Chọn ngày và khung giờ còn trống phù hợp.',
+  'Điền thông tin bệnh nhân, lý do khám và mã ưu đãi (nếu có).',
+  'Thanh toán qua cổng VNPay (QR Pay, thẻ nội địa/quốc tế) khi đặt khám Online hoặc tại quầy lễ tân khi khám Offline.',
+];
+
+const DEFAULT_PAYMENT_METHODS = [
+  'VNPay (QR Pay, ATM nội địa, thẻ quốc tế)',
+  'Tiền mặt / QR tại quầy lễ tân',
+];
+
+function extractBookingStepsFromText(renderedText = '') {
+  const lines = String(renderedText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const numbered = [];
+  for (const line of lines) {
+    const match = /^\d+[.)]\s*(.+)$/.exec(line);
+    if (match && match[1]) {
+      numbered.push(match[1].trim());
+    }
+  }
+  if (numbered.length > 0) return numbered;
+  return lines.slice(0, 6);
+}
+
 function getBookingGuideData() {
+  const cfgSteps = configService.clinicBookingSteps;
+  const cfgPayments = configService.clinicPaymentMethods;
   return {
-    steps: [
-      'Chọn chuyên khoa hoặc bác sĩ theo triệu chứng hay nhu cầu khám.',
-      'Chọn ngày và khung giờ (slot) còn trống phù hợp.',
-      'Điền thông tin bệnh nhân, lý do khám và mã voucher (nếu có).',
-      'Thanh toán linh hoạt qua VNPay (QR Pay, thẻ nội địa/quốc tế) đối với khám Online hoặc thanh toán tại quầy lễ tân khi khám Offline.',
-    ],
-    paymentMethods: ['VNPay (QR Pay, ATM nội địa, thẻ quốc tế)', 'Tiền mặt / QR tại quầy lễ tân'],
+    steps: cfgSteps.length > 0 ? cfgSteps : [...DEFAULT_BOOKING_STEPS],
+    paymentMethods: cfgPayments.length > 0 ? cfgPayments : [...DEFAULT_PAYMENT_METHODS],
     policy: {
       cancelMinHours: configService.cancelMinHours || 24,
       maxPatientReschedules: configService.maxPatientReschedules || 2,
@@ -132,16 +157,72 @@ function getBookingGuideData() {
 }
 
 /**
+ * Resolve booking steps & payment info dynamically from runtime config (`CLINIC_BOOKING_STEPS`,
+ * `CLINIC_PAYMENT_METHODS`) or active DB KB entries before falling back to defaults.
+ */
+async function resolveDynamicBookingGuide() {
+  const base = getBookingGuideData();
+  let steps = base.steps;
+  let paymentMethods = base.paymentMethods;
+  let stepsSource = configService.clinicBookingSteps.length > 0 ? 'config' : 'default';
+  let bookingGuideKbId = null;
+
+  if (configService.clinicBookingSteps.length === 0) {
+    const guideKb = await KnowledgeEntry.findOne({
+      isActive: true,
+      requiresApproval: { $ne: true },
+      tags: { $in: ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'cac buoc dat lich'] },
+    })
+      .select('id answer')
+      .sort({ id: 1 })
+      .lean();
+
+    if (guideKb?.answer) {
+      const renderedGuide = renderTemplate(guideKb.answer);
+      const parsedSteps = extractBookingStepsFromText(renderedGuide);
+      if (parsedSteps.length > 0) {
+        steps = parsedSteps;
+        stepsSource = 'kb';
+        bookingGuideKbId = guideKb.id;
+      }
+    }
+  }
+
+  if (configService.clinicPaymentMethods.length === 0) {
+    const payKb = await KnowledgeEntry.findOne({
+      isActive: true,
+      requiresApproval: { $ne: true },
+      tags: { $in: ['vnpay', 'hinh thuc thanh toan', 'thanh toan'] },
+    })
+      .select('id answer')
+      .sort({ id: 1 })
+      .lean();
+
+    if (payKb?.answer) {
+      paymentMethods = [renderTemplate(payKb.answer)];
+    }
+  }
+
+  return {
+    steps,
+    paymentMethods,
+    policy: base.policy,
+    stepsSource,
+    bookingGuideKbId,
+  };
+}
+
+/**
  * Structured operational data provider shared across LLM tools and deterministic fallback.
  */
 async function getClinicStructuredSnapshot({ topic = 'ALL' } = {}) {
   const normalizedTopic = String(topic || 'ALL').toUpperCase();
   const hours = getClinicHoursData();
   const address = getClinicAddressData();
-  const guide = getBookingGuideData();
 
-  const [parkingInfo, pricing, vouchersData, specialties] = await Promise.all([
+  const [parkingInfo, guide, pricing, vouchersData, specialties] = await Promise.all([
     resolveDynamicParkingInfo(),
+    resolveDynamicBookingGuide(),
     ['ALL', 'PRICING', 'DOCTORS'].includes(normalizedTopic) ? getClinicPricingData() : null,
     ['ALL', 'VOUCHERS'].includes(normalizedTopic) ? getActiveVouchersData() : null,
     ['ALL', 'SPECIALTIES', 'DOCTORS'].includes(normalizedTopic) ? getSpecialtiesData() : null,
@@ -170,7 +251,13 @@ async function getClinicStructuredSnapshot({ topic = 'ALL' } = {}) {
     ...(specialties ? { specialties } : {}),
     bookingSteps: guide.steps,
     paymentMethods: guide.paymentMethods,
+    bookingGuideSource: guide.stepsSource,
+    ...(bookingGuideKbIdField(guide)),
   };
+}
+
+function bookingGuideKbIdField(guide) {
+  return guide?.bookingGuideKbId ? { bookingGuideKbId: guide.bookingGuideKbId } : {};
 }
 
 /**
@@ -283,13 +370,16 @@ async function answerClinicOperations(
 
   // 6. Quy trình đặt lịch và thanh toán
   if (matchesWordBoundary(expandedText, ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'thanh toan nhu the nao', 'hinh thuc thanh toan'])) {
+    const guide = await resolveDynamicBookingGuide();
+    const stepLines = guide.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n');
+    const paymentLine = guide.paymentMethods.join('; ');
     return {
       urgency: 'info',
       intent: 'clinic_booking_guide',
       specialtyId: null,
       suggestedSlots: [],
       actions: [{ type: 'NAVIGATE', label: 'Bắt đầu đặt lịch', value: '/booking' }],
-      answer: `📋 **Quy trình đặt lịch & thanh toán:**\n\n1. **Chọn chuyên khoa & bác sĩ**: Tìm kiếm theo triệu chứng hoặc bác sĩ mong muốn.\n2. **Chọn ngày & khung giờ**: Chọn slot khám còn trống phù hợp với thời gian của bạn.\n3. **Điền thông tin bệnh nhân**: Họ tên, ngày sinh, lý do khám và áp dụng mã giảm giá (nếu có).\n4. **Thanh toán linh hoạt**: Hỗ trợ thanh toán online qua cổng VNPay (QR Pay, thẻ ngân hàng, ví điện tử) hoặc thanh toán tại quầy lễ tân khi đến khám.`,
+      answer: `📋 **Quy trình đặt lịch & thanh toán:**\n\n${stepLines}\n\n💳 **Hình thức thanh toán:** ${paymentLine}.`,
     };
   }
 
@@ -303,6 +393,8 @@ module.exports = {
   getActiveVouchersData,
   getSpecialtiesData,
   getBookingGuideData,
+  resolveDynamicBookingGuide,
+  resolveDynamicParkingInfo,
   getClinicStructuredSnapshot,
   answerClinicOperations,
 };

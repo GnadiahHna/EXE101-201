@@ -378,6 +378,24 @@ class ConfigService {
     return this.getString('CLINIC_PARKING_INFO', '');
   }
 
+  get clinicBookingSteps() {
+    const raw = this.getString('CLINIC_BOOKING_STEPS', '');
+    if (!raw) return [];
+    return raw
+      .split(/\s*\|\|\s*|\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  get clinicPaymentMethods() {
+    const raw = this.getString('CLINIC_PAYMENT_METHODS', '');
+    if (!raw) return [];
+    return raw
+      .split(/\s*\|\|\s*|\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
   get clinicWebsiteDomain() {
     return this.getString('CLINIC_WEBSITE_DOMAIN', 'nanoclinic.vn').toLowerCase();
   }
@@ -536,6 +554,8 @@ class ConfigService {
       clinicHotline: this.clinicHotline,
       clinicOpenHours: this.clinicOpenHours,
       clinicParkingInfo: this.clinicParkingInfo,
+      clinicBookingSteps: this.clinicBookingSteps,
+      clinicPaymentMethods: this.clinicPaymentMethods,
       clinicWebsiteDomain: this.clinicWebsiteDomain,
       chatLlmFirst: this.chatLlmFirst,
       chatFinalAnswerMode: this.chatFinalAnswerMode,

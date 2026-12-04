@@ -826,7 +826,7 @@ async function runDeterministicFallback({
  * or deterministic server templates so free-form LLM text can never leak off-topic content
  * (e.g. code, integrals, poems, drug dosages, legal/financial prose).
  */
-function buildMixedServerPayload({ collector, finalIntent, isAuthenticatedPatient, user }) {
+async function buildMixedServerPayload({ collector, finalIntent, isAuthenticatedPatient, user }) {
   if (collector.pendingAction || collector.handoffTicket) {
     return {
       answer: buildStructuredFallbackAnswer({
@@ -866,8 +866,10 @@ function buildMixedServerPayload({ collector, finalIntent, isAuthenticatedPatien
   }
 
   if (finalIntent === 'clinic_booking_guide') {
+    const { getClinicStructuredSnapshot } = require('../chatbotOps.service');
+    const dynamicGuideSnapshot = await getClinicStructuredSnapshot({ topic: 'BOOKING_GUIDE' });
     return {
-      answer: buildStructuredFallbackAnswer({ intent: 'clinic_booking_guide' }),
+      answer: buildStructuredFallbackAnswer({ intent: 'clinic_booking_guide', clinicInfo: dynamicGuideSnapshot }),
       actions: [{ type: 'NAVIGATE', label: 'Đặt lịch khám', value: '/booking' }],
     };
   }
@@ -1515,7 +1517,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
 
     if (!uncertainClinicFallback && !serverEnforcedSlotAnswer) {
       if (mixedHandled) {
-        const mixedBuilt = buildMixedServerPayload({
+        const mixedBuilt = await buildMixedServerPayload({
           collector,
           finalIntent,
           isAuthenticatedPatient,

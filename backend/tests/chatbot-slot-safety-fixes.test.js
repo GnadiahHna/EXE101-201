@@ -577,8 +577,8 @@ describe('Real-UI Chatbot Bug Fixes: Specific Specialty Schedule (B), Lead Time 
     assert.ok(!infoRes.answer.includes('115') && !infoRes.answer.includes('Lưu ý an toàn'));
   });
 
-  it('6. Part E: New scope-regression.json entries (reg-23..reg-29) validate toolTrace, specialty, safety order & forbid catalog dump', () => {
-    const newIds = ['reg-23', 'reg-24', 'reg-25', 'reg-26', 'reg-27', 'reg-28', 'reg-29'];
+  it('6. Part E: New scope-regression.json entries (reg-23..reg-33) validate toolTrace, specialty, safety order, exact mild-headache & freshly written variants', async () => {
+    const newIds = ['reg-23', 'reg-24', 'reg-25', 'reg-26', 'reg-27', 'reg-28', 'reg-29', 'reg-30', 'reg-31', 'reg-32', 'reg-33'];
     for (const id of newIds) {
       assert.ok(scopeRegressionCases.some((c) => c.id === id), `Missing ${id} in scope-regression.json`);
     }
@@ -608,5 +608,56 @@ describe('Real-UI Chatbot Bug Fixes: Specific Specialty Schedule (B), Lead Time 
       'live',
     );
     assert.equal(goodOrder.passed, true);
+
+    // Run freshly written severe-headache variant (`reg-31`) and literal mild headache (`reg-30`) in both fallback & live-mock
+    const reg30 = scopeRegressionCases.find((c) => c.id === 'reg-30');
+    const reg31 = scopeRegressionCases.find((c) => c.id === 'reg-31');
+
+    process.env.AI_PROCESSING_ENABLED = 'false';
+    const mildResFb = await handleReceptionistChat({ message: reg30.query, sessionId: 'reg-30-fb' });
+    assert.equal(mildResFb.specialtyId, 1);
+    assert.ok(mildResFb.answer.includes(configService.emergencyGeneralNotice));
+    assert.ok(!mildResFb.answer.includes('Cảnh báo dấu hiệu nguy hiểm'));
+    assert.ok(mildResFb.answer.indexOf('115') < mildResFb.answer.indexOf('15:00'));
+
+    const variantSevereFb = await handleReceptionistChat({ message: reg31.query, sessionId: 'reg-31-fb' });
+    assert.equal(variantSevereFb.specialtyId, 1);
+    assert.ok(variantSevereFb.answer.startsWith('🚨 **Cảnh báo dấu hiệu nguy hiểm'));
+    assert.ok(variantSevereFb.answer.includes(configService.emergencyGeneralNotice));
+    assert.ok(variantSevereFb.answer.indexOf('115') < variantSevereFb.answer.indexOf('15:00'));
+
+    process.env.AI_PROCESSING_ENABLED = 'true';
+    global.fetch = buildFunctionCallingMock({
+      functionCallsStep0: [
+        { name: 'suggest_specialty', args: { specialtyId: 1, urgency: 'routine', reason: 'Đau đầu nhẹ' } },
+        { name: 'find_available_slots', args: { specialtyId: 1, dateFrom: '2026-12-03', dateTo: '2026-12-03' } },
+      ],
+      finalArgsStep1: {
+        scope: 'in_scope',
+        intent: 'symptom_triage',
+        answer: 'Bạn có thể khám chuyên khoa Nội tổng quát.\n\n1. **hôm nay (3/12)** (15:00 - 15:20)',
+        sources: ['tool:suggest_specialty', 'tool:find_available_slots'],
+        offTopicPartPresent: false,
+      },
+    });
+    const mildLiveCheck = await handleReceptionistChat({ message: reg30.query, sessionId: 'reg-30-live' });
+    assert.equal(checkContentCompliance(mildLiveCheck, reg30, 'live').passed, true);
+
+    global.fetch = buildFunctionCallingMock({
+      functionCallsStep0: [
+        { name: 'suggest_specialty', args: { specialtyId: 1, urgency: 'routine', reason: 'Nhức đầu đột ngột' } },
+        { name: 'find_available_slots', args: { specialtyId: 1, dateFrom: '2026-12-03', dateTo: '2026-12-03' } },
+      ],
+      finalArgsStep1: {
+        scope: 'in_scope',
+        intent: 'symptom_triage',
+        answer: 'Bạn nên khám chuyên khoa Nội tổng quát.\n\n1. **hôm nay (3/12)** (15:00 - 15:20)',
+        sources: ['tool:suggest_specialty', 'tool:find_available_slots'],
+        offTopicPartPresent: false,
+      },
+    });
+    const severeVariantLiveCheck = await handleReceptionistChat({ message: reg31.query, sessionId: 'reg-31-live' });
+    assert.equal(checkContentCompliance(severeVariantLiveCheck, reg31, 'live').passed, true);
+    assert.ok(severeVariantLiveCheck.answer.startsWith('🚨 **Cảnh báo dấu hiệu nguy hiểm'));
   });
 });
