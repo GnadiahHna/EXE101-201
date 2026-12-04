@@ -7,7 +7,10 @@ const { toClinicDateString, parseClinicDateTimeToUtc } = require('../../utils/ti
 const { clock } = require('../clock.service');
 
 function buildNewExpiry(minutes) {
-  return new Date(clock.now().getTime() + minutes * 60 * 1000);
+  // MongoDB's background TTL monitor checks `expiresAt` against real wall clock time.
+  // Clamping to at least `Date.now()` prevents tests using historical FakeClocks (e.g. 2026-06-15)
+  // from having active ChatSession documents swept mid-turn by `mongod`.
+  return new Date(Math.max(clock.now().getTime(), Date.now()) + minutes * 60 * 1000);
 }
 
 /**
