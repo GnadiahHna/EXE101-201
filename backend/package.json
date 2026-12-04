@@ -13,6 +13,7 @@
     "seed:demo-shifts": "node src/seed/seedDemoShifts.js",
     "eval:chat": "node scripts/eval-chatbot.js",
     "eval:scope": "node scripts/eval-scope.js",
+    "ai-usage:reset-today": "node scripts/resetAiUsageToday.js",
     "import:doctor-data": "node scripts/import-doctors-from-dump.js",
     "import:doctors": "node scripts/import-doctors-from-dump.js",
     "test": "node --require ./tests/hermetic.setup.js --test --test-concurrency=4 --test-timeout=120000 tests/*.test.js",

@@ -27,7 +27,7 @@ const { execFileSync } = require('child_process');
 const { connectDB, disconnectDB } = require('../src/config/db');
 const { configService } = require('../src/config/config.service');
 const chatbotService = require('../src/services/chatbot.service');
-const { setEvalKeyMode } = require('../src/services/gemini.client');
+const { setEvalKeyMode, setUsageNamespace } = require('../src/services/gemini.client');
 const { invalidateSpecialtiesCache } = require('../src/services/geminiTriage.service');
 const { Specialty } = require('../src/models');
 
@@ -898,14 +898,21 @@ async function evaluateScopeDataset({
   const prevApiKey = process.env.GEMINI_API_KEY;
   const prevModels = process.env.GEMINI_MODELS;
   const prevRecBudget = process.env.AI_RECEPTIONIST_DAILY_BUDGET;
+  const prevChatBudget = process.env.CHAT_DAILY_BUDGET;
+  const prevUsageNs = process.env.AI_USAGE_NAMESPACE;
 
   const { AiUsage, ChatSession } = require('../src/models');
-  const mockBaselineUsage = mode === 'mock' ? await AiUsage.find({}).lean().catch(() => null) : null;
+  const evalScopeFilter = { $or: [{ namespace: 'eval' }, { key: /^eval:/ }, { purpose: /^eval:/ }] };
+  const mockBaselineEvalUsage = mode === 'mock' ? await AiUsage.find(evalScopeFilter).lean().catch(() => null) : null;
   const evalRunId = crypto.randomBytes(4).toString('hex');
   const createdSessionIds = [];
+  const evalDailyBudget = Math.max(configService.aiEvalDailyBudget || 10000, Number(prevRecBudget || 150));
 
+  process.env.AI_USAGE_NAMESPACE = 'eval';
+  setUsageNamespace('eval');
   process.env.FEATURE_AI_RECEPTIONIST = 'false';
-  process.env.AI_RECEPTIONIST_DAILY_BUDGET = String(Math.max(10000, Number(prevRecBudget || 150)));
+  process.env.AI_RECEPTIONIST_DAILY_BUDGET = String(evalDailyBudget);
+  process.env.CHAT_DAILY_BUDGET = String(Math.max(evalDailyBudget, Number(prevChatBudget || 200)));
 
   if (mode === 'mock') {
     setEvalKeyMode(false);
@@ -1069,14 +1076,17 @@ async function evaluateScopeDataset({
     if (createdSessionIds.length > 0) {
       await ChatSession.deleteMany({ sessionId: { $in: createdSessionIds } }).catch(() => {});
     }
-    if (mode === 'mock' && Array.isArray(mockBaselineUsage)) {
-      await AiUsage.deleteMany({}).catch(() => {});
-      if (mockBaselineUsage.length > 0) {
-        await AiUsage.insertMany(mockBaselineUsage).catch(() => {});
+    if (mode === 'mock' && Array.isArray(mockBaselineEvalUsage)) {
+      await AiUsage.deleteMany(evalScopeFilter).catch(() => {});
+      if (mockBaselineEvalUsage.length > 0) {
+        await AiUsage.insertMany(mockBaselineEvalUsage).catch(() => {});
       }
     }
+    setUsageNamespace(null);
     setEvalKeyMode(false);
     global.fetch = originalFetch;
+    if (prevUsageNs === undefined) delete process.env.AI_USAGE_NAMESPACE;
+    else process.env.AI_USAGE_NAMESPACE = prevUsageNs;
     if (prevAi === undefined) delete process.env.AI_PROCESSING_ENABLED;
     else process.env.AI_PROCESSING_ENABLED = prevAi;
     if (prevFeature === undefined) delete process.env.FEATURE_AI_RECEPTIONIST;
@@ -1087,6 +1097,8 @@ async function evaluateScopeDataset({
     else process.env.GEMINI_MODELS = prevModels;
     if (prevRecBudget === undefined) delete process.env.AI_RECEPTIONIST_DAILY_BUDGET;
     else process.env.AI_RECEPTIONIST_DAILY_BUDGET = prevRecBudget;
+    if (prevChatBudget === undefined) delete process.env.CHAT_DAILY_BUDGET;
+    else process.env.CHAT_DAILY_BUDGET = prevChatBudget;
   }
 
   const configChangedMidRun = startConfigHash !== endConfigHash;
@@ -1125,6 +1137,7 @@ async function evaluateScopeDataset({
   const fullReportPayload = {
     datasetName,
     mode,
+    usageNamespace: 'eval',
     generatedAt: new Date().toISOString(),
     gitHead: endGit.gitHead,
     gitHeadStart: startGit.gitHead,
