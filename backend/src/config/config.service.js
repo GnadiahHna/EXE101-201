@@ -426,6 +426,17 @@ class ConfigService {
     return this.getNumber('AI_RECEPTIONIST_DAILY_BUDGET', 150);
   }
 
+  get aiUsageNamespace() {
+    const raw = this.getString('AI_USAGE_NAMESPACE', 'app')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '');
+    return raw || 'app';
+  }
+
+  get aiEvalDailyBudget() {
+    return this.getNumber('AI_EVAL_DAILY_BUDGET', 10000);
+  }
+
   get chatMaxActionsPerDay() {
     return this.getNumber('CHAT_MAX_ACTIONS_PER_DAY', 5);
   }
@@ -536,6 +547,8 @@ class ConfigService {
       chatSemanticTopK: this.chatSemanticTopK,
       featureAiReceptionist: this.featureAiReceptionist,
       aiReceptionistDailyBudget: this.aiReceptionistDailyBudget,
+      aiUsageNamespace: this.aiUsageNamespace,
+      aiEvalDailyBudget: this.aiEvalDailyBudget,
       chatMaxActionsPerDay: this.chatMaxActionsPerDay,
       maxPatientReschedules: this.maxPatientReschedules,
       chatSessionTtlMinutes: this.chatSessionTtlMinutes,

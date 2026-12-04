@@ -6,7 +6,7 @@ const { removeVietnameseTones, matchesWordBoundary, redactPII } = require('../..
 const { toClinicDateString, toClinicTimeString } = require('../../utils/timezone');
 const { parseViDateExpression } = require('../../utils/viDateParser');
 const { clock } = require('../clock.service');
-const { generateWithTools, getLastGeminiFailureSource } = require('../gemini.client');
+const { generateWithTools, getLastGeminiFailureSource, getLastGeminiFailureDetails } = require('../gemini.client');
 const { getCachedSpecialties } = require('../geminiTriage.service');
 const logger = require('../../utils/logger');
 
@@ -68,6 +68,20 @@ function buildEphemeralSession(sessionId, user) {
   };
 }
 
+const RESTRICTED_MODE_NOTICE =
+  '*Lưu ý: Trợ lý AI hiện đang phản hồi ở chế độ hạn chế (dữ liệu được tra cứu trực tiếp từ hệ thống phòng khám).*';
+
+function classifyFallbackCategory(source) {
+  if (source === 'fallback_budget') return 'app_budget_exhausted';
+  if (source === 'fallback_quota_daily') return 'google_daily_quota_exhausted';
+  if (source === 'fallback_quota_rpm') return 'google_rpm_rate_limited';
+  if (source === 'fallback_disabled') return 'ai_disabled';
+  if (source === 'fallback_no_key') return 'missing_api_key';
+  if (source === 'fallback_circuit') return 'circuit_breaker_open';
+  if (source === 'fallback_error') return 'upstream_error';
+  return null;
+}
+
 function attachChatMeta(
   payload,
   {
@@ -88,9 +102,15 @@ function attachChatMeta(
     verifiedSources = null,
     fakeSourcesRemoved = null,
     mixedHandled = false,
+    quotaRetryAfterText = null,
   },
 ) {
   if (!payload || typeof payload !== 'object') return payload;
+
+  const fallbackCategory = classifyFallbackCategory(source);
+  const isAppBudgetExhausted = source === 'fallback_budget';
+  const isGoogleDailyQuotaExhausted = source === 'fallback_quota_daily';
+  const restrictedMode = layer === 'FALLBACK_RULE' || Boolean(fallbackCategory);
 
   payload.metadata = {
     source,
@@ -100,6 +120,11 @@ function attachChatMeta(
     ...(groundingReason ? { groundingReason } : {}),
     ...(schemaViolation ? { schemaViolation: true, schemaViolationCount } : {}),
     semanticRouterUsed: Boolean(semanticRouter?.usedSemanticRouter),
+    restrictedMode,
+    ...(fallbackCategory ? { fallbackCategory } : {}),
+    isAppBudgetExhausted,
+    isGoogleDailyQuotaExhausted,
+    ...(quotaRetryAfterText ? { quotaRetryAfterText } : {}),
   };
 
   Object.defineProperty(payload, '_scopeMeta', {
@@ -631,11 +656,15 @@ async function runDeterministicFallback({
       ...(explicitSlotReq.viDate.maxTime ? { maxTime: explicitSlotReq.viDate.maxTime } : {}),
       dateText: rawInput,
     });
+    const slotAnswer =
+      collector.slotOptions.length > 0 || collector.requestedDateExhausted
+        ? buildStructuredAnswerFromCollector(collector, 'booking_help')
+        : `Hiện chưa có khung giờ trống phù hợp cho chuyên khoa **${explicitSlotReq.specialty.name}** theo thời gian bạn hỏi. Bạn vui lòng chọn ngày/buổi khác hoặc liên hệ lễ tân để được hỗ trợ nhé.`;
     return {
       intent: 'booking_help',
       scope: 'IN_SCOPE',
       specialtyId: explicitSlotReq.specialty.id,
-      answer: buildStructuredAnswerFromCollector(collector, 'booking_help'),
+      answer: slotAnswer,
       quickReplies: CONTEXTUAL_QUICK_REPLIES,
       actions:
         collector.slotOptions.length > 0
@@ -659,17 +688,34 @@ async function runDeterministicFallback({
     };
   }
 
-  if (category === 'find_slots' || viDate.dateFrom) {
+  const hasSpecificTime = Boolean(
+    viDate.dateFrom || viDate.partOfDay || viDate.minTime || viDate.maxTime || viDate.ambiguous || viDate.outOfWindow,
+  );
+  if (category === 'find_slots' || hasSpecificTime) {
     if (viDate.ambiguous || viDate.outOfWindow) {
       return { intent: 'clarify_date', scope: 'IN_SCOPE', answer: viDate.clarificationQuestion };
     }
-    const slotsRes = await executeTool('find_available_slots', { dateText: rawInput });
+    const slotsRes = await executeTool('find_available_slots', {
+      ...(viDate.dateFrom ? { dateFrom: viDate.dateFrom, dateTo: viDate.dateTo || viDate.dateFrom } : {}),
+      ...(viDate.partOfDay ? { partOfDay: viDate.partOfDay } : {}),
+      ...(viDate.minTime ? { minTime: viDate.minTime } : {}),
+      ...(viDate.maxTime ? { maxTime: viDate.maxTime } : {}),
+      dateText: rawInput,
+    });
     const slots = slotsRes?.data?.slots || [];
     if (slots.length > 0 || collector.slotOptions.length > 0 || collector.requestedDateExhausted) {
       return {
         intent: 'booking_help',
         scope: 'IN_SCOPE',
         answer: buildStructuredAnswerFromCollector(collector, 'booking_help'),
+      };
+    }
+    if (hasSpecificTime) {
+      return {
+        intent: 'booking_help',
+        scope: 'IN_SCOPE',
+        answer:
+          'Hiện chưa tìm thấy khung giờ trống phù hợp trong khoảng thời gian bạn vừa hỏi. Bạn vui lòng thử ngày/buổi khác hoặc liên hệ lễ tân để được hỗ trợ nhé.',
       };
     }
   }
@@ -1057,6 +1103,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
   });
 
   const geminiFailureSource = getLastGeminiFailureSource('receptionist');
+  const geminiFailureDetails = getLastGeminiFailureDetails('receptionist');
   let llmCallsCount = Number(llmRes?.llmCalls ?? llmRes?.steps ?? 0);
   let llmStepsCount = Number(llmRes?.steps ?? 0);
   const llmToolTrace = Array.isArray(llmRes?.toolTrace) ? [...llmRes.toolTrace] : [];
@@ -1597,6 +1644,19 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     finalAnswer = `${finalAnswer}\n\n${SERVER_MIXED_OFFTOPIC_SUFFIX}`;
   }
 
+  // Fallback restricted-mode notice on non-trivial IN_SCOPE fallback replies
+  const isFallbackReply = responseLayer === 'FALLBACK_RULE' || String(responseSource || '').startsWith('fallback_');
+  const shouldIncludeRestrictedNotice =
+    isFallbackReply &&
+    finalScope === 'IN_SCOPE' &&
+    !['greeting', 'thanks', 'ai_overloaded', 'emergency_triage', 'clarify_scope'].includes(finalIntent) &&
+    finalAnswer &&
+    !finalAnswer.includes('chế độ hạn chế') &&
+    !finalAnswer.includes('đang quá tải');
+  if (shouldIncludeRestrictedNotice) {
+    finalAnswer = `${finalAnswer}\n\n${RESTRICTED_MODE_NOTICE}`;
+  }
+
   // Medical safety notices & disclaimer ONLY for symptom triage (`symptom_triage` or `suggest_specialty` tool executed)
   const isSymptomTriageOutcome =
     (finalIntent === 'symptom_triage' || Boolean(collector.suggestedSpecialty)) &&
@@ -1700,6 +1760,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     verifiedSources,
     fakeSourcesRemoved,
     mixedHandled,
+    quotaRetryAfterText: geminiFailureDetails?.retryAfterText || null,
   });
 }
 

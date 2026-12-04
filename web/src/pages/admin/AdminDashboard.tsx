@@ -478,6 +478,14 @@ export default function AdminDashboard() {
                     </Button>
                   </Card.Header>
                   <Card.Body>
+                    {Array.isArray(aiUsage.adminAlerts) &&
+                      aiUsage.adminAlerts.map((alert) => (
+                        <Alert key={alert.type} variant={alert.severity === 'danger' ? 'danger' : 'warning'} className="mb-3">
+                          <div className="fw-semibold">{alert.title}</div>
+                          <div className="small mt-1">{alert.message}</div>
+                          <div className="small mt-1 text-dark">{alert.recommendation}</div>
+                        </Alert>
+                      ))}
                     <Row className="g-3">
                       {aiUsage.purposes.map((item) => (
                         <Col key={item.purpose} md={4} sm={12}>
@@ -491,6 +499,25 @@ export default function AdminDashboard() {
                             <div className="small text-muted">
                               Còn lại: <strong>{item.remaining}</strong> lượt • Tokens: {item.totalTokens.toLocaleString()}
                             </div>
+                            {(Number(item.budgetRejectedCount || 0) > 0 || item.exhausted) && (
+                              <div className="small text-warning-emphasis mt-1">
+                                Ngân sách app chạm trần (<code>fallback_budget</code>):{' '}
+                                <strong>{Number(item.budgetRejectedCount || 0)}</strong> lượt từ chối
+                              </div>
+                            )}
+                            {Number(item.googleQuotaDailyCount || 0) > 0 && (
+                              <div className="small text-danger mt-1">
+                                Google API 429 hết RPD (<code>fallback_quota_daily</code>):{' '}
+                                <strong>{item.googleQuotaDailyCount}</strong> lượt
+                                {item.lastRetryAfterText ? ` (retry sau ${item.lastRetryAfterText})` : ''}
+                              </div>
+                            )}
+                            {Number(item.googleQuotaRpmCount || 0) > 0 && (
+                              <div className="small text-muted mt-1">
+                                Google API giới hạn RPM (<code>fallback_quota_rpm</code>):{' '}
+                                <strong>{item.googleQuotaRpmCount}</strong> lượt
+                              </div>
+                            )}
                           </div>
                         </Col>
                       ))}

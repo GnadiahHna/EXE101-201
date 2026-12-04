@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const { configService } = require('../config/config.service');
 const AiUsage = require('../models/aiUsage.model');
 const logger = require('../utils/logger');
@@ -16,8 +17,16 @@ const circuitBreakers = {
 let testToolRunnerHook = null;
 // Dedicated eval-key switch (never logs API keys)
 let evalKeyMode = false;
+// Optional runtime namespace override ('app' | 'eval' | custom)
+let usageNamespaceOverride = null;
 // Last failure reason per purpose so orchestrator can show friendly quota/overload fallback
 const lastFailureSourceByPurpose = {
+  triage: null,
+  intake_summary: null,
+  receptionist: null,
+  embedding: null,
+};
+const lastFailureDetailsByPurpose = {
   triage: null,
   intake_summary: null,
   receptionist: null,
@@ -41,6 +50,44 @@ function setEvalKeyMode(enabled) {
   evalKeyMode = Boolean(enabled);
 }
 
+function setUsageNamespace(ns) {
+  if (ns === null || ns === undefined || String(ns).trim() === '') {
+    usageNamespaceOverride = null;
+    return;
+  }
+  const clean = String(ns)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+  usageNamespaceOverride = clean || null;
+}
+
+function getUsageNamespace() {
+  return usageNamespaceOverride || configService.aiUsageNamespace || 'app';
+}
+
+function resolveScopedUsageKey(purpose, todayStr) {
+  const namespace = getUsageNamespace();
+  const scopedPurpose = namespace === 'app' ? purpose : `${namespace}:${purpose}`;
+  return {
+    namespace,
+    rawPurpose: purpose,
+    scopedPurpose,
+    key: `${scopedPurpose}:${todayStr}`,
+  };
+}
+
+function setLastFailure(purpose, source, retryAfterText = null) {
+  lastFailureSourceByPurpose[purpose] = source;
+  lastFailureDetailsByPurpose[purpose] = source
+    ? {
+        source,
+        retryAfterText: retryAfterText || null,
+        namespace: getUsageNamespace(),
+      }
+    : null;
+}
+
 function getEffectiveApiKey() {
   if (evalKeyMode && configService.geminiApiKeyEval) {
     return configService.geminiApiKeyEval;
@@ -50,6 +97,10 @@ function getEffectiveApiKey() {
 
 function getLastGeminiFailureSource(purpose = 'receptionist') {
   return lastFailureSourceByPurpose[purpose] || null;
+}
+
+function getLastGeminiFailureDetails(purpose = 'receptionist') {
+  return lastFailureDetailsByPurpose[purpose] || null;
 }
 
 function classify429Quota(errorText = '') {
@@ -108,7 +159,7 @@ function recordFailure(purpose) {
  */
 async function consumeDailyBudget(purpose, maxDailyBudget) {
   const todayStr = getClinicTodayKey(); // "YYYY-MM-DD" in clinic timezone
-  const key = `${purpose}:${todayStr}`;
+  const { namespace, scopedPurpose, key } = resolveScopedUsageKey(purpose, todayStr);
   const limit = Number(maxDailyBudget || 0);
   if (limit <= 0) return false;
 
@@ -132,13 +183,16 @@ async function consumeDailyBudget(purpose, maxDailyBudget) {
         );
         return Boolean(retryInc);
       }
-      logger.warn({ purpose, todayStr, maxDailyBudget: limit }, '[gemini.client] Daily AI budget exhausted');
+      logger.warn(
+        { namespace, purpose: scopedPurpose, todayStr, maxDailyBudget: limit },
+        '[gemini.client] Daily AI budget exhausted',
+      );
       return false;
     }
 
     // 3. First call of the day: create atomically (handles concurrent first-insert race cleanly)
     try {
-      await AiUsage.create({ key, purpose, date: todayStr, count: 1 });
+      await AiUsage.create({ key, namespace, purpose: scopedPurpose, date: todayStr, count: 1 });
       return true;
     } catch (insertErr) {
       if (insertErr?.code === 11000) {
@@ -152,8 +206,100 @@ async function consumeDailyBudget(purpose, maxDailyBudget) {
       throw insertErr;
     }
   } catch (err) {
-    logger.warn({ err: err.message, purpose }, '[gemini.client] Daily budget check exception');
+    logger.warn({ err: err.message, purpose: scopedPurpose }, '[gemini.client] Daily budget check exception');
     return false;
+  }
+}
+
+/**
+ * Record distinct fallback event counters (app budget vs Google daily 429 vs Google RPM 429) and structured logs.
+ */
+async function recordFallbackEvent({ purpose, source, retryAfterText = null, model = null } = {}) {
+  const todayStr = getClinicTodayKey();
+  const { namespace, scopedPurpose, key } = resolveScopedUsageKey(purpose, todayStr);
+
+  if (source === 'fallback_budget') {
+    logger.warn(
+      {
+        event: 'AI_APP_BUDGET_EXHAUSTED',
+        namespace,
+        purpose: scopedPurpose,
+        key,
+        todayStr,
+        model,
+      },
+      '[gemini.client] App daily AI budget exhausted (fallback_budget)',
+    );
+  } else if (source === 'fallback_quota_daily') {
+    logger.warn(
+      {
+        event: 'AI_GOOGLE_DAILY_QUOTA_EXHAUSTED',
+        namespace,
+        purpose: scopedPurpose,
+        key,
+        todayStr,
+        retryAfterText,
+        model,
+      },
+      '[gemini.client] Google Gemini API daily quota exhausted 429 PerDay (fallback_quota_daily)',
+    );
+  } else if (source === 'fallback_quota_rpm') {
+    logger.warn(
+      {
+        event: 'AI_GOOGLE_RPM_RATE_LIMITED',
+        namespace,
+        purpose: scopedPurpose,
+        key,
+        todayStr,
+        retryAfterText,
+        model,
+      },
+      '[gemini.client] Google Gemini API RPM rate-limited 429 (fallback_quota_rpm)',
+    );
+  } else {
+    return;
+  }
+
+  const incDoc =
+    source === 'fallback_budget'
+      ? { budgetRejectedCount: 1 }
+      : source === 'fallback_quota_daily'
+      ? { googleQuotaDailyCount: 1 }
+      : { googleQuotaRpmCount: 1 };
+
+  if (mongoose.connection.readyState !== 1) return;
+
+  try {
+    const updateDoc = {
+      $inc: incDoc,
+      $set: {
+        lastFailureSource: source,
+        lastFailureAt: clock.now(),
+        ...(retryAfterText ? { lastRetryAfterText: retryAfterText } : {}),
+      },
+      $setOnInsert: {
+        namespace,
+        purpose: scopedPurpose,
+        date: todayStr,
+        count: 0,
+        totalTokens: 0,
+      },
+    };
+    await AiUsage.findOneAndUpdate({ key }, updateDoc, { upsert: true, returnDocument: 'after' });
+  } catch (err) {
+    if (err?.code === 11000) {
+      await AiUsage.updateOne(
+        { key },
+        {
+          $inc: incDoc,
+          $set: {
+            lastFailureSource: source,
+            lastFailureAt: clock.now(),
+            ...(retryAfterText ? { lastRetryAfterText: retryAfterText } : {}),
+          },
+        },
+      ).catch(() => {});
+    }
   }
 }
 
@@ -163,7 +309,7 @@ async function consumeDailyBudget(purpose, maxDailyBudget) {
 async function recordTokenUsage(purpose, totalTokens = 0) {
   if (!totalTokens) return;
   const todayStr = getClinicTodayKey();
-  const key = `${purpose}:${todayStr}`;
+  const { key } = resolveScopedUsageKey(purpose, todayStr);
   try {
     await AiUsage.updateOne({ key }, { $inc: { totalTokens } });
   } catch {
@@ -195,25 +341,25 @@ async function generateStructuredWithOutcome({
   temperature = 0.1,
   timeoutMs,
 }) {
-  lastFailureSourceByPurpose[purpose] = null;
+  setLastFailure(purpose, null);
 
   // Check AI processing feature flag
   if (!configService.aiProcessingEnabled) {
     logger.info({ purpose }, '[gemini.client] AI processing disabled by config');
-    lastFailureSourceByPurpose[purpose] = 'fallback_disabled';
+    setLastFailure(purpose, 'fallback_disabled');
     return { ok: false, data: null, source: 'fallback_disabled', model: null };
   }
 
   const apiKey = getEffectiveApiKey();
   if (!apiKey) {
     logger.info({ purpose }, '[gemini.client] No GEMINI_API_KEY configured');
-    lastFailureSourceByPurpose[purpose] = 'fallback_no_key';
+    setLastFailure(purpose, 'fallback_no_key');
     return { ok: false, data: null, source: 'fallback_no_key', model: null };
   }
 
   if (isCircuitOpen(purpose)) {
     logger.warn({ purpose }, '[gemini.client] Circuit breaker active, skipping Gemini call');
-    lastFailureSourceByPurpose[purpose] = 'fallback_circuit';
+    setLastFailure(purpose, 'fallback_circuit');
     return { ok: false, data: null, source: 'fallback_circuit', model: null };
   }
 
@@ -235,7 +381,8 @@ async function generateStructuredWithOutcome({
     const budgetOk = await consumeDailyBudget(purpose, maxBudget);
     if (!budgetOk) {
       hadBudgetFailure = true;
-      lastFailureSourceByPurpose[purpose] = 'fallback_budget';
+      setLastFailure(purpose, 'fallback_budget');
+      await recordFallbackEvent({ purpose, source: 'fallback_budget', model });
       return { ok: false, data: null, source: 'fallback_budget', model: null };
     }
 
@@ -380,7 +527,15 @@ async function generateStructuredWithOutcome({
   // All models exhausted
   recordFailure(purpose);
   const finalSource = hadBudgetFailure ? 'fallback_budget' : (lastQuotaSource || 'fallback_error');
-  lastFailureSourceByPurpose[purpose] = finalSource;
+  setLastFailure(purpose, finalSource, lastRetryAfter);
+  if (['fallback_quota_daily', 'fallback_quota_rpm'].includes(finalSource)) {
+    await recordFallbackEvent({
+      purpose,
+      source: finalSource,
+      retryAfterText: lastRetryAfter,
+      model: models[models.length - 1] || null,
+    });
+  }
   return {
     ok: false,
     data: null,
@@ -428,7 +583,7 @@ async function generateWithTools({
   temperature = 0.2,
   timeoutMs = 12000,
 }) {
-  lastFailureSourceByPurpose[purpose] = null;
+  setLastFailure(purpose, null);
 
   if (testToolRunnerHook) {
     return testToolRunnerHook({
@@ -443,20 +598,20 @@ async function generateWithTools({
 
   if (!configService.aiProcessingEnabled) {
     logger.info({ purpose }, '[gemini.client] AI processing disabled by config');
-    lastFailureSourceByPurpose[purpose] = 'fallback_disabled';
+    setLastFailure(purpose, 'fallback_disabled');
     return null;
   }
 
   const apiKey = getEffectiveApiKey();
   if (!apiKey) {
     logger.info({ purpose }, '[gemini.client] No GEMINI_API_KEY configured');
-    lastFailureSourceByPurpose[purpose] = 'fallback_no_key';
+    setLastFailure(purpose, 'fallback_no_key');
     return null;
   }
 
   if (isCircuitOpen(purpose)) {
     logger.warn({ purpose }, '[gemini.client] Circuit breaker active, skipping tool-calling loop');
-    lastFailureSourceByPurpose[purpose] = 'fallback_circuit';
+    setLastFailure(purpose, 'fallback_circuit');
     return null;
   }
 
@@ -473,6 +628,7 @@ async function generateWithTools({
   const effectiveMaxSteps = Math.min(Math.max(1, Number(configuredMaxSteps) || 2), 4);
   const resolvedFinalMode = finalAnswerMode === 'two_step' ? 'two_step' : 'any';
   let lastQuotaSource = null;
+  let lastRetryAfterText = null;
 
   for (let step = 0; step < effectiveMaxSteps; step += 1) {
     let stepCandidate = null;
@@ -482,7 +638,8 @@ async function generateWithTools({
       // Count every actual HTTP call to Gemini against daily budget
       const budgetOk = await consumeDailyBudget(purpose, maxBudget);
       if (!budgetOk) {
-        lastFailureSourceByPurpose[purpose] = 'fallback_budget';
+        setLastFailure(purpose, 'fallback_budget');
+        await recordFallbackEvent({ purpose, source: 'fallback_budget', model });
         if (step === 0) return null;
         recordSuccess(purpose);
         await recordTokenUsage(purpose, totalTokensUsed);
@@ -611,19 +768,21 @@ async function generateWithTools({
         if (res.status === 404 || res.status === 429 || res.status >= 500) {
           if (res.status === 429) {
             const errTxt = await res.text().catch(() => '');
-            lastQuotaSource = classify429Quota(errTxt).source;
+            const q = classify429Quota(errTxt);
+            lastQuotaSource = q.source;
+            if (q.retryAfterText) lastRetryAfterText = q.retryAfterText;
           }
           continue;
         }
         if (!res.ok) {
           recordFailure(purpose);
-          lastFailureSourceByPurpose[purpose] = 'fallback_error';
+          setLastFailure(purpose, 'fallback_error');
           return null;
         }
 
         const payload = await res.json();
         if (payload?.promptFeedback?.blockReason) {
-          lastFailureSourceByPurpose[purpose] = 'fallback_error';
+          setLastFailure(purpose, 'fallback_error');
           return null;
         }
         const cand = payload?.candidates?.[0];
@@ -641,7 +800,16 @@ async function generateWithTools({
 
     if (!stepCandidate) {
       recordFailure(purpose);
-      lastFailureSourceByPurpose[purpose] = lastQuotaSource || 'fallback_error';
+      const failureSource = lastQuotaSource || 'fallback_error';
+      setLastFailure(purpose, failureSource, lastRetryAfterText);
+      if (['fallback_quota_daily', 'fallback_quota_rpm'].includes(failureSource)) {
+        await recordFallbackEvent({
+          purpose,
+          source: failureSource,
+          retryAfterText: lastRetryAfterText,
+          model: models[models.length - 1] || null,
+        });
+      }
       return null;
     }
 
@@ -848,31 +1016,33 @@ async function discoverEmbeddingModel({ forceRefresh = false } = {}) {
  */
 async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeoutMs = 8000 } = {}) {
   const purpose = 'embedding';
-  lastFailureSourceByPurpose[purpose] = null;
+  setLastFailure(purpose, null);
 
   if (!configService.aiProcessingEnabled) {
-    lastFailureSourceByPurpose[purpose] = 'fallback_disabled';
+    setLastFailure(purpose, 'fallback_disabled');
     return { ok: false, vector: null, model: null, source: 'fallback_disabled' };
   }
   const apiKey = getEffectiveApiKey();
   if (!apiKey) {
-    lastFailureSourceByPurpose[purpose] = 'fallback_no_key';
+    setLastFailure(purpose, 'fallback_no_key');
     return { ok: false, vector: null, model: null, source: 'fallback_no_key' };
   }
   if (isCircuitOpen(purpose)) {
-    lastFailureSourceByPurpose[purpose] = 'fallback_circuit';
+    setLastFailure(purpose, 'fallback_circuit');
     return { ok: false, vector: null, model: null, source: 'fallback_circuit' };
   }
 
   const modelInfo = await discoverEmbeddingModel();
   if (!modelInfo.ok || !modelInfo.model) {
-    lastFailureSourceByPurpose[purpose] = modelInfo.source || 'fallback_error';
-    return { ok: false, vector: null, model: null, source: lastFailureSourceByPurpose[purpose] };
+    const modelSrc = modelInfo.source || 'fallback_error';
+    setLastFailure(purpose, modelSrc);
+    return { ok: false, vector: null, model: null, source: modelSrc };
   }
 
   const budgetOk = await consumeDailyBudget(purpose, configService.embeddingDailyBudget);
   if (!budgetOk) {
-    lastFailureSourceByPurpose[purpose] = 'fallback_budget';
+    setLastFailure(purpose, 'fallback_budget');
+    await recordFallbackEvent({ purpose, source: 'fallback_budget', model: modelInfo.model });
     return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_budget' };
   }
 
@@ -904,9 +1074,18 @@ async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeou
 
     if (!res.ok) {
       const errTxt = await res.text().catch(() => '');
-      const src = res.status === 429 ? classify429Quota(errTxt).source : 'fallback_error';
+      const quota = res.status === 429 ? classify429Quota(errTxt) : null;
+      const src = quota ? quota.source : 'fallback_error';
       recordFailure(purpose);
-      lastFailureSourceByPurpose[purpose] = src;
+      setLastFailure(purpose, src, quota?.retryAfterText || null);
+      if (['fallback_quota_daily', 'fallback_quota_rpm'].includes(src)) {
+        await recordFallbackEvent({
+          purpose,
+          source: src,
+          retryAfterText: quota?.retryAfterText || null,
+          model: modelInfo.model,
+        });
+      }
       return { ok: false, vector: null, model: modelInfo.model, source: src };
     }
 
@@ -914,7 +1093,7 @@ async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeou
     const values = payload?.embedding?.values;
     if (!Array.isArray(values) || values.length === 0) {
       recordFailure(purpose);
-      lastFailureSourceByPurpose[purpose] = 'fallback_error';
+      setLastFailure(purpose, 'fallback_error');
       return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_error' };
     }
 
@@ -923,7 +1102,7 @@ async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeou
   } catch {
     clearTimeout(timeoutHandle);
     recordFailure(purpose);
-    lastFailureSourceByPurpose[purpose] = 'fallback_error';
+    setLastFailure(purpose, 'fallback_error');
     return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_error' };
   }
 }
@@ -937,10 +1116,14 @@ module.exports = {
   embedTextContent,
   resetModelsCache,
   consumeDailyBudget,
+  recordFallbackEvent,
   circuitBreakers,
   setTestToolRunner,
   setEvalKeyMode,
+  setUsageNamespace,
+  getUsageNamespace,
   getLastGeminiFailureSource,
+  getLastGeminiFailureDetails,
   classify429Quota,
 };
 

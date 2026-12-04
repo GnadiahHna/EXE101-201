@@ -207,11 +207,29 @@ export interface AiUsagePurposeItem {
   totalTokens: number;
   usagePercent: number;
   exhausted: boolean;
+  budgetExhausted?: boolean;
+  budgetRejectedCount?: number;
+  googleQuotaDailyCount?: number;
+  googleQuotaRpmCount?: number;
+  googleDailyQuotaExhausted?: boolean;
+  lastFailureSource?: string | null;
+  lastFailureAt?: string | null;
+  lastRetryAfterText?: string | null;
+}
+
+export interface AiUsageAdminAlert {
+  type: 'app_budget' | 'google_quota_daily';
+  severity: 'warning' | 'danger';
+  title: string;
+  message: string;
+  recommendation: string;
+  purposes: string[];
 }
 
 export interface AdminAiUsageData {
   date: string;
   clinicTimeZone: string;
+  namespace?: string;
   aiProcessingEnabled: boolean;
   featureAiReceptionist: boolean;
   maxCallsPerMessage: number;
@@ -223,7 +241,28 @@ export interface AdminAiUsageData {
     remaining: number;
     totalTokens: number;
     usagePercent: number;
+    budgetRejectedCount?: number;
+    googleQuotaDailyCount?: number;
+    googleQuotaRpmCount?: number;
   };
+  appBudgetExhausted?: boolean;
+  exhaustedAppPurposes?: Array<{
+    purpose: string;
+    label: string;
+    count: number;
+    budget: number;
+    budgetRejectedCount: number;
+  }>;
+  googleDailyQuotaExhausted?: boolean;
+  exhaustedGooglePurposes?: Array<{
+    purpose: string;
+    label: string;
+    googleQuotaDailyCount: number;
+    lastRetryAfterText: string | null;
+    lastFailureAt: string | null;
+  }>;
+  adminAlerts?: AiUsageAdminAlert[];
+  friendlyNotice?: string | null;
 }
 
 export async function fetchAdminAiUsage() {
