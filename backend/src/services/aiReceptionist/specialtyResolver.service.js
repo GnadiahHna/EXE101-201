@@ -128,7 +128,7 @@ function hasSlotOrScheduleCue(normText) {
  * Handles multi-word department names, shortened multi-word cores (e.g. "xương khớp" -> "Cơ Xương Khớp"),
  * department prefixes ("khoa tim mạch", "chuyên khoa mắt"), and protects against symptom/checkup false positives.
  */
-function matchActiveSpecialtyFromQuery(rawInput = '', activeSpecialties = []) {
+function matchActiveSpecialtyFromQuery(rawInput = '', activeSpecialties = [], { allowOpsModifiers = false } = {}) {
   if (!rawInput || !Array.isArray(activeSpecialties) || activeSpecialties.length === 0) {
     return null;
   }
@@ -172,13 +172,14 @@ function matchActiveSpecialtyFromQuery(rawInput = '', activeSpecialties = []) {
       if (matched) continue;
 
       // 3. Unprefixed tail >= 2 words (e.g. "xương khớp" from "Cơ Xương Khớp"),
-      // skipping generic exam modifiers like "siêu âm tổng quát" / "giá khám tổng quát"
+      // skipping generic exam modifiers unless `allowOpsModifiers` is set (e.g. pricing lookup "giá khám tổng quát")
       if (tokens.length >= 3) {
         const tail = tokens.slice(1).join(' ');
         const idx = containsTokenExact(normInput, tail);
         if (idx !== -1) {
           const prevSlice = normInput.slice(Math.max(0, idx - 25), idx).trimEnd();
-          const hasGenericExamModifier = GENERIC_NON_DEPT_MODIFIERS.some((mod) => prevSlice.endsWith(mod));
+          const hasGenericExamModifier =
+            !allowOpsModifiers && GENERIC_NON_DEPT_MODIFIERS.some((mod) => prevSlice.endsWith(mod));
           if (!hasGenericExamModifier) {
             candidates.push({ spec, score: tail.length });
           }

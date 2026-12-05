@@ -59,6 +59,8 @@ const askQuestion = async (req, res, next) => {
       layer: result.metadata?.layer || result._scopeMeta?.layer || null,
       source: result.metadata?.source || result._scopeMeta?.source || null,
       fallbackCategory: result.metadata?.fallbackCategory || null,
+      failureKind: result.metadata?.failureDetail?.kind || null,
+      httpStatus: result.metadata?.failureDetail?.httpStatus ?? null,
       isAppBudgetExhausted: Boolean(result.metadata?.isAppBudgetExhausted),
       isGoogleDailyQuotaExhausted: Boolean(result.metadata?.isGoogleDailyQuotaExhausted),
       restrictedMode: Boolean(result.metadata?.restrictedMode),

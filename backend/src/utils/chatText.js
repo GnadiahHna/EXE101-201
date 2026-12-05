@@ -73,8 +73,126 @@ function redactPII(text) {
   return sanitized;
 }
 
+const PRICING_QUERY_PHRASES = [
+  'bang gia',
+  'gia kham',
+  'chi phi kham',
+  'phi kham',
+  'chi phi',
+  'le phi',
+  'vien phi',
+  'tien kham',
+  'muc phi',
+  'gia tien',
+  'kham ton bao nhieu',
+  'kham bao nhieu',
+  'bao nhieu tien',
+  'gia bao nhieu',
+  'ton bao nhieu',
+  'het bao nhieu',
+];
+
+const VN_DIACRITIC_REGEX = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+const UNACCENTED_PRICE_HOMOGRAPHS = /\b(?:gia dinh|tham gia|chuyen gia|quoc gia|tac gia|danh gia|gia su|gia nhap|gia tang|gia han|gia vang|mien phi|phi cong|phi loi nhuan)\b/g;
+
+const CLINICAL_SYMPTOM_TOKENS = [
+  'dau',
+  'nhuc',
+  'sot',
+  'ho',
+  'met',
+  'moi',
+  'chong mat',
+  'hoa mat',
+  'buon non',
+  'non',
+  'o chua',
+  'o hoi',
+  'kho tho',
+  'tuc nguc',
+  'hoi hop',
+  'tim dap',
+  'te bi',
+  'yeu liet',
+  'noi kho',
+  'sung',
+  'ngua',
+  'do mat',
+  'mo mat',
+  'kho mat',
+  'chay mau',
+  'e buot',
+  'sau rang',
+  'viem',
+  'di ung',
+  'me day',
+  'trieu chung',
+  'benh gi',
+];
+
+/**
+ * Determine whether a message asks about examination fees or clinic pricing
+ * structurally (handles interleaved specialty/service phrases like "giá khám tổng quát bao nhiêu").
+ */
+function hasPricingQuery(rawInput = '') {
+  const rawStr = String(rawInput || '').trim();
+  const norm = removeVietnameseTones(rawStr).replace(/\s+/g, ' ').trim();
+  if (!norm) return false;
+  if (matchesWordBoundary(norm, PRICING_QUERY_PHRASES)) {
+    return true;
+  }
+  if (matchesWordBoundary(norm, ['chi phi', 'muc phi', 'tien kham', 'vien phi', 'le phi'])) {
+    return true;
+  }
+
+  const rawLower = rawStr.toLowerCase();
+  const hasDiacritics = VN_DIACRITIC_REGEX.test(rawLower);
+  const safeNorm = norm.replace(UNACCENTED_PRICE_HOMOGRAPHS, ' ');
+
+  const hasExplicitPriceToken = hasDiacritics
+    ? ((/(?:^|[^\p{L}])giá(?:$|[^\p{L}])/iu.test(rawLower) && !matchesWordBoundary(norm, ['danh gia', 'gia vang'])) ||
+        (/(?:^|[^\p{L}])phí(?:$|[^\p{L}])/iu.test(rawLower) && !matchesWordBoundary(norm, ['mien phi'])))
+    : matchesWordBoundary(safeNorm, ['gia', 'phi']);
+
+  const hasScopeAnchor = matchesWordBoundary(norm, ['kham', 'bao nhieu', 'chuyen khoa', 'bac si', 'dich vu', 'tong quat']);
+  return Boolean(hasExplicitPriceToken && hasScopeAnchor);
+}
+
+/**
+ * Check whether a specialty triageHint actually names an administrative exam/service
+ * or specialty department (e.g. "khám tổng quát", "hàm mặt") rather than a bodily symptom.
+ */
+function isServiceOrSpecialtyHint(hint = '', activeSpecialties = []) {
+  const normHint = removeVietnameseTones(String(hint || '')).replace(/\s+/g, ' ').trim();
+  if (!normHint) return false;
+  const tokens = normHint.split(' ').filter(Boolean);
+  if (tokens.length === 0) return false;
+
+  if (
+    ['kham', 'dich', 'goi', 'kiem', 'chup', 'xet', 'sieu'].includes(tokens[0]) &&
+    !matchesWordBoundary(normHint, CLINICAL_SYMPTOM_TOKENS)
+  ) {
+    return true;
+  }
+
+  for (const spec of Array.isArray(activeSpecialties) ? activeSpecialties : []) {
+    const normSpec = removeVietnameseTones(spec?.name || '').replace(/\s+/g, ' ').trim();
+    if (!normSpec) continue;
+    const specTokens = normSpec.split(' ').filter(Boolean);
+    const tail = specTokens.length >= 2 ? specTokens.slice(1).join(' ') : '';
+    if ((normHint === normSpec || (tail && normHint === tail)) && !matchesWordBoundary(normHint, CLINICAL_SYMPTOM_TOKENS)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 module.exports = {
   removeVietnameseTones,
   matchesWordBoundary,
   redactPII,
+  hasPricingQuery,
+  isServiceOrSpecialtyHint,
+  CLINICAL_SYMPTOM_TOKENS,
 };

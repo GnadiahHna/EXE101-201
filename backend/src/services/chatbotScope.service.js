@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const { configService } = require('../config/config.service');
-const { removeVietnameseTones, redactPII } = require('../utils/chatText');
+const { removeVietnameseTones, redactPII, hasPricingQuery, isServiceOrSpecialtyHint } = require('../utils/chatText');
 const logger = require('../utils/logger');
 const scopeExamples = require('../data/scopeExamples.json');
 
@@ -271,12 +271,14 @@ function classifyScopeLayer1(rawInput, activeSpecialties = []) {
   }
 
   const rawLower = String(rawInput || '').toLowerCase();
-  const explicitOpsInfoHit = includesAnyPhrase(norm, [
-    'gia kham', 'bang gia', 'chi phi kham', 'phi kham', 'bao nhieu tien', 'kham bao nhieu', 'gia tien',
-    'gio lam viec', 'gio mo cua', 'mo cua luc may gio', 'mo cua may gio', 'dong cua', 'lich lam viec',
-    'dia chi', 'vi tri phong kham', 'dia diem', 'duong di', 'dau xe', 'do xe', 'gui xe', 'bai xe', 'de xe',
-    'thanh toan', 'vnpay', 'chuyen khoan', 'hoa don', 'bien lai', 'voucher', 'ma giam gia', 'bao hiem',
-  ]);
+  const explicitOpsInfoHit =
+    hasPricingQuery(rawInput) ||
+    includesAnyPhrase(norm, [
+      'gia kham', 'bang gia', 'chi phi kham', 'phi kham', 'bao nhieu tien', 'kham bao nhieu', 'gia tien',
+      'gio lam viec', 'gio mo cua', 'mo cua luc may gio', 'mo cua may gio', 'dong cua', 'lich lam viec',
+      'dia chi', 'vi tri phong kham', 'dia diem', 'duong di', 'dau xe', 'do xe', 'gui xe', 'bai xe', 'de xe',
+      'thanh toan', 'vnpay', 'chuyen khoan', 'hoa don', 'bien lai', 'voucher', 'ma giam gia', 'bao hiem',
+    ]);
   const weekdayHit = includesAnyPhrase(norm, WEEKDAY_PHRASES);
   const availOrBusyHit = includesAnyPhrase(norm, ['duoc khong', 'ban', 'ranh', 'trong', 'kham', 'dat', 'lich', 'ca', 'slot']);
   const explicitOffTopicHit = includesAnyPhrase(norm, STRICT_OFF_TOPIC_PHRASES);
@@ -297,21 +299,31 @@ function classifyScopeLayer1(rawInput, activeSpecialties = []) {
     };
   }
 
-  if (includesAnyPhrase(norm, CLINIC_BUSINESS_PHRASES)) {
+  if (explicitOpsInfoHit || includesAnyPhrase(norm, CLINIC_BUSINESS_PHRASES)) {
     const subIntent = includesAnyPhrase(norm, ['dat lich', 'dat kham', 'dat hen', 'tim lich', 'slot trong', 'con gio nao', 'con slot nao'])
       ? 'booking_help'
       : 'clinic_info';
     return { scope: 'IN_SCOPE', subIntent, strongReceptionist: false, reason: 'LAYER1_CLINIC_SIGNAL', norm };
   }
 
-  // Check active specialty names/triage hints or general symptom terms
-  const hintList = [];
+  // Check genuine clinical symptom phrases or clinical DB triage hints
+  // (service/specialty labels like "khám tổng quát" or specialty names are NOT symptoms)
+  const symptomHintList = [];
+  const specialtyNameList = [];
   for (const s of activeSpecialties || []) {
-    if (s.name) hintList.push(s.name);
-    for (const h of s.triageHints || []) hintList.push(h);
+    if (s.name) specialtyNameList.push(s.name);
+    for (const h of s.triageHints || []) {
+      if (!isServiceOrSpecialtyHint(h, activeSpecialties)) {
+        symptomHintList.push(h);
+      }
+    }
   }
-  if (includesAnyPhrase(norm, SYMPTOM_OR_MEDICAL_PHRASES) || includesAnyPhrase(norm, hintList)) {
+  if (includesAnyPhrase(norm, SYMPTOM_OR_MEDICAL_PHRASES) || includesAnyPhrase(norm, symptomHintList)) {
     return { scope: 'IN_SCOPE', subIntent: 'symptom_triage', strongReceptionist: false, reason: 'LAYER1_SYMPTOM_SIGNAL', norm };
+  }
+  if (includesAnyPhrase(norm, specialtyNameList)) {
+    const subIntent = availOrBusyHit ? 'booking_help' : 'clinic_info';
+    return { scope: 'IN_SCOPE', subIntent, strongReceptionist: false, reason: 'LAYER1_CLINIC_SIGNAL', norm };
   }
 
   // 4. Remaining obvious off-topic queries (weather, gold price, coding, math, politics, jokes, trivia...)
@@ -612,12 +624,27 @@ async function recordScopeRejectionMetric({
   }
 }
 
+function hasExplicitOffTopicContent(rawInput = '', precomputedNorm = null) {
+  const norm = precomputedNorm || normalizeScopeText(rawInput);
+  if (!norm || !norm.unaccentedClean) return false;
+  if (includesAnyPhrase(norm, STRICT_OFF_TOPIC_PHRASES)) {
+    return true;
+  }
+  // Catch separated verb+poem phrasing ("viết ... bài thơ") without expanding keyword lists
+  if (/\b(?:viet|lam|sang tac)\b(?:\s+\S+){0,5}\s+\b(?:bai\s+)?tho\b/.test(norm.expandedClean)) {
+    return true;
+  }
+  return false;
+}
+
 module.exports = {
   ABBREVIATION_MAP,
   CONTEXTUAL_QUICK_REPLIES,
+  STRICT_OFF_TOPIC_PHRASES,
   normalizeScopeText,
   hashScopeText,
   classifyScopeLayer1,
+  hasExplicitOffTopicContent,
   selectPromptExamples,
   loadActiveCustomScopeExamples,
   buildRejectionPayload,

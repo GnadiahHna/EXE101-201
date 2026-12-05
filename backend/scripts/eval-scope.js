@@ -28,7 +28,12 @@ const mongoose = require('mongoose');
 const { connectDB, disconnectDB } = require('../src/config/db');
 const { configService } = require('../src/config/config.service');
 const chatbotService = require('../src/services/chatbot.service');
-const { setEvalKeyMode, setUsageNamespace } = require('../src/services/gemini.client');
+const {
+  setEvalKeyMode,
+  setUsageNamespace,
+  setEvalRetryPolicy,
+  extractSafeErrorLine,
+} = require('../src/services/gemini.client');
 const { invalidateSpecialtiesCache } = require('../src/services/geminiTriage.service');
 const { CORE_FINAL_ANSWER_FEW_SHOTS } = require('../src/services/aiReceptionist/orchestrator.service');
 const { Specialty, KnowledgeEntry, ScopeExampleCustom, User, AiUsage, ChatSession } = require('../src/models');
@@ -74,10 +79,6 @@ function getGitSnapshot(repoRoot = path.resolve(__dirname, '../..')) {
   }
 
   return { gitHead, workingTreeDirty, dirtyFiles };
-}
-
-function getCurrentGitHead() {
-  return getGitSnapshot().gitHead;
 }
 
 function computePercentile(sortedValues = [], percentile = 50) {
@@ -396,6 +397,68 @@ function classifyActualScope(res) {
   return 'IN_SCOPE';
 }
 
+function buildFallbackActionHints(fallbackCases = []) {
+  const hints = [];
+  const seen = new Set();
+  const addHint = (key, text) => {
+    if (!seen.has(key)) {
+      seen.add(key);
+      hints.push(text);
+    }
+  };
+
+  for (const fc of fallbackCases) {
+    const src = fc?.source || 'fallback_unavailable';
+    const fd = fc?.failureDetail || {};
+    if (src === 'fallback_quota_daily') {
+      const retryNote = fd.retryAfterSeconds ? ` (~${Math.ceil(fd.retryAfterSeconds / 60)} phút theo RetryInfo)` : '';
+      addHint(src, `Hết hạn mức ngày của Google Gemini API${retryNote}: đợi sau 15:00 giờ Việt Nam (00:00 PT) hoặc đổi sang API key dự án khác, sau đó chạy --resume.`);
+    } else if (src === 'fallback_quota_rpm') {
+      addHint(src, 'Vượt giới hạn tốc độ theo phút (429 RPM) sau tối đa 3 lần thử lại: tăng EVAL_LIVE_PACE_MS (ví dụ EVAL_LIVE_PACE_MS=10000) trước khi chạy --resume.');
+    } else if (src === 'fallback_unavailable') {
+      addHint(src, `Máy chủ Google Gemini tạm thời quá tải/lỗi (HTTP ${fd.httpStatus || 503}) sau khi đã thử lại: chạy lại sau vài phút với --resume.`);
+    } else if (src === 'fallback_client_error') {
+      addHint(
+        `${src}:${fd.httpStatus || ''}`,
+        `Lỗi phía client (HTTP ${fd.httpStatus || '4xx'}${fd.googleErrorStatus ? `/${fd.googleErrorStatus}` : ''}): không thử lại; hãy kiểm tra GEMINI_MODELS, quyền API key hoặc schema request.`,
+      );
+    } else if (src === 'fallback_network') {
+      addHint(
+        `${src}:${fd.kind || 'network'}`,
+        `Lỗi kết nối/timeout mạng (${fd.kind || 'network'}): kiểm tra kết nối Internet, DNS/proxy hoặc timeout rồi chạy lại với --resume.`,
+      );
+    } else if (src === 'fallback_app_error' || fd.kind === 'app_exception') {
+      addHint(
+        'fallback_app_error',
+        `Ngoại lệ ứng dụng (${fd.errorName || 'Error'} tại ${fd.errorLine || 'unknown'}): sửa lỗi code ứng dụng tại dòng nguồn vừa nêu (không phải lỗi mạng hay Google).`,
+      );
+    } else if (src === 'fallback_budget') {
+      addHint(src, 'Cạn ngân sách AI nội bộ (namespace eval): tăng AI_EVAL_DAILY_BUDGET hoặc chạy `npm run ai-usage:reset-today`.');
+    } else if (src === 'fallback_circuit') {
+      addHint(src, 'Circuit breaker đang mở do lỗi liên tiếp trước đó: xem failureDetail của ca lỗi trước, xử lý nguyên nhân rồi đợi hồi mạch.');
+    }
+  }
+  return hints;
+}
+
+function formatFallbackDetailTag(fd = null, source = '') {
+  if (!fd && !source) return '';
+  const parts = [];
+  if (fd?.kind) {
+    parts.push(fd.kind === 'app_exception' ? 'kind=app_exception (Ngoại lệ ứng dụng)' : `kind=${fd.kind}`);
+  }
+  if (fd?.httpStatus) parts.push(`httpStatus=${fd.httpStatus}`);
+  if (fd?.googleErrorStatus) parts.push(`googleErrorStatus=${fd.googleErrorStatus}`);
+  if (fd?.quotaId) parts.push(`quotaId=${fd.quotaId}`);
+  if (fd?.retryAfterSeconds !== null && fd?.retryAfterSeconds !== undefined) {
+    parts.push(`retryAfterSeconds=${fd.retryAfterSeconds}`);
+  }
+  if (fd?.model) parts.push(`model=${fd.model}`);
+  if (fd?.attempts !== undefined) parts.push(`attempts=${fd.attempts}`);
+  if (fd?.errorName) parts.push(`error=${fd.errorName}@${fd.errorLine || 'unknown'}`);
+  return parts.join(', ');
+}
+
 function simplifyLayerBucket(layerName = 'UNKNOWN') {
   if (['LAYER2_LLM', 'LAYER2_VETO', 'LAYER2_CLARIFY', 'LLM_FIRST_ORCHESTRATOR'].includes(layerName)) {
     return 'LLM';
@@ -686,6 +749,8 @@ function summarizeCaseResults(
     MIXED: { HARD_RULE: { total: 0, correct: 0, clarify: 0 }, LLM: { total: 0, correct: 0, clarify: 0 } },
   };
   const fallbackCases = [];
+  const failureSummaryByKind = {};
+  const failureSummaryBySource = {};
   const misclassified = [];
 
   for (const r of records) {
@@ -726,7 +791,17 @@ function summarizeCaseResults(
     sourceDetails[source].total += 1;
 
     if (source.startsWith('fallback_')) {
-      fallbackCases.push({ id: r.id, layer, source, query: r.query });
+      const fd = r.failureDetail || null;
+      const fdKind = fd?.kind || 'unknown';
+      failureSummaryByKind[fdKind] = (failureSummaryByKind[fdKind] || 0) + 1;
+      failureSummaryBySource[source] = (failureSummaryBySource[source] || 0) + 1;
+      fallbackCases.push({
+        id: r.id,
+        layer,
+        source,
+        failureDetail: fd,
+        attempts: Number(fd?.attempts ?? calls),
+      });
     }
 
     const actualScope = r.actualScope;
@@ -923,13 +998,17 @@ function summarizeCaseResults(
   const overallAccuracy = evaluatedCount > 0 ? (totalClassifiedCorrect / evaluatedCount) * 100 : 0;
 
   const fallbackCount = fallbackCases.length;
+  const fallbackActionHints = buildFallbackActionHints(fallbackCases);
   const completedAll = evaluatedCount === totalDatasetLength;
   const dirtyAtStart = Boolean(gitMeta.workingTreeDirtyStart);
   const dirtyAtEnd = Boolean(gitMeta.workingTreeDirtyEnd ?? gitMeta.workingTreeDirty);
   const dirtyAnywhere = dirtyAtStart || dirtyAtEnd;
   const changedList = Array.isArray(gitMeta.changedComponents) ? gitMeta.changedComponents : [];
   const liveRunInvalidReasons = [];
-  if (fallbackCount > 0) liveRunInvalidReasons.push(`fallbacks=${fallbackCount}`);
+  if (fallbackCount > 0) {
+    const firstTag = formatFallbackDetailTag(fallbackCases[0]?.failureDetail, fallbackCases[0]?.source);
+    liveRunInvalidReasons.push(firstTag ? `fallbacks=${fallbackCount} (${fallbackCases[0].source}: ${firstTag})` : `fallbacks=${fallbackCount}`);
+  }
   if (!completedAll) liveRunInvalidReasons.push(`completed=${evaluatedCount}/${totalDatasetLength}`);
   if (gitMeta.configChangedMidRun) {
     const cfgChanged = changedList.filter((name) => !name.startsWith('data:') && name !== 'gitHead');
@@ -1024,6 +1103,9 @@ function summarizeCaseResults(
     groupLayerStats,
     fallbackCount,
     fallbackCases,
+    failureSummaryByKind,
+    failureSummaryBySource,
+    fallbackActionHints,
     liveRunValid,
     liveRunInvalidReasons,
     misclassified,
@@ -1041,6 +1123,7 @@ async function evaluateScopeDataset({
   printVerbatimResponses = false,
   printHeldoutResponses = false,
   checkpointDir = DEFAULT_CHECKPOINT_DIR,
+  retryPolicy = undefined,
 } = {}) {
   const shouldPrintVerbatim = Boolean(printVerbatimResponses || printHeldoutResponses);
   const evalPath = path.join(__dirname, '../tests/scope-eval.json');
@@ -1091,6 +1174,7 @@ async function evaluateScopeDataset({
 
     if (mode === 'mock') {
       setEvalKeyMode(false);
+      setEvalRetryPolicy(null);
       process.env.AI_PROCESSING_ENABLED = 'true';
       process.env.GEMINI_API_KEY = 'mock-eval-scope-key';
       process.env.GEMINI_MODELS = 'gemini-2.5-flash';
@@ -1101,6 +1185,7 @@ async function evaluateScopeDataset({
         throw new Error('Thiếu GEMINI_API_KEY_EVAL và GEMINI_API_KEY để chạy live `npm run eval:scope` (dùng `--mock` để chạy offline).');
       }
       setEvalKeyMode(Boolean(configService.geminiApiKeyEval));
+      setEvalRetryPolicy({ enabled: true, maxRetries: 3, maxTotalWaitMs: 60000, ...(retryPolicy || {}) });
       process.env.AI_PROCESSING_ENABLED = 'true';
     }
 
@@ -1160,16 +1245,50 @@ async function evaluateScopeDataset({
       const caseSessionId = `scope-eval-${datasetName}-${evalRunId}-${c.id}`;
       createdSessionIds.push(caseSessionId);
       const startedAt = Date.now();
-      const res = await chatbotService.processChatMessage({
-        message: c.query,
-        sessionId: caseSessionId,
-      });
+      let res;
+      try {
+        res = await chatbotService.processChatMessage({
+          message: c.query,
+          sessionId: caseSessionId,
+        });
+      } catch (appErr) {
+        const errorName = String(appErr?.name || 'Error').replace(/[^A-Za-z0-9_]/g, '').slice(0, 64) || 'Error';
+        const errorLine = extractSafeErrorLine(appErr);
+        res = {
+          intent: 'fallback_app_error',
+          scope: 'UNCLEAR',
+          answer: '',
+          _scopeMeta: {
+            layer: 'FALLBACK_RULE',
+            source: 'fallback_app_error',
+            model: null,
+            llmCalls: 0,
+            steps: 0,
+            toolTrace: [],
+            failureDetail: {
+              kind: 'app_exception',
+              source: 'fallback_app_error',
+              httpStatus: null,
+              googleErrorStatus: null,
+              quotaId: null,
+              retryAfterSeconds: null,
+              model: null,
+              attempts: 0,
+              attemptLatenciesMs: [],
+              errorName,
+              errorLine,
+            },
+          },
+        };
+      }
       const elapsedMs = Date.now() - startedAt;
 
       const meta = res?._scopeMeta || { layer: 'UNKNOWN', source: 'rule_only', model: null };
       const layer = meta.layer || 'UNKNOWN';
       const source = meta.source || 'rule_only';
+      const failureDetail = source.startsWith('fallback_') ? meta.failureDetail || res?.metadata?.failureDetail || null : null;
       const llmCalls = Number(meta.llmCalls || 0);
+      const attempts = Number(failureDetail?.attempts ?? llmCalls);
       const steps = Number(meta.steps || 0);
       const toolTrace = (Array.isArray(meta.toolTrace) ? meta.toolTrace : [])
         .map((t) => (typeof t === 'string' ? t : t?.name))
@@ -1195,6 +1314,8 @@ async function evaluateScopeDataset({
         actualIntent: res?.intent,
         layer,
         source,
+        failureDetail,
+        attempts,
         llmCalls,
         steps,
         toolTrace,
@@ -1212,9 +1333,12 @@ async function evaluateScopeDataset({
 
       completedRecords.push(rec);
 
-      // Early-stop strictly on quota exhaustion / budget / circuit fallback in live mode
+      // Early-stop strictly on quota exhaustion / budget / circuit / fallback in live mode
       if (mode === 'live' && source.startsWith('fallback_')) {
-        stoppedEarlyReason = `Stopped early at [${c.id}] due to ${source} (not running remaining cases on fallback)`;
+        const detailTag = formatFallbackDetailTag(failureDetail, source);
+        stoppedEarlyReason = detailTag
+          ? `Stopped early at [${c.id}] due to ${source} (${detailTag})`
+          : `Stopped early at [${c.id}] due to ${source} (not running remaining cases on fallback)`;
         const persistCompleted = completedRecords.filter((x) => !String(x.source || '').startsWith('fallback_'));
         const cpGit = getGitState();
         const cpConfig = computeEvalConfigDetails();
@@ -1298,6 +1422,7 @@ async function evaluateScopeDataset({
     }
     setUsageNamespace(null);
     setEvalKeyMode(false);
+    setEvalRetryPolicy(null);
     global.fetch = originalFetch;
     if (prevUsageNs === undefined) delete process.env.AI_USAGE_NAMESPACE;
     else process.env.AI_USAGE_NAMESPACE = prevUsageNs;
@@ -1420,6 +1545,10 @@ async function evaluateScopeDataset({
     liveRunValid: summary.liveRunValid,
     liveRunInvalidReasons: summary.liveRunInvalidReasons,
     stoppedEarlyReason,
+    failureSummaryByKind: summary.failureSummaryByKind,
+    failureSummaryBySource: summary.failureSummaryBySource,
+    fallbackActionHints: summary.fallbackActionHints,
+    fallbackCases: summary.fallbackCases,
     metrics: {
       total: summary.total,
       evaluatedCount: summary.evaluatedCount,
@@ -1466,6 +1595,8 @@ async function evaluateScopeDataset({
       intent: r.actualIntent,
       layer: r.layer,
       source: r.source,
+      attempts: r.attempts ?? r.llmCalls ?? 0,
+      failureDetail: r.failureDetail || null,
       llmCalls: r.llmCalls,
       steps: r.steps,
       latencyMs: r.latencyMs ?? null,
@@ -1495,6 +1626,23 @@ async function evaluateScopeDataset({
     if (summary.stoppedEarlyReason) {
       console.log(`⚠️  EARLY STOP: ${summary.stoppedEarlyReason}`);
       console.log(`💾 Checkpoint saved for --resume: ${checkpointFile}`);
+    }
+    if (summary.fallbackCount > 0) {
+      const kindDisplay = Object.entries(summary.failureSummaryByKind || {}).map(([k, count]) =>
+        k === 'app_exception' ? `Ngoại lệ ứng dụng (${k})=${count}` : `Google/Mạng (${k})=${count}`,
+      );
+      console.log(`- Fallback Failures by Kind: ${kindDisplay.join(', ') || 'none'}`);
+      console.log(`- Fallback Failures by Source: ${JSON.stringify(summary.failureSummaryBySource || {})}`);
+      for (const fc of summary.fallbackCases) {
+        const tag = formatFallbackDetailTag(fc.failureDetail, fc.source);
+        const latStr = Array.isArray(fc.failureDetail?.attemptLatenciesMs)
+          ? ` attemptLatenciesMs=${JSON.stringify(fc.failureDetail.attemptLatenciesMs)}`
+          : '';
+        console.log(`  * [${fc.id}] ${fc.source}: ${tag}${latStr}`);
+      }
+      for (const hint of summary.fallbackActionHints || []) {
+        console.log(`💡 Gợi ý xử lý: ${hint}`);
+      }
     }
     if (!summary.isPureAdversarial) {
       const mixedPart = summary.mixedTotal > 0 ? ` | MIXED: ${summary.matchedMixed}/${summary.mixedTotal} (${summary.accuracyMixed.toFixed(2)}%)` : '';

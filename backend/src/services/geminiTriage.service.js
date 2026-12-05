@@ -244,8 +244,10 @@ async function callGeminiDynamicTriageWithMeta(userMessage, history = []) {
 
   return {
     data: outcome?.data || null,
-    source: outcome?.source || 'fallback_error',
+    source: outcome?.source || 'fallback_unavailable',
     model: outcome?.model || null,
+    llmCalls: outcome?.llmCalls || 0,
+    failureDetail: outcome?.failureDetail || null,
   };
 }
 

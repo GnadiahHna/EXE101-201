@@ -19,7 +19,9 @@ let testToolRunnerHook = null;
 let evalKeyMode = false;
 // Optional runtime namespace override ('app' | 'eval' | custom)
 let usageNamespaceOverride = null;
-// Last failure reason per purpose so orchestrator can show friendly quota/overload fallback
+// Optional transient retry policy used by eval runner in live mode (429 RPM & 5xx up to 3 retries / ~60s)
+let evalRetryPolicy = null;
+// Last failure reason & structured telemetry per purpose
 const lastFailureSourceByPurpose = {
   triage: null,
   intake_summary: null,
@@ -66,6 +68,35 @@ function getUsageNamespace() {
   return usageNamespaceOverride || configService.aiUsageNamespace || 'app';
 }
 
+function setEvalRetryPolicy(policy = null) {
+  if (!policy || !policy.enabled) {
+    evalRetryPolicy = null;
+    return null;
+  }
+  const envBase = process.env.EVAL_TRANSIENT_RETRY_BASE_MS;
+  const defaultBaseMs =
+    envBase !== undefined && String(envBase).trim() !== ''
+      ? Math.max(0, Number(envBase) || 0)
+      : process.env.NODE_ENV === 'test'
+        ? 10
+        : 2000;
+  evalRetryPolicy = {
+    enabled: true,
+    maxRetries: Math.min(3, Math.max(0, Number(policy.maxRetries ?? 3))),
+    maxTotalWaitMs: Math.min(60000, Math.max(0, Number(policy.maxTotalWaitMs ?? 60000))),
+    baseBackoffMs: Math.max(0, Number(policy.baseBackoffMs ?? defaultBaseMs)),
+    sleepFn:
+      typeof policy.sleepFn === 'function'
+        ? policy.sleepFn
+        : (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  };
+  return evalRetryPolicy;
+}
+
+function getEvalRetryPolicy() {
+  return evalRetryPolicy;
+}
+
 function resolveScopedUsageKey(purpose, todayStr) {
   const namespace = getUsageNamespace();
   const scopedPurpose = namespace === 'app' ? purpose : `${namespace}:${purpose}`;
@@ -77,15 +108,52 @@ function resolveScopedUsageKey(purpose, todayStr) {
   };
 }
 
-function setLastFailure(purpose, source, retryAfterText = null) {
+function normalizeFailureDetail(detail = null, { source = null } = {}) {
+  if (!detail && !source) return null;
+  const base = detail || {};
+  const kind = base.kind || (source === 'fallback_budget' ? 'budget' : source === 'fallback_circuit' ? 'circuit' : source === 'fallback_app_error' ? 'app_exception' : source === 'fallback_network' ? 'network' : source === 'fallback_disabled' || source === 'fallback_no_key' ? 'budget' : 'http');
+  return {
+    kind,
+    source: base.source || source || null,
+    httpStatus: base.httpStatus !== undefined && base.httpStatus !== null ? Number(base.httpStatus) : null,
+    googleErrorStatus: base.googleErrorStatus || null,
+    quotaId: base.quotaId || null,
+    retryAfterSeconds:
+      base.retryAfterSeconds !== undefined && base.retryAfterSeconds !== null && Number.isFinite(Number(base.retryAfterSeconds))
+        ? Number(base.retryAfterSeconds)
+        : null,
+    retryAfterText: base.retryAfterText || null,
+    model: base.model || null,
+    attempts: Number.isFinite(Number(base.attempts)) ? Number(base.attempts) : 0,
+    attemptLatenciesMs: Array.isArray(base.attemptLatenciesMs)
+      ? base.attemptLatenciesMs.map((n) => Math.max(0, Math.round(Number(n) || 0)))
+      : [],
+    ...(kind === 'app_exception'
+      ? {
+          errorName: base.errorName || 'Error',
+          errorLine: base.errorLine || 'unknown',
+        }
+      : {}),
+  };
+}
+
+function setLastFailure(purpose, source, retryAfterText = null, detail = null) {
   lastFailureSourceByPurpose[purpose] = source;
-  lastFailureDetailsByPurpose[purpose] = source
-    ? {
-        source,
-        retryAfterText: retryAfterText || null,
-        namespace: getUsageNamespace(),
-      }
-    : null;
+  if (!source) {
+    lastFailureDetailsByPurpose[purpose] = null;
+    return;
+  }
+  const normalized = normalizeFailureDetail(
+    {
+      ...(detail || {}),
+      retryAfterText: detail?.retryAfterText || retryAfterText || null,
+    },
+    { source },
+  );
+  lastFailureDetailsByPurpose[purpose] = {
+    ...normalized,
+    namespace: getUsageNamespace(),
+  };
 }
 
 function getEffectiveApiKey() {
@@ -103,17 +171,296 @@ function getLastGeminiFailureDetails(purpose = 'receptionist') {
   return lastFailureDetailsByPurpose[purpose] || null;
 }
 
-function classify429Quota(errorText = '') {
+function parseDurationTextToSeconds(raw = '') {
+  const txt = String(raw || '').trim();
+  if (!txt) return null;
+  if (/^\d+(?:\.\d+)?$/.test(txt)) {
+    return Math.max(0, Math.round(Number(txt)));
+  }
+  let totalSec = 0;
+  let matched = false;
+  const hMatch = /(\d+(?:\.\d+)?)h/i.exec(txt);
+  const mMatch = /(\d+(?:\.\d+)?)m(?!s)/i.exec(txt);
+  const sMatch = /(\d+(?:\.\d+)?)s/i.exec(txt);
+  const msMatch = /(\d+(?:\.\d+)?)ms/i.exec(txt);
+  if (hMatch) {
+    totalSec += Number(hMatch[1]) * 3600;
+    matched = true;
+  }
+  if (mMatch) {
+    totalSec += Number(mMatch[1]) * 60;
+    matched = true;
+  }
+  if (sMatch) {
+    totalSec += Number(sMatch[1]);
+    matched = true;
+  }
+  if (msMatch) {
+    totalSec += Number(msMatch[1]) / 1000;
+    matched = true;
+  }
+  if (!matched) return null;
+  return Math.max(0, Math.ceil(totalSec));
+}
+
+function extractRetryAfterHeaderSeconds(headers) {
+  if (!headers) return null;
+  let raw = null;
+  if (typeof headers.get === 'function') {
+    raw = headers.get('retry-after');
+  } else if (typeof headers === 'object') {
+    raw = headers['retry-after'] ?? headers['Retry-After'] ?? null;
+  }
+  if (raw === null || raw === undefined) return null;
+  const str = String(raw).trim();
+  if (!str) return null;
+  if (/^\d+(?:\.\d+)?$/.test(str)) {
+    return Math.max(0, Math.ceil(Number(str)));
+  }
+  const dateMs = Date.parse(str);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, Math.ceil((dateMs - Date.now()) / 1000));
+  }
+  return null;
+}
+
+function sanitizeSafeToken(val = '', pattern = /^[A-Za-z0-9_.-]{1,120}$/) {
+  const clean = String(val || '').trim();
+  if (!clean || !pattern.test(clean)) return null;
+  return clean;
+}
+
+function parseGoogleErrorInfo(bodyText = '', headers = null) {
+  const txt = String(bodyText || '');
+  let parsed = null;
+  try {
+    parsed = JSON.parse(txt);
+  } catch {
+    parsed = null;
+  }
+
+  const errObj = parsed?.error || parsed || {};
+  const googleErrorStatus = sanitizeSafeToken(errObj?.status, /^[A-Z0-9_]{2,64}$/);
+  let quotaId = null;
+  let retryDelaySeconds = null;
+  let retryDelayRaw = null;
+
+  const details = Array.isArray(errObj?.details) ? errObj.details : [];
+  for (const d of details) {
+    if (!quotaId && Array.isArray(d?.violations)) {
+      for (const v of d.violations) {
+        const candidateQuota = sanitizeSafeToken(v?.quotaId, /^[A-Za-z0-9_.-]{2,120}$/);
+        if (candidateQuota) {
+          quotaId = candidateQuota;
+          break;
+        }
+      }
+    }
+    if (d?.retryDelay && retryDelaySeconds === null) {
+      retryDelayRaw = String(d.retryDelay).trim();
+      retryDelaySeconds = parseDurationTextToSeconds(retryDelayRaw);
+    }
+  }
+
+  if (!quotaId) {
+    const quotaMatch = /\b(GenerateRequestsPer[A-Za-z0-9_-]{2,80}|[A-Za-z0-9_-]*Per(?:Day|Minute)[A-Za-z0-9_-]{0,80})\b/.exec(txt);
+    if (quotaMatch) {
+      quotaId = sanitizeSafeToken(quotaMatch[1], /^[A-Za-z0-9_.-]{2,120}$/);
+    }
+  }
+
+  const retryPhraseMatch = /Please retry in ([^\s."\\]+)/i.exec(txt);
+  const retryAfterText = retryPhraseMatch
+    ? retryPhraseMatch[1]
+    : retryDelayRaw && /^\d+(?:\.\d+)?(?:ms|s|m|h)+$/i.test(retryDelayRaw)
+      ? retryDelayRaw
+      : null;
+
+  const headerSeconds = extractRetryAfterHeaderSeconds(headers);
+  const phraseSeconds = retryPhraseMatch ? parseDurationTextToSeconds(retryPhraseMatch[1]) : null;
+  const retryAfterSeconds = headerSeconds ?? retryDelaySeconds ?? phraseSeconds ?? null;
+
+  return {
+    googleErrorStatus,
+    quotaId,
+    retryAfterSeconds,
+    retryAfterText,
+  };
+}
+
+function classify429Quota(errorText = '', headers = null) {
   const txt = String(errorText || '');
+  const info = parseGoogleErrorInfo(txt, headers);
   const isDaily =
     /PerDay|requests per day|GenerateRequestsPerDay|Please retry in \d+h/i.test(txt) ||
+    (Boolean(info.quotaId) && /PerDay/i.test(info.quotaId)) ||
+    (info.retryAfterSeconds !== null && info.retryAfterSeconds >= 3600) ||
     /"retryDelay"\s*:\s*"\d{4,}s"/i.test(txt);
-  const retryMatch = /Please retry in ([^\s."\\]+)/i.exec(txt);
   return {
     isDaily,
     source: isDaily ? 'fallback_quota_daily' : 'fallback_quota_rpm',
-    retryAfterText: retryMatch ? retryMatch[1] : null,
+    retryAfterText: info.retryAfterText,
+    retryAfterSeconds: info.retryAfterSeconds,
+    quotaId: info.quotaId,
+    googleErrorStatus: info.googleErrorStatus || 'RESOURCE_EXHAUSTED',
   };
+}
+
+function classifyHttpFailure(status, errorText = '', headers = null) {
+  const code = Number(status || 0);
+  const info = parseGoogleErrorInfo(errorText, headers);
+  if (code === 429) {
+    const q = classify429Quota(errorText, headers);
+    return {
+      kind: 'http',
+      source: q.source,
+      retryable: !q.isDaily,
+      httpStatus: 429,
+      googleErrorStatus: q.googleErrorStatus || 'RESOURCE_EXHAUSTED',
+      quotaId: q.quotaId,
+      retryAfterSeconds: q.retryAfterSeconds,
+      retryAfterText: q.retryAfterText,
+    };
+  }
+  if (code >= 500) {
+    return {
+      kind: 'http',
+      source: 'fallback_unavailable',
+      retryable: true,
+      httpStatus: code,
+      googleErrorStatus: info.googleErrorStatus || (code === 503 ? 'UNAVAILABLE' : 'INTERNAL'),
+      quotaId: info.quotaId,
+      retryAfterSeconds: info.retryAfterSeconds,
+      retryAfterText: info.retryAfterText,
+    };
+  }
+  if (code >= 400) {
+    return {
+      kind: 'http',
+      source: 'fallback_client_error',
+      retryable: false,
+      httpStatus: code,
+      googleErrorStatus:
+        info.googleErrorStatus ||
+        (code === 400
+          ? 'INVALID_ARGUMENT'
+          : code === 403
+            ? 'PERMISSION_DENIED'
+            : code === 404
+              ? 'NOT_FOUND'
+              : 'CLIENT_ERROR'),
+      quotaId: info.quotaId,
+      retryAfterSeconds: info.retryAfterSeconds,
+      retryAfterText: info.retryAfterText,
+    };
+  }
+  return {
+    kind: 'http',
+    source: 'fallback_unavailable',
+    retryable: false,
+    httpStatus: code || null,
+    googleErrorStatus: info.googleErrorStatus,
+    quotaId: info.quotaId,
+    retryAfterSeconds: info.retryAfterSeconds,
+    retryAfterText: info.retryAfterText,
+  };
+}
+
+function extractSafeErrorLine(err) {
+  const stackLines = String(err?.stack || '')
+    .split(/\r?\n/)
+    .slice(1)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const preferred =
+    stackLines.find((l) => /[\\/](?:src|scripts|tests)[\\/].+:\d+/.test(l)) ||
+    stackLines.find((l) => /:\d+(?::\d+)?/.test(l)) ||
+    '';
+  if (!preferred) return 'unknown';
+  const match = /\(?([^()]+?):(\d+)(?::\d+)?\)?$/.exec(preferred);
+  if (!match) return 'unknown';
+  const rawFile = match[1].replace(/\\/g, '/');
+  const markerMatch = /(?:^|\/)((?:src|scripts|tests)\/[^/]+(?:\/[^/]+)*)$/.exec(rawFile);
+  const relFile = markerMatch ? markerMatch[1] : rawFile.split('/').slice(-2).join('/');
+  return `${relFile}:${match[2]}`;
+}
+
+function classifyCaughtError(err, { didTimeout = false } = {}) {
+  const code = String(err?.code || err?.cause?.code || '').toUpperCase();
+  const name = String(err?.name || 'Error');
+  const msgLower = String(err?.message || '').toLowerCase();
+
+  if (
+    didTimeout ||
+    name === 'TimeoutError' ||
+    ['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)
+  ) {
+    return {
+      kind: 'timeout',
+      source: 'fallback_network',
+      retryable: false,
+      httpStatus: null,
+      googleErrorStatus: null,
+      quotaId: null,
+      retryAfterSeconds: null,
+    };
+  }
+
+  if (name === 'AbortError') {
+    return {
+      kind: 'abort',
+      source: 'fallback_network',
+      retryable: false,
+      httpStatus: null,
+      googleErrorStatus: null,
+      quotaId: null,
+      retryAfterSeconds: null,
+    };
+  }
+
+  const isNetworkTransport =
+    ['ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'ERR_HERMETIC_NETWORK_BLOCKED'].includes(code) ||
+    code.startsWith('UND_ERR_') ||
+    msgLower.includes('fetch failed') ||
+    msgLower.includes('network') ||
+    msgLower.includes('socket hang up') ||
+    msgLower.includes('err_hermetic_network_blocked');
+
+  if (isNetworkTransport) {
+    return {
+      kind: 'network',
+      source: 'fallback_network',
+      retryable: false,
+      httpStatus: null,
+      googleErrorStatus: null,
+      quotaId: null,
+      retryAfterSeconds: null,
+    };
+  }
+
+  return {
+    kind: 'app_exception',
+    source: 'fallback_app_error',
+    retryable: false,
+    httpStatus: null,
+    googleErrorStatus: null,
+    quotaId: null,
+    retryAfterSeconds: null,
+    errorName: sanitizeSafeToken(name, /^[A-Za-z0-9_]{1,64}$/) || 'Error',
+    errorLine: extractSafeErrorLine(err),
+  };
+}
+
+function computeTransientRetryDelayMs(policy, failure, retryIdx) {
+  if (!policy || !policy.enabled || retryIdx >= policy.maxRetries) return null;
+  if (failure?.retryAfterSeconds !== null && failure?.retryAfterSeconds !== undefined) {
+    const requestedMs = Math.round(Number(failure.retryAfterSeconds) * 1000);
+    if (!Number.isFinite(requestedMs) || requestedMs < 0) return null;
+    if (requestedMs > policy.maxTotalWaitMs) return null;
+    return Math.max(0, requestedMs);
+  }
+  const expMs = Math.round(policy.baseBackoffMs * 2 ** retryIdx);
+  return Math.max(0, expMs);
 }
 
 function getClinicTodayKey() {
@@ -317,19 +664,260 @@ async function recordTokenUsage(purpose, totalTokens = 0) {
   }
 }
 
+async function executeModelCandidates({
+  purpose,
+  models,
+  apiKey,
+  maxBudget,
+  timeoutMs,
+  buildRequestBody,
+  validatePayload,
+  handle400Fallback = null,
+}) {
+  const retryPolicy = evalRetryPolicy?.enabled ? evalRetryPolicy : null;
+  let httpCalls = 0;
+  const attemptLatenciesMs = [];
+  let lastFailure = null;
+  let transientRetriesUsed = 0;
+  let totalWaitMs = 0;
+  const maxLoopIterations = models.length + (retryPolicy ? retryPolicy.maxRetries : 1) + 1;
+
+  let modelIdx = 0;
+  let iteration = 0;
+  while (modelIdx < models.length && iteration < maxLoopIterations) {
+    iteration += 1;
+    const model = models[modelIdx];
+    const requestBody = buildRequestBody(model);
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+
+    const budgetOk = await consumeDailyBudget(purpose, maxBudget);
+    if (!budgetOk) {
+      await recordFallbackEvent({ purpose, source: 'fallback_budget', model });
+      return {
+        ok: false,
+        source: 'fallback_budget',
+        failureDetail: normalizeFailureDetail(
+          {
+            kind: 'budget',
+            source: 'fallback_budget',
+            model,
+            attempts: httpCalls,
+            attemptLatenciesMs,
+          },
+          { source: 'fallback_budget' },
+        ),
+        llmCalls: httpCalls,
+        attemptLatenciesMs,
+      };
+    }
+
+    const controller = new AbortController();
+    let didTimeout = false;
+    const timeoutHandle = setTimeout(() => {
+      didTimeout = true;
+      controller.abort();
+    }, timeoutMs);
+
+    const attemptStart = Date.now();
+    try {
+      httpCalls += 1;
+      let res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutHandle);
+      attemptLatenciesMs.push(Math.max(0, Date.now() - attemptStart));
+
+      let errTxt = '';
+      if (!res.ok) {
+        errTxt = await res.text().catch(() => '');
+      }
+
+      if (res.status === 400 && typeof handle400Fallback === 'function') {
+        const fbReq = handle400Fallback(requestBody, errTxt);
+        if (fbReq) {
+          const fbBudgetOk = await consumeDailyBudget(purpose, maxBudget);
+          if (!fbBudgetOk) {
+            await recordFallbackEvent({ purpose, source: 'fallback_budget', model });
+            return {
+              ok: false,
+              source: 'fallback_budget',
+              failureDetail: normalizeFailureDetail(
+                { kind: 'budget', source: 'fallback_budget', model, attempts: httpCalls, attemptLatenciesMs },
+                { source: 'fallback_budget' },
+              ),
+              llmCalls: httpCalls,
+              attemptLatenciesMs,
+            };
+          }
+          const fbCtrl = new AbortController();
+          let fbTimeout = false;
+          const fbTimer = setTimeout(() => {
+            fbTimeout = true;
+            fbCtrl.abort();
+          }, timeoutMs);
+          const fbStart = Date.now();
+          try {
+            httpCalls += 1;
+            res = await fetch(endpoint, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey,
+              },
+              body: JSON.stringify(fbReq),
+              signal: fbCtrl.signal,
+            });
+            clearTimeout(fbTimer);
+            attemptLatenciesMs.push(Math.max(0, Date.now() - fbStart));
+            errTxt = res.ok ? '' : await res.text().catch(() => '');
+          } catch (fbErr) {
+            clearTimeout(fbTimer);
+            attemptLatenciesMs.push(Math.max(0, Date.now() - fbStart));
+            lastFailure = { ...classifyCaughtError(fbErr, { didTimeout: fbTimeout }), model };
+            break;
+          }
+        }
+      }
+
+      if (!res.ok) {
+        const httpFailure = classifyHttpFailure(res.status, errTxt, res.headers);
+        lastFailure = { ...httpFailure, model };
+        logger.warn(
+          {
+            model,
+            status: res.status,
+            source: httpFailure.source,
+            googleErrorStatus: httpFailure.googleErrorStatus,
+            quotaId: httpFailure.quotaId,
+            retryAfterSeconds: httpFailure.retryAfterSeconds,
+          },
+          '[gemini.client] Gemini API returned non-OK status',
+        );
+
+        // Daily quota and client errors (400/403): NO retry, NO failover
+        if (httpFailure.source === 'fallback_quota_daily' || res.status === 400 || res.status === 403) {
+          break;
+        }
+        // 404 model unknown: NO retry on same model; try next distinct candidate if available
+        if (res.status === 404) {
+          modelIdx += 1;
+          continue;
+        }
+
+        // Transient: 429 RPM or 5xx (500/503)
+        if (retryPolicy && httpFailure.retryable && transientRetriesUsed < retryPolicy.maxRetries) {
+          const desiredWait = computeTransientRetryDelayMs(retryPolicy, httpFailure, transientRetriesUsed);
+          const remainingBudgetMs = retryPolicy.maxTotalWaitMs - totalWaitMs;
+          if (desiredWait !== null && remainingBudgetMs > 0) {
+            const waitMs = Math.min(desiredWait, remainingBudgetMs);
+            if (waitMs > 0) {
+              await retryPolicy.sleepFn(waitMs);
+              totalWaitMs += waitMs;
+            }
+            transientRetriesUsed += 1;
+            modelIdx = modelIdx + 1 < models.length ? modelIdx + 1 : 0;
+            continue;
+          }
+        } else if (!retryPolicy && res.status === 503 && process.env.NODE_ENV !== 'test' && iteration === 1) {
+          await new Promise((r) => setTimeout(r, 900));
+          continue;
+        }
+
+        if (!retryPolicy && modelIdx + 1 < models.length) {
+          modelIdx += 1;
+          continue;
+        }
+        break;
+      }
+
+      let payload;
+      try {
+        payload = await res.json();
+      } catch {
+        lastFailure = {
+          kind: 'schema',
+          source: 'fallback_unavailable',
+          httpStatus: res.status,
+          googleErrorStatus: null,
+          quotaId: null,
+          retryAfterSeconds: null,
+          model,
+        };
+        break;
+      }
+
+      const validated = validatePayload(payload, model);
+      if (!validated.ok) {
+        lastFailure = {
+          kind: validated.kind || 'schema',
+          source: validated.source || 'fallback_unavailable',
+          httpStatus: res.status,
+          googleErrorStatus: validated.googleErrorStatus || null,
+          quotaId: null,
+          retryAfterSeconds: null,
+          model,
+        };
+        if (validated.fatal) break;
+        modelIdx += 1;
+        continue;
+      }
+
+      return {
+        ok: true,
+        model,
+        payload,
+        result: validated.value,
+        llmCalls: httpCalls,
+        attemptLatenciesMs,
+      };
+    } catch (err) {
+      clearTimeout(timeoutHandle);
+      attemptLatenciesMs.push(Math.max(0, Date.now() - attemptStart));
+      const caught = classifyCaughtError(err, { didTimeout });
+      lastFailure = { ...caught, model };
+      logger.warn(
+        {
+          model,
+          kind: caught.kind,
+          source: caught.source,
+          errorName: caught.errorName,
+          errorLine: caught.errorLine,
+        },
+        '[gemini.client] Request failed with transport/runtime error',
+      );
+      if (!retryPolicy && caught.kind === 'timeout' && modelIdx + 1 < models.length) {
+        modelIdx += 1;
+        continue;
+      }
+      break;
+    }
+  }
+
+  const finalSource = lastFailure?.source || 'fallback_unavailable';
+  return {
+    ok: false,
+    source: finalSource,
+    failureDetail: normalizeFailureDetail(
+      {
+        ...(lastFailure || {}),
+        attempts: httpCalls,
+        attemptLatenciesMs,
+      },
+      { source: finalSource },
+    ),
+    llmCalls: httpCalls,
+    attemptLatenciesMs,
+  };
+}
+
 /**
  * Unified Structured Gemini caller with multi-model fallback, timeouts, budget & circuit breaker.
- *
- * @param {object} params
- * @param {'triage'|'intake_summary'} params.purpose
- * @param {string} [params.systemInstruction]
- * @param {Array<{role: string, parts: Array<{text: string}>}>} params.contents
- * @param {object} [params.responseSchema] - Optional Gemini responseSchema for structured JSON
- * @param {import('zod').ZodSchema} [params.zodSchema] - Required validator for LLM output
- * @param {number} [params.maxOutputTokens=600]
- * @param {number} [params.temperature=0.1]
- * @param {number} [params.timeoutMs=10000]
- * @returns {Promise<{ data: any, model: string, usageMetadata?: object } | null>}
  */
 async function generateStructuredWithOutcome({
   purpose = 'triage',
@@ -343,55 +931,59 @@ async function generateStructuredWithOutcome({
 }) {
   setLastFailure(purpose, null);
 
-  // Check AI processing feature flag
   if (!configService.aiProcessingEnabled) {
     logger.info({ purpose }, '[gemini.client] AI processing disabled by config');
-    setLastFailure(purpose, 'fallback_disabled');
-    return { ok: false, data: null, source: 'fallback_disabled', model: null };
+    setLastFailure(purpose, 'fallback_disabled', null, { kind: 'budget', attempts: 0 });
+    return {
+      ok: false,
+      data: null,
+      source: 'fallback_disabled',
+      model: null,
+      llmCalls: 0,
+      failureDetail: getLastGeminiFailureDetails(purpose),
+    };
   }
 
   const apiKey = getEffectiveApiKey();
   if (!apiKey) {
     logger.info({ purpose }, '[gemini.client] No GEMINI_API_KEY configured');
-    setLastFailure(purpose, 'fallback_no_key');
-    return { ok: false, data: null, source: 'fallback_no_key', model: null };
+    setLastFailure(purpose, 'fallback_no_key', null, { kind: 'budget', attempts: 0 });
+    return {
+      ok: false,
+      data: null,
+      source: 'fallback_no_key',
+      model: null,
+      llmCalls: 0,
+      failureDetail: getLastGeminiFailureDetails(purpose),
+    };
   }
 
   if (isCircuitOpen(purpose)) {
     logger.warn({ purpose }, '[gemini.client] Circuit breaker active, skipping Gemini call');
-    setLastFailure(purpose, 'fallback_circuit');
-    return { ok: false, data: null, source: 'fallback_circuit', model: null };
+    setLastFailure(purpose, 'fallback_circuit', null, { kind: 'circuit', attempts: 0 });
+    return {
+      ok: false,
+      data: null,
+      source: 'fallback_circuit',
+      model: null,
+      llmCalls: 0,
+      failureDetail: getLastGeminiFailureDetails(purpose),
+    };
   }
 
-  // Budget cap per actual Gemini HTTP call
-  const maxBudget = purpose === 'intake_summary'
-    ? configService.intakeSummaryDailyBudget
-    : configService.chatDailyBudget;
-
+  const maxBudget = purpose === 'intake_summary' ? configService.intakeSummaryDailyBudget : configService.chatDailyBudget;
   const effectiveTimeout = timeoutMs || (purpose === 'intake_summary' ? 20000 : 10000);
   const maxCallsPerMsg = Math.max(1, configService.chatMaxLlmCallsPerMessage || 2);
   const configuredModels = configService.geminiModels || ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
   const models = configuredModels.slice(0, maxCallsPerMsg);
-  let hadBudgetFailure = false;
-  let lastQuotaSource = null;
-  let lastRetryAfter = null;
 
-  // Try models in order (at most maxCallsPerMsg calls per user message)
-  for (const model of models) {
-    const budgetOk = await consumeDailyBudget(purpose, maxBudget);
-    if (!budgetOk) {
-      hadBudgetFailure = true;
-      setLastFailure(purpose, 'fallback_budget');
-      await recordFallbackEvent({ purpose, source: 'fallback_budget', model });
-      return { ok: false, data: null, source: 'fallback_budget', model: null };
-    }
-
-    const controller = new AbortController();
-    const timeoutHandle = setTimeout(() => controller.abort(), effectiveTimeout);
-
-    try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-
+  const outcome = await executeModelCandidates({
+    purpose,
+    models,
+    apiKey,
+    maxBudget,
+    timeoutMs: effectiveTimeout,
+    buildRequestBody: () => {
       const requestBody = {
         contents,
         generationConfig: {
@@ -400,148 +992,89 @@ async function generateStructuredWithOutcome({
           responseMimeType: 'application/json',
         },
       };
-
-      if (responseSchema) {
-        requestBody.generationConfig.responseSchema = responseSchema;
-      }
-
-      if (systemInstruction) {
-        requestBody.systemInstruction = {
-          parts: [{ text: systemInstruction }],
-        };
-      }
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify(requestBody),
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeoutHandle);
-
-      // Handle failover status codes: 404 (model removed/unknown), 429 (rate-limit/quota), 5xx (server error)
-      if (res.status === 404 || res.status === 429 || res.status >= 500) {
-        const errorText = await res.text().catch(() => '');
-        if (res.status === 429) {
-          const q = classify429Quota(errorText);
-          lastQuotaSource = q.source;
-          if (q.retryAfterText) lastRetryAfter = q.retryAfterText;
-        }
-        logger.warn(
-          { model, status: res.status, quotaSource: res.status === 429 ? lastQuotaSource : null, errorText: errorText.slice(0, 200) },
-          '[gemini.client] Model returned failover status, trying next candidate',
-        );
-        continue;
-      }
-
-      if (!res.ok) {
-        const errorText = await res.text().catch(() => '');
-        logger.error({ model, status: res.status, errorText }, '[gemini.client] Gemini request failed');
-        recordFailure(purpose);
-        return { ok: false, data: null, source: 'fallback_error', model };
-      }
-
-      const payload = await res.json();
-
-      // Check prompt feedback blockReason
+      if (responseSchema) requestBody.generationConfig.responseSchema = responseSchema;
+      if (systemInstruction) requestBody.systemInstruction = { parts: [{ text: systemInstruction }] };
+      return requestBody;
+    },
+    validatePayload: (payload, model) => {
       if (payload?.promptFeedback?.blockReason) {
         logger.warn({ blockReason: payload.promptFeedback.blockReason }, '[gemini.client] Prompt blocked by safety');
-        return { ok: false, data: null, source: 'fallback_error', model };
+        return { ok: false, kind: 'schema', source: 'fallback_client_error', fatal: true };
       }
-
       const candidate = payload?.candidates?.[0];
       const finishReason = candidate?.finishReason;
-
-      // SAFETY, RECITATION, MAX_TOKENS without complete object are considered errors
       if (finishReason && finishReason !== 'STOP') {
         logger.warn({ finishReason }, '[gemini.client] Candidate finished with non-STOP status');
-        return { ok: false, data: null, source: 'fallback_error', model };
+        return { ok: false, kind: 'schema', source: 'fallback_unavailable', fatal: true };
       }
-
       const rawText = candidate?.content?.parts?.[0]?.text;
       if (!rawText) {
         logger.warn({ model }, '[gemini.client] Empty candidate text from Gemini');
-        continue;
+        return { ok: false, kind: 'schema', source: 'fallback_unavailable', fatal: false };
       }
-
-      // Parse JSON
       let parsedJson;
       try {
         parsedJson = JSON.parse(rawText.trim());
       } catch (parseErr) {
-        logger.warn({ parseErr: parseErr.message, rawText: rawText.slice(0, 150) }, '[gemini.client] JSON parse failed');
-        return { ok: false, data: null, source: 'fallback_error', model };
+        logger.warn({ parseErr: parseErr.message }, '[gemini.client] JSON parse failed');
+        return { ok: false, kind: 'schema', source: 'fallback_unavailable', fatal: true };
       }
-
-      // Schema validation via Zod
       if (zodSchema) {
         const validation = zodSchema.safeParse(parsedJson);
         if (!validation.success) {
-          logger.warn(
-            { errors: validation.error.issues, parsedJson },
-            '[gemini.client] Zod schema validation failed for LLM response',
-          );
-          return { ok: false, data: null, source: 'fallback_error', model };
+          logger.warn({ issueCount: validation.error.issues.length }, '[gemini.client] Zod schema validation failed');
+          return { ok: false, kind: 'schema', source: 'fallback_unavailable', fatal: true };
         }
         parsedJson = validation.data;
       }
+      return { ok: true, value: parsedJson };
+    },
+  });
 
-      // Record successful usage
-      recordSuccess(purpose);
-      const totalTokens = payload?.usageMetadata?.totalTokenCount || 0;
-      await recordTokenUsage(purpose, totalTokens);
-
-      logger.info(
-        {
-          purpose,
-          model,
-          promptTokens: payload?.usageMetadata?.promptTokenCount,
-          candidatesTokens: payload?.usageMetadata?.candidatesTokenCount,
-          totalTokens,
-        },
-        '[gemini.client] Call completed successfully',
-      );
-
-      return {
-        ok: true,
-        source: 'live',
-        data: parsedJson,
-        model,
-        usageMetadata: payload?.usageMetadata,
-      };
-    } catch (err) {
-      clearTimeout(timeoutHandle);
-      if (err.name === 'AbortError') {
-        logger.warn({ model, timeoutMs: effectiveTimeout }, '[gemini.client] Request aborted due to timeout');
-      } else {
-        logger.warn({ model, err: err.message }, '[gemini.client] Error calling model');
-      }
-      // Continue to next model if available
-    }
+  if (outcome.ok) {
+    recordSuccess(purpose);
+    const totalTokens = outcome.payload?.usageMetadata?.totalTokenCount || 0;
+    await recordTokenUsage(purpose, totalTokens);
+    logger.info(
+      {
+        purpose,
+        model: outcome.model,
+        promptTokens: outcome.payload?.usageMetadata?.promptTokenCount,
+        candidatesTokens: outcome.payload?.usageMetadata?.candidatesTokenCount,
+        totalTokens,
+      },
+      '[gemini.client] Call completed successfully',
+    );
+    return {
+      ok: true,
+      source: 'live',
+      data: outcome.result,
+      model: outcome.model,
+      llmCalls: outcome.llmCalls,
+      usageMetadata: outcome.payload?.usageMetadata,
+    };
   }
 
-  // All models exhausted
-  recordFailure(purpose);
-  const finalSource = hadBudgetFailure ? 'fallback_budget' : (lastQuotaSource || 'fallback_error');
-  setLastFailure(purpose, finalSource, lastRetryAfter);
-  if (['fallback_quota_daily', 'fallback_quota_rpm'].includes(finalSource)) {
+  if (outcome.source !== 'fallback_budget') {
+    recordFailure(purpose);
+  }
+  setLastFailure(purpose, outcome.source, outcome.failureDetail?.retryAfterText || null, outcome.failureDetail);
+  if (['fallback_quota_daily', 'fallback_quota_rpm'].includes(outcome.source)) {
     await recordFallbackEvent({
       purpose,
-      source: finalSource,
-      retryAfterText: lastRetryAfter,
-      model: models[models.length - 1] || null,
+      source: outcome.source,
+      retryAfterText: outcome.failureDetail?.retryAfterText || null,
+      model: outcome.failureDetail?.model || models[models.length - 1] || null,
     });
   }
   return {
     ok: false,
     data: null,
-    source: finalSource,
-    retryAfterText: lastRetryAfter,
+    source: outcome.source,
+    retryAfterText: outcome.failureDetail?.retryAfterText || null,
     model: null,
+    llmCalls: outcome.llmCalls || 0,
+    failureDetail: getLastGeminiFailureDetails(purpose),
   };
 }
 
@@ -598,67 +1131,46 @@ async function generateWithTools({
 
   if (!configService.aiProcessingEnabled) {
     logger.info({ purpose }, '[gemini.client] AI processing disabled by config');
-    setLastFailure(purpose, 'fallback_disabled');
+    setLastFailure(purpose, 'fallback_disabled', null, { kind: 'budget', attempts: 0 });
     return null;
   }
 
   const apiKey = getEffectiveApiKey();
   if (!apiKey) {
     logger.info({ purpose }, '[gemini.client] No GEMINI_API_KEY configured');
-    setLastFailure(purpose, 'fallback_no_key');
+    setLastFailure(purpose, 'fallback_no_key', null, { kind: 'budget', attempts: 0 });
     return null;
   }
 
   if (isCircuitOpen(purpose)) {
     logger.warn({ purpose }, '[gemini.client] Circuit breaker active, skipping tool-calling loop');
-    setLastFailure(purpose, 'fallback_circuit');
+    setLastFailure(purpose, 'fallback_circuit', null, { kind: 'circuit', attempts: 0 });
     return null;
   }
 
-  const maxBudget = purpose === 'receptionist'
-    ? configService.aiReceptionistDailyBudget
-    : configService.chatDailyBudget;
-
+  const maxBudget = purpose === 'receptionist' ? configService.aiReceptionistDailyBudget : configService.chatDailyBudget;
   const configuredMaxSteps = maxSteps ?? configService.chatMaxLlmCallsPerMessage ?? 2;
   const models = configService.geminiModels || ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
   const workingContents = Array.isArray(contents) ? [...contents] : [];
   const toolTrace = [];
   let totalTokensUsed = 0;
   let httpCalls = 0;
+  const allAttemptLatenciesMs = [];
   const effectiveMaxSteps = Math.min(Math.max(1, Number(configuredMaxSteps) || 2), 4);
   const resolvedFinalMode = finalAnswerMode === 'two_step' ? 'two_step' : 'any';
-  let lastQuotaSource = null;
-  let lastRetryAfterText = null;
 
   for (let step = 0; step < effectiveMaxSteps; step += 1) {
-    let stepCandidate = null;
-    let stepModel = null;
+    const shouldForceFinal = Boolean(finalToolName) && (effectiveMaxSteps === 1 || step === effectiveMaxSteps - 1);
+    const finalDecl = finalToolName ? tools.find((t) => t.name === finalToolName) : null;
+    const isTwoStepFinal = shouldForceFinal && resolvedFinalMode === 'two_step' && Boolean(finalDecl);
 
-    for (const model of models) {
-      // Count every actual HTTP call to Gemini against daily budget
-      const budgetOk = await consumeDailyBudget(purpose, maxBudget);
-      if (!budgetOk) {
-        setLastFailure(purpose, 'fallback_budget');
-        await recordFallbackEvent({ purpose, source: 'fallback_budget', model });
-        if (step === 0) return null;
-        recordSuccess(purpose);
-        await recordTokenUsage(purpose, totalTokensUsed);
-        return {
-          text: '',
-          model: 'budget-exhausted',
-          budgetExhausted: true,
-          steps: step,
-          llmCalls: httpCalls,
-          toolTrace,
-          totalTokens: totalTokensUsed,
-        };
-      }
-
-      const controller = new AbortController();
-      const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        httpCalls += 1;
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const stepOutcome = await executeModelCandidates({
+      purpose,
+      models,
+      apiKey,
+      maxBudget,
+      timeoutMs,
+      buildRequestBody: () => {
         const requestBody = {
           contents: workingContents,
           generationConfig: {
@@ -666,10 +1178,6 @@ async function generateWithTools({
             maxOutputTokens,
           },
         };
-        const shouldForceFinal = Boolean(finalToolName) && (effectiveMaxSteps === 1 || step === effectiveMaxSteps - 1);
-        const finalDecl = finalToolName ? tools.find((t) => t.name === finalToolName) : null;
-        const isTwoStepFinal = shouldForceFinal && resolvedFinalMode === 'two_step' && Boolean(finalDecl);
-
         if (systemInstruction) {
           const stepInstruction = isTwoStepFinal
             ? `${systemInstruction}\n\n[BƯỚC CUỐI]: Chỉ được gọi hàm \`${finalToolName}\` theo đúng schema JSON để trả kết quả cuối cùng.`
@@ -678,11 +1186,8 @@ async function generateWithTools({
         }
         if (Array.isArray(tools) && tools.length > 0) {
           if (isTwoStepFinal) {
-            // two_step mode avoids mode=ANY + allowedFunctionNames while narrowing declaration to final_answer
             requestBody.tools = [{ functionDeclarations: [finalDecl] }];
-            requestBody.toolConfig = {
-              functionCallingConfig: { mode: 'AUTO' },
-            };
+            requestBody.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
           } else {
             requestBody.tools = [{ functionDeclarations: tools }];
             if (finalToolName) {
@@ -699,119 +1204,92 @@ async function generateWithTools({
             }
           }
         }
-
-        let res = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: JSON.stringify(requestBody),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutHandle);
-
-        // Defensive fallback if an upstream endpoint rejects `mode: ANY` + `allowedFunctionNames`
+        return requestBody;
+      },
+      handle400Fallback: (reqBody, errTxt = '') => {
         if (
-          res.status === 400 &&
-          finalToolName &&
-          requestBody.toolConfig?.functionCallingConfig?.allowedFunctionNames &&
-          (await consumeDailyBudget(purpose, maxBudget))
+          !finalToolName ||
+          !finalDecl ||
+          !reqBody?.toolConfig?.functionCallingConfig?.allowedFunctionNames ||
+          !/allowedFunctionNames|functionCallingConfig/i.test(errTxt)
         ) {
-          const finalDecl = tools.find((t) => t.name === finalToolName);
-          if (finalDecl) {
-            const fallbackBody = {
-              ...requestBody,
-              tools: [{ functionDeclarations: [finalDecl] }],
-              toolConfig: { functionCallingConfig: { mode: 'ANY' } },
-            };
-            const fbCtrl = new AbortController();
-            const fbTimer = setTimeout(() => fbCtrl.abort(), timeoutMs);
-            try {
-              httpCalls += 1;
-              res = await fetch(endpoint, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-goog-api-key': apiKey,
-                },
-                body: JSON.stringify(fallbackBody),
-                signal: fbCtrl.signal,
-              });
-            } finally {
-              clearTimeout(fbTimer);
-            }
-          }
-        }
-
-        // Retry once cleanly on transient 503 UNAVAILABLE spikes in live mode
-        if (res.status === 503 && process.env.NODE_ENV !== 'test') {
-          await new Promise((r) => setTimeout(r, 900));
-          const retryCtrl = new AbortController();
-          const retryTimer = setTimeout(() => retryCtrl.abort(), timeoutMs);
-          try {
-            httpCalls += 1;
-            res = await fetch(endpoint, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': apiKey,
-              },
-              body: JSON.stringify(requestBody),
-              signal: retryCtrl.signal,
-            });
-          } finally {
-            clearTimeout(retryTimer);
-          }
-        }
-
-        if (res.status === 404 || res.status === 429 || res.status >= 500) {
-          if (res.status === 429) {
-            const errTxt = await res.text().catch(() => '');
-            const q = classify429Quota(errTxt);
-            lastQuotaSource = q.source;
-            if (q.retryAfterText) lastRetryAfterText = q.retryAfterText;
-          }
-          continue;
-        }
-        if (!res.ok) {
-          recordFailure(purpose);
-          setLastFailure(purpose, 'fallback_error');
           return null;
         }
-
-        const payload = await res.json();
+        return {
+          ...reqBody,
+          tools: [{ functionDeclarations: [finalDecl] }],
+          toolConfig: { functionCallingConfig: { mode: 'ANY' } },
+        };
+      },
+      validatePayload: (payload) => {
         if (payload?.promptFeedback?.blockReason) {
-          setLastFailure(purpose, 'fallback_error');
-          return null;
+          return {
+            ok: false,
+            kind: 'schema',
+            source: 'fallback_client_error',
+            googleErrorStatus: String(payload.promptFeedback.blockReason),
+            fatal: true,
+          };
         }
         const cand = payload?.candidates?.[0];
         if (!cand || !cand.content || !Array.isArray(cand.content.parts)) {
-          continue;
+          return { ok: false, kind: 'schema', source: 'fallback_unavailable', fatal: false };
         }
-        totalTokensUsed += payload?.usageMetadata?.totalTokenCount || 0;
-        stepCandidate = cand;
-        stepModel = model;
-        break;
-      } catch {
-        clearTimeout(timeoutHandle);
-      }
+        return { ok: true, value: cand };
+      },
+    });
+
+    httpCalls += Number(stepOutcome.llmCalls || 0);
+    if (Array.isArray(stepOutcome.attemptLatenciesMs)) {
+      allAttemptLatenciesMs.push(...stepOutcome.attemptLatenciesMs);
     }
 
-    if (!stepCandidate) {
-      recordFailure(purpose);
-      const failureSource = lastQuotaSource || 'fallback_error';
-      setLastFailure(purpose, failureSource, lastRetryAfterText);
-      if (['fallback_quota_daily', 'fallback_quota_rpm'].includes(failureSource)) {
+    if (!stepOutcome.ok) {
+      if (stepOutcome.source === 'fallback_budget' && step > 0) {
+        setLastFailure(purpose, 'fallback_budget', null, {
+          ...stepOutcome.failureDetail,
+          attempts: httpCalls,
+          attemptLatenciesMs: allAttemptLatenciesMs,
+        });
+        recordSuccess(purpose);
+        await recordTokenUsage(purpose, totalTokensUsed);
+        return {
+          text: '',
+          model: 'budget-exhausted',
+          budgetExhausted: true,
+          steps: step,
+          llmCalls: httpCalls,
+          toolTrace,
+          totalTokens: totalTokensUsed,
+        };
+      }
+
+      if (stepOutcome.source !== 'fallback_budget') {
+        recordFailure(purpose);
+      }
+      const fullDetail = normalizeFailureDetail(
+        {
+          ...(stepOutcome.failureDetail || {}),
+          attempts: httpCalls,
+          attemptLatenciesMs: allAttemptLatenciesMs,
+        },
+        { source: stepOutcome.source },
+      );
+      setLastFailure(purpose, stepOutcome.source, fullDetail.retryAfterText, fullDetail);
+      if (['fallback_quota_daily', 'fallback_quota_rpm'].includes(stepOutcome.source)) {
         await recordFallbackEvent({
           purpose,
-          source: failureSource,
-          retryAfterText: lastRetryAfterText,
-          model: models[models.length - 1] || null,
+          source: stepOutcome.source,
+          retryAfterText: fullDetail.retryAfterText,
+          model: fullDetail.model || models[models.length - 1] || null,
         });
       }
       return null;
     }
+
+    totalTokensUsed += stepOutcome.payload?.usageMetadata?.totalTokenCount || 0;
+    const stepCandidate = stepOutcome.result;
+    const stepModel = stepOutcome.model;
 
     const parts = stepCandidate.content.parts || [];
     const functionCalls = parts.filter((p) => p.functionCall && p.functionCall.name);
@@ -951,7 +1429,11 @@ async function listAvailableModels({ forceRefresh = false, timeoutMs = 8000 } = 
   }
 
   const controller = new AbortController();
-  const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+  let didTimeout = false;
+  const timeoutHandle = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
       method: 'GET',
@@ -961,9 +1443,12 @@ async function listAvailableModels({ forceRefresh = false, timeoutMs = 8000 } = 
     clearTimeout(timeoutHandle);
 
     if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      const httpFailure = classifyHttpFailure(res.status, errTxt, res.headers);
       return {
         ok: false,
-        source: res.status === 429 ? classify429Quota(await res.text().catch(() => '')).source : 'fallback_error',
+        source: httpFailure.source,
+        failureDetail: normalizeFailureDetail(httpFailure, { source: httpFailure.source }),
         models: [],
       };
     }
@@ -974,9 +1459,15 @@ async function listAvailableModels({ forceRefresh = false, timeoutMs = 8000 } = 
       expiresAt: now + 30 * 60 * 1000,
     };
     return { ok: true, source: 'live', models: list };
-  } catch {
+  } catch (err) {
     clearTimeout(timeoutHandle);
-    return { ok: false, source: 'fallback_error', models: [] };
+    const caught = classifyCaughtError(err, { didTimeout });
+    return {
+      ok: false,
+      source: caught.source,
+      failureDetail: normalizeFailureDetail(caught, { source: caught.source }),
+      models: [],
+    };
   }
 }
 
@@ -991,7 +1482,7 @@ async function discoverEmbeddingModel({ forceRefresh = false } = {}) {
 
   const listed = await listAvailableModels({ forceRefresh });
   if (!listed.ok) {
-    return { ok: false, model: null, source: listed.source };
+    return { ok: false, model: null, source: listed.source, failureDetail: listed.failureDetail || null };
   }
 
   const embedCandidates = listed.models
@@ -1019,29 +1510,29 @@ async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeou
   setLastFailure(purpose, null);
 
   if (!configService.aiProcessingEnabled) {
-    setLastFailure(purpose, 'fallback_disabled');
+    setLastFailure(purpose, 'fallback_disabled', null, { kind: 'budget', attempts: 0 });
     return { ok: false, vector: null, model: null, source: 'fallback_disabled' };
   }
   const apiKey = getEffectiveApiKey();
   if (!apiKey) {
-    setLastFailure(purpose, 'fallback_no_key');
+    setLastFailure(purpose, 'fallback_no_key', null, { kind: 'budget', attempts: 0 });
     return { ok: false, vector: null, model: null, source: 'fallback_no_key' };
   }
   if (isCircuitOpen(purpose)) {
-    setLastFailure(purpose, 'fallback_circuit');
+    setLastFailure(purpose, 'fallback_circuit', null, { kind: 'circuit', attempts: 0 });
     return { ok: false, vector: null, model: null, source: 'fallback_circuit' };
   }
 
   const modelInfo = await discoverEmbeddingModel();
   if (!modelInfo.ok || !modelInfo.model) {
-    const modelSrc = modelInfo.source || 'fallback_error';
-    setLastFailure(purpose, modelSrc);
+    const modelSrc = modelInfo.source || 'fallback_unavailable';
+    setLastFailure(purpose, modelSrc, modelInfo.failureDetail?.retryAfterText || null, modelInfo.failureDetail || null);
     return { ok: false, vector: null, model: null, source: modelSrc };
   }
 
   const budgetOk = await consumeDailyBudget(purpose, configService.embeddingDailyBudget);
   if (!budgetOk) {
-    setLastFailure(purpose, 'fallback_budget');
+    setLastFailure(purpose, 'fallback_budget', null, { kind: 'budget', model: modelInfo.model, attempts: 0 });
     await recordFallbackEvent({ purpose, source: 'fallback_budget', model: modelInfo.model });
     return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_budget' };
   }
@@ -1052,7 +1543,12 @@ async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeou
   }
 
   const controller = new AbortController();
-  const timeoutHandle = setTimeout(() => controller.abort(), timeoutMs);
+  let didTimeout = false;
+  const timeoutHandle = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+  const startMs = Date.now();
   try {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelInfo.model}:embedContent`;
     const body = {
@@ -1071,39 +1567,52 @@ async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeou
       signal: controller.signal,
     });
     clearTimeout(timeoutHandle);
+    const latency = Math.max(0, Date.now() - startMs);
 
     if (!res.ok) {
       const errTxt = await res.text().catch(() => '');
-      const quota = res.status === 429 ? classify429Quota(errTxt) : null;
-      const src = quota ? quota.source : 'fallback_error';
+      const httpFailure = classifyHttpFailure(res.status, errTxt, res.headers);
+      const detail = { ...httpFailure, model: modelInfo.model, attempts: 1, attemptLatenciesMs: [latency] };
       recordFailure(purpose);
-      setLastFailure(purpose, src, quota?.retryAfterText || null);
-      if (['fallback_quota_daily', 'fallback_quota_rpm'].includes(src)) {
+      setLastFailure(purpose, httpFailure.source, httpFailure.retryAfterText, detail);
+      if (['fallback_quota_daily', 'fallback_quota_rpm'].includes(httpFailure.source)) {
         await recordFallbackEvent({
           purpose,
-          source: src,
-          retryAfterText: quota?.retryAfterText || null,
+          source: httpFailure.source,
+          retryAfterText: httpFailure.retryAfterText,
           model: modelInfo.model,
         });
       }
-      return { ok: false, vector: null, model: modelInfo.model, source: src };
+      return { ok: false, vector: null, model: modelInfo.model, source: httpFailure.source };
     }
 
     const payload = await res.json();
     const values = payload?.embedding?.values;
     if (!Array.isArray(values) || values.length === 0) {
       recordFailure(purpose);
-      setLastFailure(purpose, 'fallback_error');
-      return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_error' };
+      setLastFailure(purpose, 'fallback_unavailable', null, {
+        kind: 'schema',
+        model: modelInfo.model,
+        attempts: 1,
+        attemptLatenciesMs: [latency],
+      });
+      return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_unavailable' };
     }
 
     recordSuccess(purpose);
     return { ok: true, vector: values, model: modelInfo.model, source: 'live' };
-  } catch {
+  } catch (err) {
     clearTimeout(timeoutHandle);
+    const latency = Math.max(0, Date.now() - startMs);
+    const caught = classifyCaughtError(err, { didTimeout });
     recordFailure(purpose);
-    setLastFailure(purpose, 'fallback_error');
-    return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_error' };
+    setLastFailure(purpose, caught.source, null, {
+      ...caught,
+      model: modelInfo.model,
+      attempts: 1,
+      attemptLatenciesMs: [latency],
+    });
+    return { ok: false, vector: null, model: modelInfo.model, source: caught.source };
   }
 }
 
@@ -1122,8 +1631,15 @@ module.exports = {
   setEvalKeyMode,
   setUsageNamespace,
   getUsageNamespace,
+  setEvalRetryPolicy,
+  getEvalRetryPolicy,
   getLastGeminiFailureSource,
   getLastGeminiFailureDetails,
   classify429Quota,
+  classifyHttpFailure,
+  classifyCaughtError,
+  parseGoogleErrorInfo,
+  extractSafeErrorLine,
+  normalizeFailureDetail,
 };
 

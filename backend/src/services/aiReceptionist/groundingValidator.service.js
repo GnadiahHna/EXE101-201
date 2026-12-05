@@ -1,5 +1,5 @@
 const { validateAnswerContent } = require('../chatbot.service');
-const { getBookingGuideData } = require('../chatbotOps.service');
+const { getBookingGuideData, formatClinicPricingBlock } = require('../chatbotOps.service');
 const { configService } = require('../../config/config.service');
 const { clock } = require('../clock.service');
 const { removeVietnameseTones } = require('../../utils/chatText');
@@ -217,6 +217,7 @@ function buildStructuredFallbackAnswer({
   specialtiesList = null,
   requestedDateExhausted = null,
   emptyReason = null,
+  requestedSpecialtyId = null,
   requestedSpecialtyName = null,
   requestedDateFrom = null,
   now = null,
@@ -338,9 +339,11 @@ function buildStructuredFallbackAnswer({
   ) {
     const infoLines = [];
     if (clinicInfo.feeRange) {
-      infoLines.push(
-        `- Chi phí khám tham khảo: ${Number(clinicInfo.feeRange.minFee).toLocaleString('vi-VN')} - ${Number(clinicInfo.feeRange.maxFee).toLocaleString('vi-VN')} ${clinicInfo.feeRange.currency}`,
-      );
+      const pricingLines = formatClinicPricingBlock(clinicInfo, {
+        requestedSpecialtyId,
+        requestedSpecialtyName,
+      });
+      infoLines.push(...pricingLines);
     }
     if (['HOURS', 'ALL'].includes(clinicInfo.topic) || parts.length === 0) {
       infoLines.push(`- Giờ làm việc: ${clinicInfo.clinicOpenHours}`);

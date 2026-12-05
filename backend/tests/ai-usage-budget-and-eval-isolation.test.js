@@ -246,7 +246,7 @@ describe('Fallback Specific Schedule/Time, Budget vs Google Quota Telemetry, Eva
     assert.ok(fbQuota.answer.includes('08:30') && fbQuota.answer.includes('chế độ hạn chế'));
     assert.ok(!fbQuota.answer.includes('Răng Hàm Mặt'));
 
-    // (c) fallback_error (500 upstream failure)
+    // (c) fallback_unavailable (500 upstream failure)
     for (const key of Object.keys(circuitBreakers)) {
       circuitBreakers[key].failures = 0;
       circuitBreakers[key].isOpen = false;
@@ -254,7 +254,9 @@ describe('Fallback Specific Schedule/Time, Budget vs Google Quota Telemetry, Eva
     global.fetch = async () => ({ ok: false, status: 500, text: async () => 'upstream error' });
     const fbError = await handleReceptionistChat({ message: exactUiQuery, sessionId: 'req1-err' });
     assert.equal(fbError.metadata?.layer, 'FALLBACK_RULE');
-    assert.equal(fbError.metadata?.source, 'fallback_error');
+    assert.equal(fbError.metadata?.source, 'fallback_unavailable');
+    assert.equal(fbError.metadata?.failureDetail?.httpStatus, 500);
+    assert.equal(fbError.metadata?.failureDetail?.kind, 'http');
     assert.equal(fbError.intent, 'booking_help');
     assert.equal(fbError.specialtyId, 2);
     assert.ok(fbError.answer.includes('08:30') && fbError.answer.includes('chế độ hạn chế'));

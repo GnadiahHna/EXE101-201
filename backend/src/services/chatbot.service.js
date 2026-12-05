@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { configService } = require('../config/config.service');
-const { matchesWordBoundary, removeVietnameseTones, redactPII } = require('../utils/chatText');
+const { matchesWordBoundary, removeVietnameseTones, redactPII, isServiceOrSpecialtyHint } = require('../utils/chatText');
 const { checkEmergencyTrigger, getEmergencyResponse } = require('../utils/chatEmergency');
 const { answerClinicOperations } = require('./chatbotOps.service');
 const { callGeminiDynamicTriageWithMeta, getCachedSpecialties } = require('./geminiTriage.service');
@@ -159,10 +159,22 @@ function isPoeticStanzaAnswer(answer = '') {
  * Attach internal non-enumerable telemetry metadata so API JSON stays clean
  * while eval scripts and unit tests can verify layer & live/fallback source.
  */
-function withScopeMeta(payload, layer, source = 'rule_only', model = null) {
+function withScopeMeta(payload, layer, source = 'rule_only', model = null, extraMeta = null) {
   if (payload && typeof payload === 'object') {
+    if (extraMeta?.failureDetail && !payload.metadata) {
+      payload.metadata = {
+        source,
+        layer,
+        failureDetail: extraMeta.failureDetail,
+      };
+    }
     Object.defineProperty(payload, '_scopeMeta', {
-      value: { layer, source, model },
+      value: {
+        layer,
+        source,
+        model,
+        ...(extraMeta && typeof extraMeta === 'object' ? extraMeta : {}),
+      },
       enumerable: false,
       configurable: true,
       writable: true,
@@ -251,9 +263,12 @@ function buildSpecialtyNotAvailableResponse(activeSpecialties) {
 function ruleBasedDynamicFallback(normText, activeSpecialties) {
   const unaccented = removeVietnameseTones(normText);
 
-  // Check against active specialties triageHints
+  // Check against genuine clinical DB triageHints (excluding service/specialty labels such as "khám tổng quát")
   for (const s of activeSpecialties) {
-    const hints = (s.triageHints || []).map((h) => removeVietnameseTones(h).trim()).filter(Boolean);
+    const hints = (s.triageHints || [])
+      .filter((h) => !isServiceOrSpecialtyHint(h, activeSpecialties))
+      .map((h) => removeVietnameseTones(h).trim())
+      .filter(Boolean);
     if (matchesWordBoundary(unaccented, hints)) {
       return {
         specialtyId: s.id,
@@ -447,15 +462,33 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
   // Step 6: Layer 2 Gemini Dynamic Classifier & Triage
   const redacted = redactPII(rawInput);
   let llmResult = null;
-  let llmSource = 'fallback_error';
+  let llmSource = 'fallback_unavailable';
   let llmModel = null;
+  let llmFailureDetail = null;
+  let llmCalls = 0;
   try {
     const triageOutcome = await callGeminiDynamicTriageWithMeta(redacted, history);
     llmResult = triageOutcome?.data || null;
-    llmSource = triageOutcome?.source || 'fallback_error';
+    llmSource = triageOutcome?.source || 'fallback_unavailable';
     llmModel = triageOutcome?.model || null;
+    llmFailureDetail = triageOutcome?.failureDetail || null;
+    llmCalls = Number(triageOutcome?.llmCalls || 0);
   } catch (err) {
     logger.warn({ err: err.message }, '[chatbot] Gemini dynamic triage exception');
+    llmSource = 'fallback_app_error';
+    llmFailureDetail = {
+      kind: 'app_exception',
+      source: 'fallback_app_error',
+      httpStatus: null,
+      googleErrorStatus: null,
+      quotaId: null,
+      retryAfterSeconds: null,
+      model: null,
+      attempts: 0,
+      attemptLatenciesMs: [],
+      errorName: err?.name || 'Error',
+      errorLine: 'chatbot.service.js:453',
+    };
   }
 
   let finalResponse = null;
@@ -637,10 +670,13 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
   if (!finalResponse) {
     responseLayer = 'FALLBACK_RULE';
     const fallbackMatch = ruleBasedDynamicFallback(normText, activeSpecialties);
-    const isQuotaOrBudgetOverload = ['fallback_quota_daily', 'fallback_quota_rpm', 'fallback_budget', 'fallback_circuit'].includes(llmSource);
+    const isQuotaOrBudgetOverload = ['fallback_quota_daily', 'fallback_quota_rpm', 'fallback_budget', 'fallback_circuit', 'fallback_unavailable'].includes(llmSource);
 
     if (fallbackMatch?.isUnavailable) {
-      return withScopeMeta(buildSpecialtyNotAvailableResponse(activeSpecialties), 'FALLBACK_RULE', llmSource, llmModel);
+      return withScopeMeta(buildSpecialtyNotAvailableResponse(activeSpecialties), 'FALLBACK_RULE', llmSource, llmModel, {
+        llmCalls,
+        failureDetail: llmFailureDetail,
+      });
     }
 
     if (fallbackMatch?.specialtyId) {
@@ -676,6 +712,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
         'FALLBACK_RULE',
         llmSource,
         llmModel,
+        { llmCalls, failureDetail: llmFailureDetail },
       );
     } else if (layer1.subIntent === 'booking_help' || layer1.subIntent === 'clinic_info') {
       finalResponse = {
@@ -703,7 +740,10 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
         answer: 'Bạn vui lòng chia sẻ rõ hơn triệu chứng đang gặp (vị trí đau, sốt, ho, tiêu hóa, mắt/răng... và thời gian kéo dài) để mình gợi ý chuyên khoa phù hợp, hoặc trao đổi trực tiếp với bác sĩ/dược sĩ tại phòng khám nhé.',
       };
     } else {
-      return withScopeMeta(buildClarifyPayload(), 'FALLBACK_RULE', llmSource, llmModel);
+      return withScopeMeta(buildClarifyPayload(), 'FALLBACK_RULE', llmSource, llmModel, {
+        llmCalls,
+        failureDetail: llmFailureDetail,
+      });
     }
   }
 
@@ -716,7 +756,14 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
     finalResponse.answer += '\n\n*Thông tin mang tính tham khảo, không thay thế chẩn đoán bác sĩ.*';
   }
 
-  return withScopeMeta(finalResponse, responseLayer, llmSource, llmModel);
+  return withScopeMeta(finalResponse, responseLayer, llmSource, llmModel, {
+    llmCalls,
+    ...(responseSourceIsFallback(llmSource, responseLayer) && llmFailureDetail ? { failureDetail: llmFailureDetail } : {}),
+  });
+}
+
+function responseSourceIsFallback(source, layer) {
+  return layer === 'FALLBACK_RULE' || String(source || '').startsWith('fallback_');
 }
 
 module.exports = {

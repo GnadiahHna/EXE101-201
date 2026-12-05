@@ -1,10 +1,13 @@
 const { Specialty, User, Voucher, KnowledgeEntry } = require('../models');
 const { configService } = require('../config/config.service');
 const { clock } = require('./clock.service');
-const { matchesWordBoundary } = require('../utils/chatText');
+const { matchesWordBoundary, hasPricingQuery } = require('../utils/chatText');
 const { normalizeScopeText } = require('./chatbotScope.service');
 const { renderTemplate } = require('./aiReceptionist/knowledge.service');
-const { isGenuineListSpecialtiesQuestion } = require('./aiReceptionist/specialtyResolver.service');
+const {
+  isGenuineListSpecialtiesQuestion,
+  matchActiveSpecialtyFromQuery,
+} = require('./aiReceptionist/specialtyResolver.service');
 
 function getClinicHoursData() {
   return {
@@ -46,18 +49,61 @@ async function resolveDynamicParkingInfo() {
   return '';
 }
 
-async function getClinicPricingData({ limitDoctors = 15 } = {}) {
-  const doctors = await User.find({
-    $or: [{ role: 'Doctor' }, { userType: 'Doctor' }],
-    isEnable: true,
-    isDeleted: { $ne: true },
-  })
-    .select('id fullName degree specialtyId consultationFee')
-    .lean();
+async function getClinicPricingData({ limitDoctors = 20 } = {}) {
+  const [doctors, specialties] = await Promise.all([
+    User.find({
+      $or: [{ role: 'Doctor' }, { userType: 'Doctor' }],
+      isEnable: true,
+      isDeleted: { $ne: true },
+    })
+      .select('id fullName degree specialtyId consultationFee')
+      .sort({ id: 1 })
+      .lean(),
+    Specialty.find({ isEnable: true }).select('id name').sort({ id: 1 }).lean(),
+  ]);
 
+  const specNameMap = new Map(specialties.map((s) => [Number(s.id), s.name]));
   const fees = doctors.map((d) => Number(d.consultationFee || 0)).filter((f) => Number.isFinite(f) && f > 0);
   const minFee = fees.length ? Math.min(...fees) : 150000;
   const maxFee = fees.length ? Math.max(...fees) : 500000;
+
+  const normalizedDoctors = doctors.map((d) => ({
+    id: d.id,
+    name: `${d.degree ? `${d.degree} ` : ''}${d.fullName}`,
+    specialtyId: d.specialtyId || null,
+    specialtyName: d.specialtyId ? specNameMap.get(Number(d.specialtyId)) || null : null,
+    consultationFee: Number(d.consultationFee || 0),
+  }));
+
+  const groupedBySpec = new Map();
+  for (const doc of normalizedDoctors) {
+    if (!doc.specialtyId || !doc.specialtyName) continue;
+    const sid = Number(doc.specialtyId);
+    if (!groupedBySpec.has(sid)) {
+      groupedBySpec.set(sid, {
+        specialtyId: sid,
+        specialtyName: doc.specialtyName,
+        doctors: [],
+      });
+    }
+    groupedBySpec.get(sid).doctors.push({
+      id: doc.id,
+      name: doc.name,
+      consultationFee: doc.consultationFee,
+    });
+  }
+
+  const bySpecialty = Array.from(groupedBySpec.values()).map((grp) => {
+    const specFees = grp.doctors.map((d) => Number(d.consultationFee || 0)).filter((f) => Number.isFinite(f) && f > 0);
+    return {
+      specialtyId: grp.specialtyId,
+      specialtyName: grp.specialtyName,
+      minFee: specFees.length ? Math.min(...specFees) : minFee,
+      maxFee: specFees.length ? Math.max(...specFees) : maxFee,
+      doctorCount: grp.doctors.length,
+      doctors: grp.doctors.slice(0, 6),
+    };
+  });
 
   return {
     clinicName: configService.clinicName,
@@ -65,13 +111,60 @@ async function getClinicPricingData({ limitDoctors = 15 } = {}) {
     maxFee,
     currency: 'VNĐ',
     doctorCount: doctors.length,
-    doctors: doctors.slice(0, limitDoctors).map((d) => ({
-      id: d.id,
-      name: `${d.degree ? `${d.degree} ` : ''}${d.fullName}`,
-      specialtyId: d.specialtyId || null,
-      consultationFee: Number(d.consultationFee || 0),
-    })),
+    doctors: normalizedDoctors.slice(0, limitDoctors),
+    bySpecialty,
   };
+}
+
+function formatClinicPricingBlock(
+  clinicInfo,
+  { requestedSpecialtyId = null, requestedSpecialtyName = null } = {},
+) {
+  if (!clinicInfo || !clinicInfo.feeRange) return [];
+  const currency = clinicInfo.feeRange.currency || 'VNĐ';
+  const lines = [];
+  const bySpec = Array.isArray(clinicInfo.bySpecialty) ? clinicInfo.bySpecialty : [];
+
+  let matchedSpec = null;
+  if (requestedSpecialtyId) {
+    matchedSpec = bySpec.find((s) => Number(s.specialtyId) === Number(requestedSpecialtyId)) || null;
+  }
+  if (!matchedSpec && requestedSpecialtyName) {
+    const cleanReq = String(requestedSpecialtyName).toLowerCase().trim();
+    matchedSpec = bySpec.find((s) => String(s.specialtyName || '').toLowerCase().trim() === cleanReq) || null;
+  }
+
+  if (matchedSpec) {
+    const specFeeText =
+      matchedSpec.minFee === matchedSpec.maxFee
+        ? `${Number(matchedSpec.minFee).toLocaleString('vi-VN')} ${currency}`
+        : `${Number(matchedSpec.minFee).toLocaleString('vi-VN')} - ${Number(matchedSpec.maxFee).toLocaleString('vi-VN')} ${currency}`;
+    lines.push(`- Phí khám chuyên khoa **${matchedSpec.specialtyName}**: **${specFeeText}**`);
+    for (const d of (matchedSpec.doctors || []).slice(0, 3)) {
+      if (d?.consultationFee > 0) {
+        lines.push(`  • ${d.name}: ${Number(d.consultationFee).toLocaleString('vi-VN')} ${currency}`);
+      }
+    }
+    lines.push(
+      `- Khung giá khám toàn phòng khám: ${Number(clinicInfo.feeRange.minFee).toLocaleString('vi-VN')} - ${Number(clinicInfo.feeRange.maxFee).toLocaleString('vi-VN')} ${currency}`,
+    );
+    return lines;
+  }
+
+  lines.push(
+    `- Chi phí khám tham khảo: ${Number(clinicInfo.feeRange.minFee).toLocaleString('vi-VN')} - ${Number(clinicInfo.feeRange.maxFee).toLocaleString('vi-VN')} ${currency}`,
+  );
+  if (bySpec.length > 0) {
+    const specParts = bySpec.slice(0, 5).map((s) => {
+      const range =
+        s.minFee === s.maxFee
+          ? `${Number(s.minFee).toLocaleString('vi-VN')} ${currency}`
+          : `${Number(s.minFee).toLocaleString('vi-VN')} - ${Number(s.maxFee).toLocaleString('vi-VN')} ${currency}`;
+      return `${s.specialtyName}: ${range}`;
+    });
+    lines.push(`- Theo chuyên khoa: ${specParts.join('; ')}`);
+  }
+  return lines;
 }
 
 async function getActiveVouchersData({ limit = 5 } = {}) {
@@ -245,6 +338,7 @@ async function getClinicStructuredSnapshot({ topic = 'ALL' } = {}) {
       ? {
           feeRange: { minFee: pricing.minFee, maxFee: pricing.maxFee, currency: pricing.currency },
           doctors: pricing.doctors,
+          bySpecialty: pricing.bySpecialty,
         }
       : {}),
     ...(vouchersData ? { activeVouchers: vouchersData.vouchers } : {}),
@@ -305,18 +399,33 @@ async function answerClinicOperations(
   }
 
   // 3. Bảng giá khám / Chi phí khám bệnh
-  if (matchesWordBoundary(expandedText, ['bang gia', 'gia kham', 'chi phi kham', 'phi kham', 'kham ton bao nhieu', 'gia tien', 'kham bao nhieu', 'bao nhieu tien'])) {
+  if (hasPricingQuery(text)) {
     const pricing = await getClinicPricingData();
-    const formattedMin = pricing.minFee.toLocaleString('vi-VN');
-    const formattedMax = pricing.maxFee.toLocaleString('vi-VN');
+    const specialties =
+      Array.isArray(activeSpecialties) && activeSpecialties.length > 0
+        ? activeSpecialties
+        : await getSpecialtiesData();
+    const matchedSpec = matchActiveSpecialtyFromQuery(text, specialties, { allowOpsModifiers: true });
+    const pricingLines = formatClinicPricingBlock(
+      {
+        clinicName: pricing.clinicName,
+        feeRange: { minFee: pricing.minFee, maxFee: pricing.maxFee, currency: pricing.currency },
+        doctors: pricing.doctors,
+        bySpecialty: pricing.bySpecialty,
+      },
+      {
+        requestedSpecialtyId: matchedSpec?.id || null,
+        requestedSpecialtyName: matchedSpec?.name || null,
+      },
+    );
 
     return {
       urgency: 'info',
       intent: 'clinic_pricing',
-      specialtyId: null,
+      specialtyId: matchedSpec?.id || null,
       suggestedSlots: [],
       actions: [{ type: 'NAVIGATE', label: 'Xem danh sách bác sĩ & giá', value: '/doctors' }],
-      answer: `💰 **Chi phí khám bệnh tại ${pricing.clinicName}:**\n\n- Giá khám chuyên khoa dao động từ **${formattedMin} VNĐ** đến **${formattedMax} VNĐ** (tùy theo học vị bác sĩ và hình thức khám trực tiếp hoặc trực tuyến).\n- Chi phí các dịch vụ xét nghiệm, chẩn đoán hình ảnh sẽ được bác sĩ tư vấn cụ thể theo chỉ định y khoa.\n\n*Thông tin mang tính tham khảo. Quý khách có thể xem giá chi tiết từng bác sĩ khi chọn lịch khám.*`,
+      answer: `💰 **Chi phí khám bệnh tại ${pricing.clinicName}:**\n\n${pricingLines.join('\n')}\n- Chi phí các dịch vụ xét nghiệm, chẩn đoán hình ảnh sẽ được bác sĩ tư vấn cụ thể theo chỉ định y khoa.\n\n*Thông tin mang tính tham khảo. Quý khách có thể xem giá chi tiết từng bác sĩ khi chọn lịch khám.*`,
     };
   }
 
@@ -390,6 +499,7 @@ module.exports = {
   getClinicHoursData,
   getClinicAddressData,
   getClinicPricingData,
+  formatClinicPricingBlock,
   getActiveVouchersData,
   getSpecialtiesData,
   getBookingGuideData,

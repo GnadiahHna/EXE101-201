@@ -2,11 +2,17 @@ const mongoose = require('mongoose');
 const { configService } = require('../../config/config.service');
 const { ROLES } = require('../../constants/enums');
 const { checkEmergencyTrigger, getEmergencyResponse } = require('../../utils/chatEmergency');
-const { removeVietnameseTones, matchesWordBoundary, redactPII } = require('../../utils/chatText');
+const { removeVietnameseTones, matchesWordBoundary, redactPII, hasPricingQuery } = require('../../utils/chatText');
 const { toClinicDateString, toClinicTimeString } = require('../../utils/timezone');
 const { parseViDateExpression } = require('../../utils/viDateParser');
 const { clock } = require('../clock.service');
-const { generateWithTools, getLastGeminiFailureSource, getLastGeminiFailureDetails } = require('../gemini.client');
+const {
+  generateWithTools,
+  getLastGeminiFailureSource,
+  getLastGeminiFailureDetails,
+  extractSafeErrorLine,
+  normalizeFailureDetail,
+} = require('../gemini.client');
 const { getCachedSpecialties } = require('../geminiTriage.service');
 const logger = require('../../utils/logger');
 
@@ -18,6 +24,7 @@ const { applySymptomSafetyWarnings } = require('./safetyNotice.service');
 const {
   isGenuineListSpecialtiesQuestion,
   resolveExplicitSpecialtySlotIntent,
+  matchActiveSpecialtyFromQuery,
   hasSlotOrScheduleCue,
 } = require('./specialtyResolver.service');
 const handoffService = require('./handoff.service');
@@ -37,6 +44,7 @@ const {
 const {
   CONTEXTUAL_QUICK_REPLIES,
   classifyScopeLayer1,
+  hasExplicitOffTopicContent,
   buildRejectionPayload,
   buildClarifyPayload,
   buildGreetingPayload,
@@ -75,6 +83,10 @@ function classifyFallbackCategory(source) {
   if (source === 'fallback_budget') return 'app_budget_exhausted';
   if (source === 'fallback_quota_daily') return 'google_daily_quota_exhausted';
   if (source === 'fallback_quota_rpm') return 'google_rpm_rate_limited';
+  if (source === 'fallback_unavailable') return 'google_upstream_unavailable';
+  if (source === 'fallback_client_error') return 'google_client_error';
+  if (source === 'fallback_network') return 'network_or_timeout_error';
+  if (source === 'fallback_app_error') return 'application_exception';
   if (source === 'fallback_disabled') return 'ai_disabled';
   if (source === 'fallback_no_key') return 'missing_api_key';
   if (source === 'fallback_circuit') return 'circuit_breaker_open';
@@ -103,6 +115,7 @@ function attachChatMeta(
     fakeSourcesRemoved = null,
     mixedHandled = false,
     quotaRetryAfterText = null,
+    failureDetail = null,
   },
 ) {
   if (!payload || typeof payload !== 'object') return payload;
@@ -111,6 +124,10 @@ function attachChatMeta(
   const isAppBudgetExhausted = source === 'fallback_budget';
   const isGoogleDailyQuotaExhausted = source === 'fallback_quota_daily';
   const restrictedMode = layer === 'FALLBACK_RULE' || Boolean(fallbackCategory);
+  const normalizedFailure =
+    failureDetail && String(source || '').startsWith('fallback_')
+      ? normalizeFailureDetail(failureDetail, { source })
+      : null;
 
   payload.metadata = {
     source,
@@ -125,6 +142,7 @@ function attachChatMeta(
     isAppBudgetExhausted,
     isGoogleDailyQuotaExhausted,
     ...(quotaRetryAfterText ? { quotaRetryAfterText } : {}),
+    ...(normalizedFailure ? { failureDetail: normalizedFailure } : {}),
   };
 
   Object.defineProperty(payload, '_scopeMeta', {
@@ -143,6 +161,7 @@ function attachChatMeta(
       verifiedSources: Array.isArray(verifiedSources) ? verifiedSources : [],
       fakeSourcesRemoved: Array.isArray(fakeSourcesRemoved) ? fakeSourcesRemoved : [],
       mixedHandled: Boolean(mixedHandled),
+      ...(normalizedFailure ? { failureDetail: normalizedFailure } : {}),
       semanticRouter: semanticRouter
         ? {
             used: Boolean(semanticRouter.usedSemanticRouter),
@@ -427,6 +446,7 @@ function buildStructuredAnswerFromCollector(collector, finalIntent, { appointmen
     specialtiesList: collector.specialtiesList,
     requestedDateExhausted: collector.requestedDateExhausted,
     emptyReason: collector.requestedDateEmptyReason,
+    requestedSpecialtyId: collector.requestedSpecialtyId,
     requestedSpecialtyName: collector.requestedSpecialtyName,
     requestedDateFrom: collector.requestedDateFrom,
     now,
@@ -445,14 +465,21 @@ async function runDeterministicFallback({
   executeTool,
   collector,
   featureAiReceptionist = configService.featureAiReceptionist,
-  fallbackSource = 'fallback_error',
+  fallbackSource = 'fallback_unavailable',
 }) {
   const { answerClinicOperations } = require('../chatbotOps.service');
   const { ruleBasedDynamicFallback, buildSpecialtyNotAvailableResponse } = require('../chatbot.service');
 
   const isAuth = Boolean(user && user.userType === ROLES.PATIENT && user.id);
   const layer1 = classifyScopeLayer1(rawInput, activeSpecialties);
-  const isOverloaded = ['fallback_quota_daily', 'fallback_quota_rpm', 'fallback_budget', 'fallback_circuit'].includes(fallbackSource);
+  const isOverloaded = [
+    'fallback_quota_daily',
+    'fallback_quota_rpm',
+    'fallback_budget',
+    'fallback_circuit',
+    'fallback_unavailable',
+  ].includes(fallbackSource);
+  const hasMixedOffTopic = hasExplicitOffTopicContent(rawInput, layer1.norm);
 
   // Fallback Layer 1 off-topic & unclear checks
   if (layer1.scope === 'OFF_TOPIC') {
@@ -598,8 +625,49 @@ async function runDeterministicFallback({
     };
   }
 
-  // Check symptom triage + optional slot search BEFORE generic ops "chuyên khoa" dump in fallback
+  const hasPricing = hasPricingQuery(rawInput);
+  // Genuine symptom match (excludes specialty/service names like "khám tổng quát")
   const fallbackMatch = ruleBasedDynamicFallback(normText, activeSpecialties);
+
+  // Explicit pricing request WITHOUT genuine bodily symptom: query DB doctor/specialty fees via get_clinic_info
+  // (plus optional slot lookup if user also asked about availability, e.g. reg-07), NEVER symptom triage or safety alert
+  if (hasPricing && !fallbackMatch?.specialtyId && !fallbackMatch?.isUnavailable) {
+    await executeTool('get_clinic_info', { topic: 'PRICING' });
+    const pricingSpec = matchActiveSpecialtyFromQuery(rawInput, activeSpecialties, { allowOpsModifiers: true });
+    if (pricingSpec) {
+      collector.requestedSpecialtyId = pricingSpec.id;
+      collector.requestedSpecialtyName = pricingSpec.name;
+    }
+
+    const wantsSlotsToo = Boolean(
+      viDate.dateFrom ||
+        viDate.partOfDay ||
+        viDate.minTime ||
+        viDate.maxTime ||
+        category === 'find_slots' ||
+        hasSlotOrScheduleCue(normText),
+    );
+    if (wantsSlotsToo && !viDate.ambiguous && !viDate.outOfWindow) {
+      await executeTool('find_available_slots', {
+        ...(pricingSpec ? { specialtyId: pricingSpec.id } : {}),
+        ...(viDate.dateFrom ? { dateFrom: viDate.dateFrom, dateTo: viDate.dateTo || viDate.dateFrom } : {}),
+        ...(viDate.partOfDay ? { partOfDay: viDate.partOfDay } : {}),
+        ...(viDate.minTime ? { minTime: viDate.minTime } : {}),
+        ...(viDate.maxTime ? { maxTime: viDate.maxTime } : {}),
+        dateText: rawInput,
+      });
+    }
+
+    return {
+      intent: 'clinic_pricing',
+      scope: 'IN_SCOPE',
+      specialtyId: pricingSpec?.id || null,
+      mixedHandled: hasMixedOffTopic,
+      answer: buildStructuredAnswerFromCollector(collector, 'clinic_pricing'),
+      quickReplies: CONTEXTUAL_QUICK_REPLIES,
+      actions: [{ type: 'NAVIGATE', label: 'Xem danh sách bác sĩ & giá', value: '/doctors' }],
+    };
+  }
 
   if (fallbackMatch?.specialtyId) {
     await executeTool('suggest_specialty', {
@@ -607,6 +675,11 @@ async function runDeterministicFallback({
       urgency: 'routine',
       reason: 'Fallback phân luồng từ từ khóa triệu chứng',
     });
+    if (hasPricing) {
+      await executeTool('get_clinic_info', { topic: 'PRICING' });
+      collector.requestedSpecialtyId = fallbackMatch.specialtyId;
+      collector.requestedSpecialtyName = fallbackMatch.specialtyName;
+    }
     if (viDate.dateFrom || category === 'find_slots') {
       await executeTool('find_available_slots', {
         specialtyId: fallbackMatch.specialtyId,
@@ -621,10 +694,14 @@ async function runDeterministicFallback({
       intent: 'symptom_triage',
       scope: 'IN_SCOPE',
       specialtyId: fallbackMatch.specialtyId,
+      mixedHandled: hasMixedOffTopic,
       answer: buildStructuredFallbackAnswer({
         suggestedSpecialty: collector.suggestedSpecialty,
+        clinicInfo: collector.clinicInfo,
         slotOptions: collector.slotOptions,
         requestedDateExhausted: collector.requestedDateExhausted,
+        requestedSpecialtyId: collector.requestedSpecialtyId,
+        requestedSpecialtyName: collector.requestedSpecialtyName,
       }),
     };
   }
@@ -640,6 +717,7 @@ async function runDeterministicFallback({
         intent: 'clarify_date',
         scope: 'IN_SCOPE',
         specialtyId: explicitSlotReq.specialty.id,
+        mixedHandled: hasMixedOffTopic,
         answer: explicitSlotReq.viDate.clarificationQuestion,
       };
     }
@@ -664,6 +742,7 @@ async function runDeterministicFallback({
       intent: 'booking_help',
       scope: 'IN_SCOPE',
       specialtyId: explicitSlotReq.specialty.id,
+      mixedHandled: hasMixedOffTopic,
       answer: slotAnswer,
       quickReplies: CONTEXTUAL_QUICK_REPLIES,
       actions:
@@ -682,6 +761,7 @@ async function runDeterministicFallback({
       intent: opsAnswer.intent,
       scope: 'IN_SCOPE',
       specialtyId: opsAnswer.specialtyId || null,
+      mixedHandled: hasMixedOffTopic,
       answer: opsAnswer.answer,
       actions: opsAnswer.actions || [],
       quickReplies: CONTEXTUAL_QUICK_REPLIES,
@@ -905,7 +985,7 @@ async function buildMixedServerPayload({ collector, finalIntent, isAuthenticated
   };
 }
 
-async function handleReceptionistChat({ message, sessionId = '', user = null, channel = 'web', req = null }) {
+async function handleReceptionistChatCore({ message, sessionId = '', user = null, channel = 'web', req = null }) {
   const { detectInjectionSignals } = require('../chatbot.service');
   const rawInput = String(message || '').trim().slice(0, 500);
   const activeSpecialties = await getCachedSpecialties();
@@ -1106,8 +1186,9 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
 
   const geminiFailureSource = getLastGeminiFailureSource('receptionist');
   const geminiFailureDetails = getLastGeminiFailureDetails('receptionist');
-  let llmCallsCount = Number(llmRes?.llmCalls ?? llmRes?.steps ?? 0);
+  let llmCallsCount = Number(llmRes ? (llmRes.llmCalls ?? llmRes.steps ?? 0) : (geminiFailureDetails?.attempts || 0));
   let llmStepsCount = Number(llmRes?.steps ?? 0);
+  let runtimeFailureDetail = geminiFailureDetails || null;
   const llmToolTrace = Array.isArray(llmRes?.toolTrace) ? [...llmRes.toolTrace] : [];
   const llmTriggeredTools = llmToolTrace.map((t) => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
 
@@ -1516,6 +1597,14 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     }
 
     if (!uncertainClinicFallback && !serverEnforcedSlotAnswer) {
+      if (collector.clinicInfo?.feeRange && !collector.requestedSpecialtyId) {
+        const pricingSpec = matchActiveSpecialtyFromQuery(redactedInput, activeSpecialties, { allowOpsModifiers: true });
+        if (pricingSpec) {
+          collector.requestedSpecialtyId = pricingSpec.id;
+          collector.requestedSpecialtyName = pricingSpec.name;
+        }
+      }
+
       if (mixedHandled) {
         const mixedBuilt = await buildMixedServerPayload({
           collector,
@@ -1582,6 +1671,19 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     finalIntent = inferBusinessIntentFromCollector(collector, rawInput) || 'clarify_scope';
     finalScope = finalIntent === 'clarify_scope' ? 'UNCLEAR' : 'IN_SCOPE';
     responseSource = llmRes?.budgetExhausted ? 'fallback_budget' : 'grounding_template';
+    if (llmRes?.budgetExhausted && !runtimeFailureDetail) {
+      runtimeFailureDetail = {
+        kind: 'budget',
+        source: 'fallback_budget',
+        httpStatus: null,
+        googleErrorStatus: null,
+        quotaId: null,
+        retryAfterSeconds: null,
+        model: llmRes?.model || null,
+        attempts: llmCallsCount,
+        attemptLatenciesMs: [],
+      };
+    }
     groundingFallback = !llmRes?.budgetExhausted;
     finalAnswer =
       finalScope === 'UNCLEAR'
@@ -1590,7 +1692,20 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
   } else {
     // (5) Fallback ONLY when LLM unavailable / disabled / no key / quota / circuit breaker
     responseLayer = 'FALLBACK_RULE';
-    responseSource = geminiFailureSource || 'fallback_error';
+    responseSource = geminiFailureSource || 'fallback_unavailable';
+    if (!runtimeFailureDetail) {
+      runtimeFailureDetail = {
+        kind: 'http',
+        source: responseSource,
+        httpStatus: null,
+        googleErrorStatus: null,
+        quotaId: null,
+        retryAfterSeconds: null,
+        model: null,
+        attempts: llmCallsCount,
+        attemptLatenciesMs: [],
+      };
+    }
 
     const fallback = await runDeterministicFallback({
       rawInput: redactedInput,
@@ -1607,6 +1722,7 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     finalScope = fallback.scope || 'IN_SCOPE';
     if (fallback.specialtyId) finalSpecialtyId = fallback.specialtyId;
     if (fallback.needsMoreInfo) finalNeedsMoreInfo = true;
+    if (fallback.mixedHandled) mixedHandled = true;
     if (Array.isArray(fallback.quickReplies)) customQuickReplies = fallback.quickReplies;
     if (Array.isArray(fallback.actions)) customActions = fallback.actions;
   }
@@ -1763,7 +1879,59 @@ async function handleReceptionistChat({ message, sessionId = '', user = null, ch
     fakeSourcesRemoved,
     mixedHandled,
     quotaRetryAfterText: geminiFailureDetails?.retryAfterText || null,
+    failureDetail: isFallbackReply ? runtimeFailureDetail : null,
   });
+}
+
+async function handleReceptionistChat(params) {
+  try {
+    return await handleReceptionistChatCore(params);
+  } catch (err) {
+    const clarify = buildClarifyPayload();
+    const safeSessionId = params?.sessionId || `ephem_${Date.now()}`;
+    const safeDetail = {
+      kind: 'app_exception',
+      source: 'fallback_app_error',
+      httpStatus: null,
+      googleErrorStatus: null,
+      quotaId: null,
+      retryAfterSeconds: null,
+      model: null,
+      attempts: 0,
+      attemptLatenciesMs: [],
+      errorName: String(err?.name || 'Error').replace(/[^A-Za-z0-9_]/g, '').slice(0, 64) || 'Error',
+      errorLine: extractSafeErrorLine(err),
+    };
+    logger.warn({ errorName: safeDetail.errorName, errorLine: safeDetail.errorLine }, '[orchestrator] Unhandled app exception -> fallback_app_error');
+    return attachChatMeta(
+      {
+        ...clarify,
+        sessionId: safeSessionId,
+        urgency: 'info',
+        intent: 'fallback_app_error',
+        specialtyId: null,
+        redFlags: [],
+        needsMoreInfo: false,
+        requiresLogin: false,
+        appointments: [],
+        slotOptions: [],
+        suggestedSlots: [],
+        pendingAction: null,
+        handoffTicket: null,
+        demoMode: configService.demoMode,
+      },
+      {
+        layer: 'FALLBACK_RULE',
+        source: 'fallback_app_error',
+        model: null,
+        llmCalls: 0,
+        steps: 0,
+        toolTrace: [],
+        llmFirst: true,
+        failureDetail: safeDetail,
+      },
+    );
+  }
 }
 
 module.exports = {

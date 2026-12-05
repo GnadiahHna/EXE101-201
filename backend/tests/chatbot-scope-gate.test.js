@@ -560,7 +560,7 @@ describe('Chatbot 3-Level Scope Gate, Intents, Few-Shot & Eval Regression Suite'
   it('12. Telemetry & generalized structural sanitizer (Part 4): brand-new code, math, poem stanza, URL & dosage leaks blocked', async () => {
     global.fetch = buildMockGeminiFetch(500);
     const triageMeta = await callGeminiDynamicTriageWithMeta('dau bung o chua', []);
-    assert.equal(triageMeta.source, 'fallback_error');
+    assert.equal(triageMeta.source, 'fallback_unavailable');
     assert.equal(triageMeta.data, null);
 
     // Evaluate a single live-simulated failing case via evaluateScopeDataset in live mode
