@@ -1959,7 +1959,7 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
       assert.equal(allowDirtyRun.liveRunValid, true);
       assert.equal(allowDirtyRun.allowDirty, true);
 
-      // (b) Mid-run configHash change -> INVALID: code đã đổi giữa chừng
+      // (b) Mid-run configHash change -> INVALID: configChangedMidRun with exact component name
       let nCalls = 0;
       global.fetch = async () => {
         nCalls += 1;
@@ -1978,7 +1978,10 @@ describe('LLM-First Chatbot, Semantic Router, Grounding & Self-Improvement Tests
       });
       assert.equal(midRun.configChangedMidRun, true);
       assert.equal(midRun.liveRunValid, false);
-      assert.ok(midRun.liveRunInvalidReasons.some((r) => r.includes('INVALID: code đã đổi giữa chừng')));
+      assert.ok(Array.isArray(midRun.changedComponents) && midRun.changedComponents.includes('geminiModels'));
+      assert.ok(
+        midRun.liveRunInvalidReasons.some((r) => r.includes('configChangedMidRun') && r.includes('geminiModels')),
+      );
 
       // (c) Checkpoint + --resume rejects on commit mismatch and on dirty working tree
       process.env.GEMINI_MODELS = origModels;

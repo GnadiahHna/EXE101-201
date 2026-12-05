@@ -24,12 +24,14 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const mongoose = require('mongoose');
 const { connectDB, disconnectDB } = require('../src/config/db');
 const { configService } = require('../src/config/config.service');
 const chatbotService = require('../src/services/chatbot.service');
 const { setEvalKeyMode, setUsageNamespace } = require('../src/services/gemini.client');
 const { invalidateSpecialtiesCache } = require('../src/services/geminiTriage.service');
-const { Specialty } = require('../src/models');
+const { CORE_FINAL_ANSWER_FEW_SHOTS } = require('../src/services/aiReceptionist/orchestrator.service');
+const { Specialty, KnowledgeEntry, ScopeExampleCustom, User, AiUsage, ChatSession } = require('../src/models');
 
 const DEFAULT_CHECKPOINT_DIR = path.join(__dirname, '.eval-state');
 
@@ -97,34 +99,175 @@ function hashFileSafe(filePath) {
   }
 }
 
-/**
- * Compute deterministic config + prompt + few-shot + schema hash so `--resume`
- * refuses stale checkpoints whenever models, prompt instructions, or few-shot examples change.
- */
-function computeEvalConfigHash() {
-  const { CORE_FINAL_ANSWER_FEW_SHOTS } = require('../src/services/aiReceptionist/orchestrator.service');
-  const scopeExamplesPath = path.join(__dirname, '../src/data/scopeExamples.json');
-  const orchestratorPath = path.join(__dirname, '../src/services/aiReceptionist/orchestrator.service.js');
-  const finalAnswerPath = path.join(__dirname, '../src/services/aiReceptionist/finalAnswer.service.js');
-  const toolsPath = path.join(__dirname, '../src/services/aiReceptionist/tools.service.js');
+function sha256Json(value) {
+  return crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
 
-  const snapshot = {
-    geminiModels: configService.geminiModels,
-    chatLlmFirst: configService.chatLlmFirst,
-    chatFinalAnswerMode: configService.chatFinalAnswerMode,
-    chatSemanticRouter: configService.chatSemanticRouter,
-    featureAiReceptionist: configService.featureAiReceptionist,
-    chatMaxLlmCallsPerMessage: configService.chatMaxLlmCallsPerMessage,
-    clinicName: configService.clinicName,
-    clinicWebsiteDomain: configService.clinicWebsiteDomain,
-    coreFewShots: CORE_FINAL_ANSWER_FEW_SHOTS || [],
-    scopeExamplesHash: hashFileSafe(scopeExamplesPath),
-    orchestratorHash: hashFileSafe(orchestratorPath),
-    finalAnswerHash: hashFileSafe(finalAnswerPath),
-    toolsHash: hashFileSafe(toolsPath),
+/**
+ * Compute per-component static config/prompt/few-shot/schema hashes (names + SHA-256 hashes only, never raw secrets/content).
+ * Excludes dynamic runtime items such as clock.now(), runtime logs/usage, sessions, misses, or shifts.
+ */
+function computeEvalConfigDetails() {
+  const components = {
+    geminiModels: sha256Json(configService.geminiModels),
+    featureFlags: sha256Json({
+      chatLlmFirst: configService.chatLlmFirst,
+      chatFinalAnswerMode: configService.chatFinalAnswerMode,
+      chatSemanticRouter: configService.chatSemanticRouter,
+      featureAiReceptionist: configService.featureAiReceptionist,
+      chatMaxLlmCallsPerMessage: configService.chatMaxLlmCallsPerMessage,
+      chatMinConfidence: configService.chatMinConfidence,
+      chatOfftopicMinConfidence: configService.chatOfftopicMinConfidence,
+      chatVetoMinConfidence: configService.chatVetoMinConfidence,
+      chatEmbeddingModel: configService.chatEmbeddingModel,
+      chatSemanticTopK: configService.chatSemanticTopK,
+      maxCustomScopeExamples: configService.maxCustomScopeExamples,
+    }),
+    clinicStaticConfig: sha256Json({
+      clinicName: configService.clinicName,
+      clinicAddress: configService.clinicAddress,
+      clinicHotline: configService.clinicHotline,
+      clinicOpenHours: configService.clinicOpenHours,
+      clinicParkingInfo: configService.clinicParkingInfo,
+      clinicBookingSteps: configService.clinicBookingSteps,
+      clinicPaymentMethods: configService.clinicPaymentMethods,
+      clinicWebsiteDomain: configService.clinicWebsiteDomain,
+      emergencyGeneralNotice: configService.emergencyGeneralNotice,
+      slotSuggestMinLeadMinutes: configService.slotSuggestMinLeadMinutes,
+    }),
+    coreFewShots: sha256Json(CORE_FINAL_ANSWER_FEW_SHOTS || []),
+    scopeExamplesFile: hashFileSafe(path.join(__dirname, '../src/data/scopeExamples.json')),
+    redFlagRulesFile: hashFileSafe(path.join(__dirname, '../src/data/redFlagRules.json')),
+    configServiceFile: hashFileSafe(path.join(__dirname, '../src/config/config.service.js')),
+    orchestratorFile: hashFileSafe(path.join(__dirname, '../src/services/aiReceptionist/orchestrator.service.js')),
+    finalAnswerFile: hashFileSafe(path.join(__dirname, '../src/services/aiReceptionist/finalAnswer.service.js')),
+    toolsFile: hashFileSafe(path.join(__dirname, '../src/services/aiReceptionist/tools.service.js')),
+    groundingValidatorFile: hashFileSafe(path.join(__dirname, '../src/services/aiReceptionist/groundingValidator.service.js')),
+    safetyNoticeFile: hashFileSafe(path.join(__dirname, '../src/services/aiReceptionist/safetyNotice.service.js')),
+    specialtyResolverFile: hashFileSafe(path.join(__dirname, '../src/services/aiReceptionist/specialtyResolver.service.js')),
+    semanticRouterFile: hashFileSafe(path.join(__dirname, '../src/services/aiReceptionist/semanticRouter.service.js')),
+    knowledgeServiceFile: hashFileSafe(path.join(__dirname, '../src/services/aiReceptionist/knowledge.service.js')),
+    chatbotServiceFile: hashFileSafe(path.join(__dirname, '../src/services/chatbot.service.js')),
+    chatbotScopeServiceFile: hashFileSafe(path.join(__dirname, '../src/services/chatbotScope.service.js')),
+    chatbotOpsServiceFile: hashFileSafe(path.join(__dirname, '../src/services/chatbotOps.service.js')),
+    chatbotSlotServiceFile: hashFileSafe(path.join(__dirname, '../src/services/chatbotSlot.service.js')),
   };
 
-  return crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+  return {
+    hash: sha256Json(components),
+    components,
+  };
+}
+
+/**
+ * Compute deterministic static config + prompt + few-shot + schema hash.
+ */
+function computeEvalConfigHash() {
+  return computeEvalConfigDetails().hash;
+}
+
+/**
+ * Compute DB ground-truth snapshot hash across static/curated collections that ground chatbot answers
+ * (active Specialty, active approved KnowledgeEntry, active approved ScopeExampleCustom, active doctors).
+ * Strictly excludes runtime logs/writes (AiUsage, ChatSession, ScopeMiss, UnansweredQuestion) and future DoctorShift records.
+ */
+async function computeEvalDataSnapshot() {
+  if (mongoose.connection.readyState !== 1) {
+    const components = {
+      activeSpecialties: 'disconnected',
+      activeKnowledgeEntries: 'disconnected',
+      approvedCustomExamples: 'disconnected',
+      activeDoctors: 'disconnected',
+    };
+    return {
+      connected: false,
+      hash: sha256Json({ connected: false, components }),
+      components,
+    };
+  }
+
+  const [specialties, knowledgeEntries, customExamples, doctors] = await Promise.all([
+    Specialty.find({ isEnable: true }).select('id name description triageHints').sort({ id: 1 }).lean(),
+    KnowledgeEntry.find({ isActive: true, requiresApproval: { $ne: true } })
+      .select('id title answer tags specialtyId version')
+      .sort({ id: 1 })
+      .lean(),
+    ScopeExampleCustom.find({ isActive: true })
+      .select('id text normalizedText scope intent')
+      .sort({ id: 1 })
+      .lean(),
+    User.find({
+      $or: [{ role: 'Doctor' }, { userType: 'Doctor' }],
+      isEnable: true,
+      isDeleted: { $ne: true },
+    })
+      .select('id fullName degree specialtyId consultationFee description experience isVip')
+      .sort({ id: 1 })
+      .lean(),
+  ]);
+
+  const normalizedSpecialties = specialties.map((s) => ({
+    id: s.id ?? null,
+    name: s.name || '',
+    description: s.description || '',
+    triageHints: Array.isArray(s.triageHints) ? s.triageHints : [],
+  }));
+  const normalizedKnowledge = knowledgeEntries.map((k) => ({
+    id: k.id ?? null,
+    title: k.title || '',
+    answer: k.answer || '',
+    tags: Array.isArray(k.tags) ? k.tags : [],
+    specialtyId: k.specialtyId ?? null,
+    version: Number(k.version || 1),
+  }));
+  const normalizedExamples = customExamples.map((e) => ({
+    id: e.id ?? null,
+    text: e.text || '',
+    normalizedText: e.normalizedText || '',
+    scope: e.scope || '',
+    intent: e.intent || '',
+  }));
+  const normalizedDoctors = doctors.map((d) => ({
+    id: d.id ?? null,
+    fullName: d.fullName || '',
+    degree: d.degree || '',
+    specialtyId: d.specialtyId ?? null,
+    consultationFee: Number(d.consultationFee || 0),
+    description: d.description || '',
+    experience: d.experience ?? null,
+    isVip: Boolean(d.isVip),
+  }));
+
+  const components = {
+    activeSpecialties: sha256Json(normalizedSpecialties),
+    activeKnowledgeEntries: sha256Json(normalizedKnowledge),
+    approvedCustomExamples: sha256Json(normalizedExamples),
+    activeDoctors: sha256Json(normalizedDoctors),
+  };
+
+  return {
+    connected: true,
+    hash: sha256Json({ connected: true, components }),
+    components,
+  };
+}
+
+function diffComponentMaps(startMap = {}, endMap = {}, prefix = '') {
+  const startEntries = new Map(Object.entries(startMap || {}));
+  const endEntries = new Map(Object.entries(endMap || {}));
+  const keys = Array.from(new Set([...startEntries.keys(), ...endEntries.keys()])).sort();
+  const changed = [];
+  const details = [];
+  for (const key of keys) {
+    const startHash = startEntries.has(key) ? startEntries.get(key) : null;
+    const endHash = endEntries.has(key) ? endEntries.get(key) : null;
+    if (startHash !== endHash) {
+      const name = prefix ? `${prefix}${key}` : key;
+      changed.push(name);
+      details.push({ name, start: startHash, end: endHash });
+    }
+  }
+  return { changed, details };
 }
 
 /**
@@ -781,15 +924,37 @@ function summarizeCaseResults(
 
   const fallbackCount = fallbackCases.length;
   const completedAll = evaluatedCount === totalDatasetLength;
+  const dirtyAtStart = Boolean(gitMeta.workingTreeDirtyStart);
+  const dirtyAtEnd = Boolean(gitMeta.workingTreeDirtyEnd ?? gitMeta.workingTreeDirty);
+  const dirtyAnywhere = dirtyAtStart || dirtyAtEnd;
+  const changedList = Array.isArray(gitMeta.changedComponents) ? gitMeta.changedComponents : [];
   const liveRunInvalidReasons = [];
   if (fallbackCount > 0) liveRunInvalidReasons.push(`fallbacks=${fallbackCount}`);
   if (!completedAll) liveRunInvalidReasons.push(`completed=${evaluatedCount}/${totalDatasetLength}`);
-  if (gitMeta.configChangedMidRun || gitMeta.gitHeadChangedMidRun) {
-    liveRunInvalidReasons.push('INVALID: code đã đổi giữa chừng');
-  }
-  if (gitMeta.workingTreeDirty && !gitMeta.allowDirty) {
+  if (gitMeta.configChangedMidRun) {
+    const cfgChanged = changedList.filter((name) => !name.startsWith('data:') && name !== 'gitHead');
     liveRunInvalidReasons.push(
-      `workingTreeDirty=true (${Array.isArray(gitMeta.dirtyFiles) ? gitMeta.dirtyFiles.length : 0} dirty files; pass --allow-dirty to override)`,
+      `INVALID: configChangedMidRun (changedComponents: ${cfgChanged.length > 0 ? cfgChanged.join(', ') : 'unknown'})`,
+    );
+  }
+  if (gitMeta.dataSnapshotChangedMidRun) {
+    const dataChanged = changedList.filter((name) => name.startsWith('data:'));
+    liveRunInvalidReasons.push(
+      `INVALID: dataSnapshotChangedMidRun (changedComponents: ${dataChanged.length > 0 ? dataChanged.join(', ') : 'unknown'})`,
+    );
+  }
+  if (gitMeta.gitHeadChangedMidRun) {
+    liveRunInvalidReasons.push(
+      `INVALID: gitHeadChangedMidRun (${String(gitMeta.gitHeadStart || 'unknown').slice(0, 7)} -> ${String(gitMeta.gitHead || 'unknown').slice(0, 7)})`,
+    );
+  }
+  if (dirtyAnywhere && !gitMeta.allowDirty) {
+    const startCount = Array.isArray(gitMeta.dirtyFilesStart) ? gitMeta.dirtyFilesStart.length : 0;
+    const endCount = Array.isArray(gitMeta.dirtyFilesEnd ?? gitMeta.dirtyFiles)
+      ? (gitMeta.dirtyFilesEnd ?? gitMeta.dirtyFiles).length
+      : 0;
+    liveRunInvalidReasons.push(
+      `workingTreeDirty=true (start=${dirtyAtStart}[${startCount}], end=${dirtyAtEnd}[${endCount}]; pass --allow-dirty to override)`,
     );
   }
   const liveRunValid = mode !== 'live' || liveRunInvalidReasons.length === 0;
@@ -886,8 +1051,6 @@ async function evaluateScopeDataset({
     expectedScope: normalizeScopeLabel(c.expectedScope ?? c.label ?? c.scope),
   }));
 
-  const startGit = getGitState();
-  const startConfigHash = computeEvalConfigHash();
   const datasetDigest = hashDataset(dataset);
   const checkpointFile = path.join(checkpointDir, `${datasetName}.json`);
   const reportsDir = path.join(checkpointDir, 'reports');
@@ -901,66 +1064,96 @@ async function evaluateScopeDataset({
   const prevChatBudget = process.env.CHAT_DAILY_BUDGET;
   const prevUsageNs = process.env.AI_USAGE_NAMESPACE;
 
-  const { AiUsage, ChatSession } = require('../src/models');
   const evalScopeFilter = { $or: [{ namespace: 'eval' }, { key: /^eval:/ }, { purpose: /^eval:/ }] };
   const mockBaselineEvalUsage = mode === 'mock' ? await AiUsage.find(evalScopeFilter).lean().catch(() => null) : null;
   const evalRunId = crypto.randomBytes(4).toString('hex');
   const createdSessionIds = [];
   const evalDailyBudget = Math.max(configService.aiEvalDailyBudget || 10000, Number(prevRecBudget || 150));
 
-  process.env.AI_USAGE_NAMESPACE = 'eval';
-  setUsageNamespace('eval');
-  process.env.FEATURE_AI_RECEPTIONIST = 'false';
-  process.env.AI_RECEPTIONIST_DAILY_BUDGET = String(evalDailyBudget);
-  process.env.CHAT_DAILY_BUDGET = String(Math.max(evalDailyBudget, Number(prevChatBudget || 200)));
-
-  if (mode === 'mock') {
-    setEvalKeyMode(false);
-    process.env.AI_PROCESSING_ENABLED = 'true';
-    process.env.GEMINI_API_KEY = 'mock-eval-scope-key';
-    process.env.GEMINI_MODELS = 'gemini-2.5-flash';
-    global.fetch = buildMockScopeFetch();
-  } else {
-    const activeKey = configService.geminiApiKeyEval || configService.geminiApiKey;
-    if (!activeKey) {
-      throw new Error('Thiếu GEMINI_API_KEY_EVAL và GEMINI_API_KEY để chạy live `npm run eval:scope` (dùng `--mock` để chạy offline).');
-    }
-    setEvalKeyMode(Boolean(configService.geminiApiKeyEval));
-    process.env.AI_PROCESSING_ENABLED = 'true';
-  }
-
+  let startGit = null;
+  let startConfig = null;
+  let startConfigHash = null;
+  let startDataSnapshot = null;
+  let startDataSnapshotHash = null;
   let completedRecords = [];
   const completedIds = new Set();
-
-  if (resume && mode === 'live') {
-    if (!fs.existsSync(checkpointFile)) {
-      throw new Error(`Không tìm thấy file checkpoint để --resume tại ${checkpointFile}`);
-    }
-    const cp = JSON.parse(fs.readFileSync(checkpointFile, 'utf-8'));
-    if (cp.gitHead !== startGit.gitHead || cp.configHash !== startConfigHash || cp.datasetHash !== datasetDigest) {
-      throw new Error(
-        `Không thể --resume: commit (${cp.gitHead} vs ${startGit.gitHead}), configHash (${cp.configHash || 'missing'} vs ${startConfigHash}) hoặc dataset hash đã thay đổi!`,
-      );
-    }
-    if (!allowDirty && (Boolean(cp.workingTreeDirty) || startGit.workingTreeDirty)) {
-      throw new Error(
-        'Không thể --resume khi workingTreeDirty=true (hãy commit sạch hoặc truyền --allow-dirty nếu cố ý).',
-      );
-    }
-    completedRecords = Array.isArray(cp.completed)
-      ? cp.completed.filter((r) => r && !String(r.source || '').startsWith('fallback_'))
-      : [];
-    for (const r of completedRecords) completedIds.add(r.id);
-    if (!silent) {
-      console.log(`↻ Resuming [${datasetName}] at commit ${startGit.gitHead.slice(0, 7)} (config ${startConfigHash.slice(0, 8)}): loaded ${completedRecords.length}/${dataset.length} completed cases.`);
-    }
-  }
-
   let stoppedEarlyReason = null;
-  let endGit = startGit;
-  let endConfigHash = startConfigHash;
+  let endGit = null;
+  let endConfig = null;
+  let endDataSnapshot = null;
 
   try {
+    process.env.AI_USAGE_NAMESPACE = 'eval';
+    setUsageNamespace('eval');
+    process.env.FEATURE_AI_RECEPTIONIST = 'false';
+    process.env.AI_RECEPTIONIST_DAILY_BUDGET = String(evalDailyBudget);
+    process.env.CHAT_DAILY_BUDGET = String(Math.max(evalDailyBudget, Number(prevChatBudget || 200)));
+
+    if (mode === 'mock') {
+      setEvalKeyMode(false);
+      process.env.AI_PROCESSING_ENABLED = 'true';
+      process.env.GEMINI_API_KEY = 'mock-eval-scope-key';
+      process.env.GEMINI_MODELS = 'gemini-2.5-flash';
+      global.fetch = buildMockScopeFetch();
+    } else {
+      const activeKey = configService.geminiApiKeyEval || configService.geminiApiKey;
+      if (!activeKey) {
+        throw new Error('Thiếu GEMINI_API_KEY_EVAL và GEMINI_API_KEY để chạy live `npm run eval:scope` (dùng `--mock` để chạy offline).');
+      }
+      setEvalKeyMode(Boolean(configService.geminiApiKeyEval));
+      process.env.AI_PROCESSING_ENABLED = 'true';
+    }
+
+    // Snapshot git/config/ground-truth AFTER deterministic eval env setup so runner overrides do not count as mid-run drift
+    startGit = getGitState();
+    startConfig = computeEvalConfigDetails();
+    startConfigHash = startConfig.hash;
+    startDataSnapshot = await computeEvalDataSnapshot();
+    startDataSnapshotHash = startDataSnapshot.hash;
+
+    if (!silent) {
+      console.log(
+        `[Eval Start] dataset=${datasetName} mode=${mode} gitHead=${startGit.gitHead.slice(0, 7)} workingTreeDirtyStart=${startGit.workingTreeDirty} allowDirty=${Boolean(allowDirty)}`,
+      );
+      console.log(`[Eval Config Hash Start] ${startConfigHash}`);
+      console.log(`[Eval Config Components Start] ${JSON.stringify(startConfig.components)}`);
+      console.log(`[Eval Data Snapshot Hash Start] ${startDataSnapshotHash}`);
+      console.log(`[Eval Data Snapshot Components Start] ${JSON.stringify(startDataSnapshot.components)}`);
+    }
+
+    if (resume && mode === 'live') {
+      if (!fs.existsSync(checkpointFile)) {
+        throw new Error(`Không tìm thấy file checkpoint để --resume tại ${checkpointFile}`);
+      }
+      const cp = JSON.parse(fs.readFileSync(checkpointFile, 'utf-8'));
+      if (
+        cp.gitHead !== startGit.gitHead ||
+        cp.configHash !== startConfigHash ||
+        cp.datasetHash !== datasetDigest ||
+        cp.dataSnapshotHash !== startDataSnapshotHash
+      ) {
+        throw new Error(
+          `Không thể --resume: commit (${cp.gitHead} vs ${startGit.gitHead}), configHash (${cp.configHash || 'missing'} vs ${startConfigHash}), dataSnapshotHash (${cp.dataSnapshotHash || 'missing'} vs ${startDataSnapshotHash}) hoặc dataset hash đã thay đổi!`,
+        );
+      }
+      if (!allowDirty && (Boolean(cp.workingTreeDirtyStart) || Boolean(cp.workingTreeDirty) || startGit.workingTreeDirty)) {
+        throw new Error(
+          'Không thể --resume khi workingTreeDirty=true (hãy commit sạch hoặc truyền --allow-dirty nếu cố ý).',
+        );
+      }
+      completedRecords = Array.isArray(cp.completed)
+        ? cp.completed.filter((r) => r && !String(r.source || '').startsWith('fallback_'))
+        : [];
+      for (const r of completedRecords) completedIds.add(r.id);
+      if (!silent) {
+        console.log(`↻ Resuming [${datasetName}] at commit ${startGit.gitHead.slice(0, 7)} (config ${startConfigHash.slice(0, 8)}): loaded ${completedRecords.length}/${dataset.length} completed cases.`);
+      }
+    }
+
+    endGit = startGit;
+    endConfig = startConfig;
+    endDataSnapshot = startDataSnapshot;
+
     for (const c of dataset) {
       if (completedIds.has(c.id)) continue;
 
@@ -1024,7 +1217,14 @@ async function evaluateScopeDataset({
         stoppedEarlyReason = `Stopped early at [${c.id}] due to ${source} (not running remaining cases on fallback)`;
         const persistCompleted = completedRecords.filter((x) => !String(x.source || '').startsWith('fallback_'));
         const cpGit = getGitState();
-        const cpConfigHash = computeEvalConfigHash();
+        const cpConfig = computeEvalConfigDetails();
+        const cpConfigHash = cpConfig.hash;
+        const cpDataSnapshot = await computeEvalDataSnapshot();
+        const cpDataSnapshotHash = cpDataSnapshot.hash;
+        const cpConfigDiff = diffComponentMaps(startConfig.components, cpConfig.components);
+        const cpDataDiff = diffComponentMaps(startDataSnapshot.components, cpDataSnapshot.components, 'data:');
+        const cpChangedComponents = [...cpConfigDiff.changed, ...cpDataDiff.changed];
+        if (startGit.gitHead !== cpGit.gitHead) cpChangedComponents.push('gitHead');
         fs.mkdirSync(checkpointDir, { recursive: true });
         fs.writeFileSync(
           checkpointFile,
@@ -1032,12 +1232,25 @@ async function evaluateScopeDataset({
             {
               gitHead: cpGit.gitHead,
               gitHeadStart: startGit.gitHead,
+              gitHeadEnd: cpGit.gitHead,
+              workingTreeDirtyStart: startGit.workingTreeDirty,
+              dirtyFilesStart: startGit.dirtyFiles,
               workingTreeDirty: cpGit.workingTreeDirty,
+              workingTreeDirtyEnd: cpGit.workingTreeDirty,
               dirtyFiles: cpGit.dirtyFiles,
+              dirtyFilesEnd: cpGit.dirtyFiles,
               allowDirty: Boolean(allowDirty),
               configHash: cpConfigHash,
               configHashStart: startConfigHash,
+              configComponentsStart: startConfig.components,
+              configComponentsEnd: cpConfig.components,
               configChangedMidRun: startConfigHash !== cpConfigHash,
+              dataSnapshotHash: cpDataSnapshotHash,
+              dataSnapshotHashStart: startDataSnapshotHash,
+              dataSnapshotComponentsStart: startDataSnapshot.components,
+              dataSnapshotComponentsEnd: cpDataSnapshot.components,
+              dataSnapshotChangedMidRun: startDataSnapshotHash !== cpDataSnapshotHash,
+              changedComponents: cpChangedComponents,
               datasetHash: datasetDigest,
               datasetName,
               stoppedAtCaseId: c.id,
@@ -1071,7 +1284,8 @@ async function evaluateScopeDataset({
     }
 
     endGit = getGitState();
-    endConfigHash = computeEvalConfigHash();
+    endConfig = computeEvalConfigDetails();
+    endDataSnapshot = await computeEvalDataSnapshot();
   } finally {
     if (createdSessionIds.length > 0) {
       await ChatSession.deleteMany({ sessionId: { $in: createdSessionIds } }).catch(() => {});
@@ -1101,17 +1315,43 @@ async function evaluateScopeDataset({
     else process.env.CHAT_DAILY_BUDGET = prevChatBudget;
   }
 
-  const configChangedMidRun = startConfigHash !== endConfigHash;
+  const endConfigHash = endConfig.hash;
+  const endDataSnapshotHash = endDataSnapshot.hash;
+  const configDiff = diffComponentMaps(startConfig.components, endConfig.components);
+  const dataDiff = diffComponentMaps(startDataSnapshot.components, endDataSnapshot.components, 'data:');
+  const changedComponents = [...configDiff.changed, ...dataDiff.changed];
+  const changedComponentDetails = [...configDiff.details, ...dataDiff.details];
+  const configChangedMidRun = startConfigHash !== endConfigHash || configDiff.changed.length > 0;
+  const dataSnapshotChangedMidRun = startDataSnapshotHash !== endDataSnapshotHash || dataDiff.changed.length > 0;
   const gitHeadChangedMidRun = startGit.gitHead !== endGit.gitHead;
+  if (gitHeadChangedMidRun) {
+    changedComponents.push('gitHead');
+    changedComponentDetails.push({ name: 'gitHead', start: startGit.gitHead, end: endGit.gitHead });
+  }
+
   const gitMeta = {
     gitHeadStart: startGit.gitHead,
     gitHead: endGit.gitHead,
+    gitHeadEnd: endGit.gitHead,
+    workingTreeDirtyStart: startGit.workingTreeDirty,
+    dirtyFilesStart: startGit.dirtyFiles,
     workingTreeDirty: endGit.workingTreeDirty,
+    workingTreeDirtyEnd: endGit.workingTreeDirty,
     dirtyFiles: endGit.dirtyFiles,
+    dirtyFilesEnd: endGit.dirtyFiles,
     allowDirty: Boolean(allowDirty),
     configHashStart: startConfigHash,
     configHash: endConfigHash,
+    configComponentsStart: startConfig.components,
+    configComponentsEnd: endConfig.components,
     configChangedMidRun,
+    dataSnapshotHashStart: startDataSnapshotHash,
+    dataSnapshotHash: endDataSnapshotHash,
+    dataSnapshotComponentsStart: startDataSnapshot.components,
+    dataSnapshotComponentsEnd: endDataSnapshot.components,
+    dataSnapshotChangedMidRun,
+    changedComponents,
+    changedComponentDetails,
     gitHeadChangedMidRun,
   };
 
@@ -1120,12 +1360,26 @@ async function evaluateScopeDataset({
   summary.checkpointFile = stoppedEarlyReason ? checkpointFile : null;
   summary.gitHead = endGit.gitHead;
   summary.gitHeadStart = startGit.gitHead;
+  summary.gitHeadEnd = endGit.gitHead;
+  summary.workingTreeDirtyStart = startGit.workingTreeDirty;
+  summary.dirtyFilesStart = startGit.dirtyFiles;
   summary.workingTreeDirty = endGit.workingTreeDirty;
+  summary.workingTreeDirtyEnd = endGit.workingTreeDirty;
   summary.dirtyFiles = endGit.dirtyFiles;
+  summary.dirtyFilesEnd = endGit.dirtyFiles;
   summary.allowDirty = Boolean(allowDirty);
   summary.configHash = endConfigHash;
   summary.configHashStart = startConfigHash;
+  summary.configComponentsStart = startConfig.components;
+  summary.configComponentsEnd = endConfig.components;
   summary.configChangedMidRun = configChangedMidRun;
+  summary.dataSnapshotHash = endDataSnapshotHash;
+  summary.dataSnapshotHashStart = startDataSnapshotHash;
+  summary.dataSnapshotComponentsStart = startDataSnapshot.components;
+  summary.dataSnapshotComponentsEnd = endDataSnapshot.components;
+  summary.dataSnapshotChangedMidRun = dataSnapshotChangedMidRun;
+  summary.changedComponents = changedComponents;
+  summary.changedComponentDetails = changedComponentDetails;
   summary.gitHeadChangedMidRun = gitHeadChangedMidRun;
   summary.caseResults = completedRecords;
 
@@ -1141,12 +1395,26 @@ async function evaluateScopeDataset({
     generatedAt: new Date().toISOString(),
     gitHead: endGit.gitHead,
     gitHeadStart: startGit.gitHead,
+    gitHeadEnd: endGit.gitHead,
+    workingTreeDirtyStart: startGit.workingTreeDirty,
+    dirtyFilesStart: startGit.dirtyFiles,
     workingTreeDirty: endGit.workingTreeDirty,
+    workingTreeDirtyEnd: endGit.workingTreeDirty,
     dirtyFiles: endGit.dirtyFiles,
+    dirtyFilesEnd: endGit.dirtyFiles,
     allowDirty: Boolean(allowDirty),
     configHash: endConfigHash,
     configHashStart: startConfigHash,
+    configComponentsStart: startConfig.components,
+    configComponentsEnd: endConfig.components,
     configChangedMidRun,
+    dataSnapshotHash: endDataSnapshotHash,
+    dataSnapshotHashStart: startDataSnapshotHash,
+    dataSnapshotComponentsStart: startDataSnapshot.components,
+    dataSnapshotComponentsEnd: endDataSnapshot.components,
+    dataSnapshotChangedMidRun,
+    changedComponents,
+    changedComponentDetails,
     gitHeadChangedMidRun,
     datasetHash: datasetDigest,
     liveRunValid: summary.liveRunValid,
@@ -1271,9 +1539,16 @@ async function evaluateScopeDataset({
     }
 
     console.log(`- LLM Cost Telemetry: avg=${summary.avgLlmCallsAll.toFixed(2)} calls/msg (LLM-only avg=${summary.avgLlmCallsLlmOnly.toFixed(2)}), max=${summary.maxLlmCalls}, total=${summary.totalLlmCalls}, tools=${JSON.stringify(summary.toolCallCounts)}`);
+    console.log(`[Eval Config Hash End] ${endConfigHash}`);
+    console.log(`[Eval Config Components End] ${JSON.stringify(endConfig.components)}`);
+    console.log(`[Eval Data Snapshot Hash End] ${endDataSnapshotHash}`);
+    console.log(`[Eval Data Snapshot Components End] ${JSON.stringify(endDataSnapshot.components)}`);
+    console.log(`[Changed Components] ${changedComponents.length > 0 ? changedComponents.join(', ') : 'none'}`);
 
     if (mode === 'live') {
-      console.log(`- Git Metadata: head=${endGit.gitHead.slice(0, 7)}, workingTreeDirty=${endGit.workingTreeDirty}, allowDirty=${Boolean(allowDirty)}, configChangedMidRun=${configChangedMidRun}`);
+      console.log(
+        `- Git & Snapshot Metadata: head=${endGit.gitHead.slice(0, 7)}, workingTreeDirtyStart=${startGit.workingTreeDirty}, workingTreeDirtyEnd=${endGit.workingTreeDirty}, allowDirty=${Boolean(allowDirty)}, configChangedMidRun=${configChangedMidRun}, dataSnapshotChangedMidRun=${dataSnapshotChangedMidRun}, changedComponents=${JSON.stringify(changedComponents)}`,
+      );
       console.log(`- Live Run Validity Gate: ${summary.liveRunValid ? 'VALID' : `INVALID (${summary.liveRunInvalidReasons.join('; ')})`}`);
     }
 
@@ -1648,6 +1923,9 @@ module.exports = {
   loadEvalCasesFromFile,
   getHeldoutUsageText,
   computeEvalConfigHash,
+  computeEvalConfigDetails,
+  computeEvalDataSnapshot,
+  diffComponentMaps,
   getGitSnapshot,
   computePercentile,
 };
