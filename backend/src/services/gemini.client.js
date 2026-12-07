@@ -80,10 +80,17 @@ function setEvalRetryPolicy(policy = null) {
       : process.env.NODE_ENV === 'test'
         ? 10
         : 2000;
+  const defaultEvalTimeoutMs = Math.max(50, Number(configService.evalRequestTimeoutMs || 30000));
+  const resolvedRequestTimeoutMs =
+    policy.requestTimeoutMs !== undefined && policy.requestTimeoutMs !== null
+      ? Math.max(50, Number(policy.requestTimeoutMs) || defaultEvalTimeoutMs)
+      : defaultEvalTimeoutMs;
   evalRetryPolicy = {
     enabled: true,
     maxRetries: Math.min(3, Math.max(0, Number(policy.maxRetries ?? 3))),
+    maxTimeoutRetries: Math.min(2, Math.max(0, Number(policy.maxTimeoutRetries ?? 2))),
     maxTotalWaitMs: Math.min(60000, Math.max(0, Number(policy.maxTotalWaitMs ?? 60000))),
+    requestTimeoutMs: resolvedRequestTimeoutMs,
     baseBackoffMs: Math.max(0, Number(policy.baseBackoffMs ?? defaultBaseMs)),
     sleepFn:
       typeof policy.sleepFn === 'function'
@@ -675,10 +682,12 @@ async function executeModelCandidates({
   handle400Fallback = null,
 }) {
   const retryPolicy = evalRetryPolicy?.enabled ? evalRetryPolicy : null;
+  const effectiveAttemptTimeoutMs = retryPolicy?.requestTimeoutMs || timeoutMs;
   let httpCalls = 0;
   const attemptLatenciesMs = [];
   let lastFailure = null;
   let transientRetriesUsed = 0;
+  let timeoutRetriesUsed = 0;
   let totalWaitMs = 0;
   const maxLoopIterations = models.length + (retryPolicy ? retryPolicy.maxRetries : 1) + 1;
 
@@ -716,7 +725,7 @@ async function executeModelCandidates({
     const timeoutHandle = setTimeout(() => {
       didTimeout = true;
       controller.abort();
-    }, timeoutMs);
+    }, effectiveAttemptTimeoutMs);
 
     const attemptStart = Date.now();
     try {
@@ -760,7 +769,7 @@ async function executeModelCandidates({
           const fbTimer = setTimeout(() => {
             fbTimeout = true;
             fbCtrl.abort();
-          }, timeoutMs);
+          }, effectiveAttemptTimeoutMs);
           const fbStart = Date.now();
           try {
             httpCalls += 1;
@@ -891,6 +900,27 @@ async function executeModelCandidates({
         },
         '[gemini.client] Request failed with transport/runtime error',
       );
+      const isEvalRetryableTimeoutOrAbort =
+        Boolean(retryPolicy) && (caught.kind === 'timeout' || caught.kind === 'abort');
+      if (
+        isEvalRetryableTimeoutOrAbort &&
+        timeoutRetriesUsed < retryPolicy.maxTimeoutRetries &&
+        transientRetriesUsed < retryPolicy.maxRetries
+      ) {
+        const desiredWait = computeTransientRetryDelayMs(retryPolicy, caught, transientRetriesUsed);
+        const remainingBudgetMs = retryPolicy.maxTotalWaitMs - totalWaitMs;
+        if (desiredWait !== null && (desiredWait === 0 ? remainingBudgetMs >= 0 : remainingBudgetMs > 0)) {
+          const waitMs = Math.min(desiredWait, remainingBudgetMs);
+          if (waitMs > 0) {
+            await retryPolicy.sleepFn(waitMs);
+            totalWaitMs += waitMs;
+          }
+          timeoutRetriesUsed += 1;
+          transientRetriesUsed += 1;
+          modelIdx = modelIdx + 1 < models.length ? modelIdx + 1 : 0;
+          continue;
+        }
+      }
       if (!retryPolicy && caught.kind === 'timeout' && modelIdx + 1 < models.length) {
         modelIdx += 1;
         continue;

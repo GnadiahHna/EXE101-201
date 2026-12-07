@@ -1185,7 +1185,14 @@ async function evaluateScopeDataset({
         throw new Error('Thiếu GEMINI_API_KEY_EVAL và GEMINI_API_KEY để chạy live `npm run eval:scope` (dùng `--mock` để chạy offline).');
       }
       setEvalKeyMode(Boolean(configService.geminiApiKeyEval));
-      setEvalRetryPolicy({ enabled: true, maxRetries: 3, maxTotalWaitMs: 60000, ...(retryPolicy || {}) });
+      setEvalRetryPolicy({
+        enabled: true,
+        maxRetries: 3,
+        maxTimeoutRetries: 2,
+        maxTotalWaitMs: 60000,
+        requestTimeoutMs: configService.evalRequestTimeoutMs,
+        ...(retryPolicy || {}),
+      });
       process.env.AI_PROCESSING_ENABLED = 'true';
     }
 

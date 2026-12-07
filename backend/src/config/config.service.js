@@ -455,6 +455,11 @@ class ConfigService {
     return this.getNumber('AI_EVAL_DAILY_BUDGET', 10000);
   }
 
+  get evalRequestTimeoutMs() {
+    const raw = this.getNumber('EVAL_REQUEST_TIMEOUT_MS', 30000);
+    return Math.max(50, Number.isFinite(raw) ? Math.floor(raw) : 30000);
+  }
+
   get chatMaxActionsPerDay() {
     return this.getNumber('CHAT_MAX_ACTIONS_PER_DAY', 5);
   }
@@ -569,6 +574,7 @@ class ConfigService {
       aiReceptionistDailyBudget: this.aiReceptionistDailyBudget,
       aiUsageNamespace: this.aiUsageNamespace,
       aiEvalDailyBudget: this.aiEvalDailyBudget,
+      evalRequestTimeoutMs: this.evalRequestTimeoutMs,
       chatMaxActionsPerDay: this.chatMaxActionsPerDay,
       maxPatientReschedules: this.maxPatientReschedules,
       chatSessionTtlMinutes: this.chatSessionTtlMinutes,
