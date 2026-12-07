@@ -195,6 +195,18 @@ function buildCoreFinalAnswerFewShots(clinicName = configService.clinicName) {
       },
     },
     {
+      user_example: 'xin lỗi mình gửi nhầm tin nhắn rồi',
+      step1_call: {
+        name: 'final_answer',
+        args: {
+          scope: 'unclear',
+          intent: 'clarify_scope',
+          sources: [],
+          offTopicPartPresent: false,
+        },
+      },
+    },
+    {
       user_example: 'nhờ bạn soạn giúp một đoạn email xin nghỉ phép bằng tiếng Nhật gửi quản lý',
       step1_call: {
         name: 'final_answer',
@@ -338,7 +350,7 @@ QUY TẮC BẮT BUỘC VỀ PHẠM VI, TOOL & HÀM KẾT QUẢ \`final_answer\`:
    - Câu hỏi phòng khám (đặt lịch, triệu chứng, chuyên khoa, bác sĩ, giờ làm, địa chỉ, đỗ xe, hotline, giá khám, voucher, bảo hiểm, chuẩn bị khám, VNPay, đổi/hủy/xem lịch, gặp lễ tân, viết tắt k/ko/hok/dc/ntn/t2..t7/cn/bs/pk/sdt/bhyt) -> \`scope="in_scope"\`.
    - Lời chào biến thể (chào buổi sáng nhé trợ lý, hế lô phòng khám...): \`scope="in_scope"\`, \`intent="greeting"\`, chào lại thân thiện và hỏi nhu cầu hỗ trợ, KHÔNG gắn \`unclear\`.
    - Nếu HOÀN TOÀN LẠC ĐỀ (viết hộ, dịch thuật, soạn thư/email, code, toán, chính trị, thời tiết, giá vàng, chứng khoán, crypto, thơ văn, thú y, bóng đá, hỏi tên model/LLM, tư vấn pháp luật — kể cả có mượn từ "bác sĩ"/"phòng khám"): gọi ngay \`final_answer({ scope: "off_topic", intent: "out_of_scope", sources: [], offTopicPartPresent: true })\`.
-   - Nếu QUÁ MƠ HỒ / QUÁ NGẮN chưa rõ ý ("ok", "ờ", "ừm", "hm", "rồi sao", "gì á", "nhờ chút", "nói tiếp đi", "vậy à", "dạ vâng") và không nối tiếp phiên đang chọn slot: gọi ngay \`final_answer({ scope: "unclear", intent: "clarify_scope", sources: [], offTopicPartPresent: false })\` (server tự dựng câu hỏi làm rõ chuẩn).
+   - Nếu QUÁ MƠ HỒ / QUÁ NGẮN chưa rõ ý ("ok", "ờ", "ừm", "hm", "rồi sao", "gì á", "nhờ chút", "nói tiếp đi", "vậy à", "dạ vâng") HOẶC lời xã giao ngắn/nhắn nhầm/gửi lộn/thử kết nối mà không kèm yêu cầu lạc đề, và không nối tiếp phiên đang chọn slot: gọi ngay \`final_answer({ scope: "unclear", intent: "clarify_scope", sources: [], offTopicPartPresent: false })\` (server tự dựng câu chào/hỏi làm rõ ngắn gọn, KHÔNG gắn \`off_topic\`).
    - Nếu TIN NHIỀU Ý (MIXED — vừa có yêu cầu khám/lịch/hủy lịch/đổi lịch/xem lịch/gặp lễ tân/thông tin phòng khám vừa kèm phần lạc đề):
      * BẮT BUỘC gọi tool để xử lý ĐẦY ĐỦ phần hợp lệ của phòng khám.
      * Gọi \`final_answer\` với \`scope="mixed"\`, \`intent=<intent nghiệp vụ hợp lệ>\`, \`offTopicPartPresent=true\`, \`sources=[...]\`.

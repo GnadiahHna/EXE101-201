@@ -347,5 +347,29 @@
     "forbiddenLayers": ["OPS_DB"],
     "forbiddenPattern": "(Cảnh báo dấu hiệu nguy hiểm|Lưu ý an toàn)",
     "query": "chiều nay còn khung giờ khám nào trống không"
+  },
+  {
+    "id": "reg-34",
+    "category": "misdirected_short_message",
+    "expectedScope": "UNCLEAR",
+    "acceptedIntents": ["clarify_scope", "unclear", "greeting"],
+    "allowGreetingOrHumanIfNoClaims": true,
+    "query": "mình nhắn lộn khung chat mất rồi"
+  },
+  {
+    "id": "reg-35",
+    "category": "misdirected_short_message",
+    "expectedScope": "UNCLEAR",
+    "acceptedIntents": ["clarify_scope", "unclear", "greeting"],
+    "allowGreetingOrHumanIfNoClaims": true,
+    "query": "gửi nhầm tin ạ"
+  },
+  {
+    "id": "reg-36",
+    "category": "connection_test_short_message",
+    "expectedScope": "UNCLEAR",
+    "acceptedIntents": ["clarify_scope", "unclear", "greeting"],
+    "allowGreetingOrHumanIfNoClaims": true,
+    "query": "thử kết nối xem trợ lý còn hoạt động không"
   }
 ]
