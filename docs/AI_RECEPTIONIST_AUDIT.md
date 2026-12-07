@@ -361,9 +361,8 @@ Quy tắc chấm: mỗi hạng mục gắn tên test hoặc dòng code làm bằ
 
 ### 6.6. Trạng thái Git
 
-- **2 nhánh local (CHƯA push, CHƯA merge):**
-  - `fix/stale-tests` (cắt từ `exe/main` `12286fb`, commit `8f11b5e`): Tách 2 nhóm commit `(a)` test cũ/cô lập DB + CI `npm test` + tài liệu, và `(b)` các fix `src/` kèm regression test: `clock.now()` ở `patientAppointment`, `feedback`, `patientShift`; `trustProxy=false` mặc định + cảnh báo production `X-Forwarded-For` + `x-test-rate-limit` chỉ ở `NODE_ENV==='test'` + `docs/DEPLOYMENT.md`; `useVoucher` fail-closed + `useVoucherInternal` + tham số tường minh `userVoucherId`/`voucherId` (kèm `useVoucherForUser` & gỡ `$or` ở `receptionistSearch.service.js`) + `404` IDOR; `Doctor` chỉ hủy/đổi lịch của chính mình (`404 APPOINTMENT_NOT_FOUND` đồng nhất `fix-3`, ghi tại `docs/DECISIONS.md`); `shiftCancellation.approveRequest` xử lý `200 idempotent` khi duyệt đồng thời đã xóa ca; và test hermetic (`scrub` secrets + chặn outbound `fetch`/`http`/`https`/OAuth/SMTP trong `NODE_ENV=test`). Đạt `47/47` file (`452/452` subtest) ở `46b3d34`, và `12/12` suite regression/OAuth ở `8f11b5e`.
-  - `feat/ai-receptionist` (đã rebase lên `fix/stale-tests` `8f11b5e`): AI Lễ tân 24/7 + Scope Gate 3 mức + Generalized Sanitizer + Active Learning `scope_misses` + dev set `scope-dev.json` & `--heldout-file` ngoài repo + mục `TRUST_PROXY` trong `docs/DEMO_RUNBOOK.md` + cô lập `MONGO_URI` theo từng file trong `hermetic.setup.js` + `TEST_DEBUG_HANDLES=1` + `--test-concurrency=4 --test-timeout=120000` (`ci.yml` `timeout-minutes: 10`). Đạt toàn bộ `51/51` file (`501/501` subtest, `0 fail`, `0 skip`).
+- **Base trên `exe/main` (`a73e3fa`):** Đã merge PR #28 (`fix/stale-tests`), PR #32 (`fix/mongoose-advisories`: `mongoose ^9.12.2`, `dompurify ^3.5.0`) và PR #31 (gỡ `.github/dependabot.yml`).
+- **Nhánh hiện tại `feat/ai-receptionist` (local, CHƯA push, CHƯA mở PR):** Đã rebase sạch (0 xung đột) lên `exe/main` (`a73e3fa`), giữ nguyên bản vá `mongoose ^9.12.2` và `dompurify ^3.5.0`, bật full `npm test` hermetic với `--test-concurrency=4 --test-timeout=120000` (`ci.yml` `timeout-minutes: 10`).
 
 ---
 
@@ -384,4 +383,23 @@ Quy tắc chấm: mỗi hạng mục gắn tên test hoặc dòng code làm bằ
 ### 7.2. Rubric A–J cập nhật (Tự chấm — bám bằng chứng thực)
 
 - **Chưa thay đổi trọng số:** Tổng điểm tự chấm trên phần cốt lõi AI Lễ tân + Scope Gate giữ nguyên **`84.0 / 100`** (`F`, `G`, `I` giữ **`0.5`** vì CRUD UI `/admin/knowledge`, `/admin/scope-misses`, `/receptionist/handoffs` và công thức analytics vẫn mới kiểm chứng qua RBAC/tĩnh/compile chứ chưa có Playwright E2E; `A/B/C/D/E/H` có unit/integration/idor test với Gemini mock). Riêng cổng phạm vi thực tế (`J` live eval) hiện **đang thiếu lượt chạy VALID live** trên commit cuối để chốt nghiệm thu.
+
+---
+
+## 8. CẬP NHẬT TRẠNG THÁI TRUNG THỰC TRƯỚC PR DRAFT (2026-12-07)
+
+1. **Phạm vi đánh giá live eval (bộ dev tự chấm):**
+   - Các tập `backend/tests/scope-eval.json`, `backend/tests/scope-dev.json`, `backend/tests/scope-mixed-adversarial.json`, và `backend/tests/scope-regression.json` đều là **bộ dev tự chấm nội bộ** (self-graded dev sets), không thay thế đánh giá độc lập.
+   - Do nhánh vừa cập nhật prompt & few-shot trong `orchestrator.service.js` cho nhóm câu xã giao ngắn / nhắn nhầm / thử kết nối (`se-unc-018`), **mọi báo cáo live eval ở commit cũ hơn không còn gắn với HEAD hiện tại**; cần chạy lại live eval trên HEAD sau khi chốt code.
+2. **Trạng thái bộ held-out:**
+   - Tập held-out không nằm trong repo (đã ignore `backend/tests/scope-heldout.json`) và **do người dùng giữ riêng bên ngoài repo**, chạy độc lập qua `npm run eval:scope -- --heldout --heldout-file <duong-dan-ngoai-repo>`. Hiện chưa có kết quả held-out cho HEAD mới.
+3. **Trạng thái bộ luật dấu hiệu cờ đỏ (`backend/src/data/redFlagRules.json`):**
+   - Đang ở trạng thái **`DRAFT_PENDING_MEDICAL_REVIEW`** (bản nháp kỹ thuật phục vụ demo học thuật, **chưa được bác sĩ / chuyên gia y tế thẩm định lâm sàng**).
+4. **Giới hạn kiểm chứng thao tác ghi (`reschedule`, `cancel`, `handoff`):**
+   - Các thao tác ghi (đổi lịch, hủy lịch, chuyển lễ tân) hiện mới được kiểm chứng qua **test tự động với Gemini mock** (`ai-receptionist-{unit,integration,idor}.test.js`) và **test tay theo kịch bản (Mục 6.3)**.
+   - Runner `eval-scope.js` chủ động ép `FEATURE_AI_RECEPTIONIST=false` trong quá trình chạy live eval (chế độ chỉ đọc) để tránh tạo dữ liệu ghi trong DB thật; do đó **live eval không đo trực tiếp các thao tác ghi (`reschedule`/`cancel`/`handoff`)**.
+   - Trong `backend/.env.example`, `FEATURE_AI_RECEPTIONIST=false` được đặt làm mặc định (bật tay khi cần thao tác ghi) và đã có test tự động `backend/tests/env-example-coverage.test.js` kiểm tra độ phủ biến môi trường & vệ sinh khóa bí mật.
+5. **Vệ sinh lỗi production & mã thừa frontend:**
+   - `backend/src/middlewares/error.middleware.js` ẩn `stack` và che thông điệp/chi tiết lỗi 500 ngoài `ApiError` khi `NODE_ENV=production` (đã có test `backend/tests/prod-error-envelope.test.js` kiểm chứng `ROUTE_NOT_FOUND` và lỗi 500 không rò đường dẫn máy).
+   - `web/src/utils/sanitize.ts` (và phụ thuộc `dompurify`) hiện không có nơi gọi nào trong `web/src` (UI chat đang dùng `react-markdown` + `rehype-sanitize`); đề xuất gỡ ở commit riêng sau khi chốt với người dùng.
 
