@@ -3,6 +3,7 @@ const { configService } = require('../config/config.service');
 const { matchesWordBoundary, removeVietnameseTones, redactPII, isServiceOrSpecialtyHint } = require('../utils/chatText');
 const { checkEmergencyTrigger, getEmergencyResponse } = require('../utils/chatEmergency');
 const { answerClinicOperations } = require('./chatbotOps.service');
+const { getEvalRetryPolicy } = require('./gemini.client');
 const { callGeminiDynamicTriageWithMeta, getCachedSpecialties } = require('./geminiTriage.service');
 const { getSuggestedSlotsForSpecialty } = require('./chatbotSlot.service');
 const {
@@ -466,8 +467,11 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
   let llmModel = null;
   let llmFailureDetail = null;
   let llmCalls = 0;
+  const appDeadlineMs = getEvalRetryPolicy()?.enabled
+    ? null
+    : Date.now() + configService.chatTotalTimeoutMs;
   try {
-    const triageOutcome = await callGeminiDynamicTriageWithMeta(redacted, history);
+    const triageOutcome = await callGeminiDynamicTriageWithMeta(redacted, history, { deadlineMs: appDeadlineMs });
     llmResult = triageOutcome?.data || null;
     llmSource = triageOutcome?.source || 'fallback_unavailable';
     llmModel = triageOutcome?.model || null;
@@ -740,11 +744,30 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
         answer: 'Bạn vui lòng chia sẻ rõ hơn triệu chứng đang gặp (vị trí đau, sốt, ho, tiêu hóa, mắt/răng... và thời gian kéo dài) để mình gợi ý chuyên khoa phù hợp, hoặc trao đổi trực tiếp với bác sĩ/dược sĩ tại phòng khám nhé.',
       };
     } else {
-      return withScopeMeta(buildClarifyPayload(), 'FALLBACK_RULE', llmSource, llmModel, {
+      const clarifyPayload = buildClarifyPayload();
+      if (
+        llmSource === 'fallback_network' &&
+        llmFailureDetail?.kind === 'timeout' &&
+        clarifyPayload.answer &&
+        !clarifyPayload.answer.includes('chế độ hạn chế')
+      ) {
+        clarifyPayload.answer = `${clarifyPayload.answer}\n\n*Lưu ý: Trợ lý AI hiện đang phản hồi ở chế độ hạn chế (dữ liệu được tra cứu trực tiếp từ hệ thống phòng khám).*`;
+      }
+      return withScopeMeta(clarifyPayload, 'FALLBACK_RULE', llmSource, llmModel, {
         llmCalls,
         failureDetail: llmFailureDetail,
       });
     }
+  }
+
+  if (
+    responseLayer === 'FALLBACK_RULE' &&
+    llmSource === 'fallback_network' &&
+    llmFailureDetail?.kind === 'timeout' &&
+    finalResponse.answer &&
+    !finalResponse.answer.includes('chế độ hạn chế')
+  ) {
+    finalResponse.answer = `${finalResponse.answer}\n\n*Lưu ý: Trợ lý AI hiện đang phản hồi ở chế độ hạn chế (dữ liệu được tra cứu trực tiếp từ hệ thống phòng khám).*`;
   }
 
   // Ensure mandatory medical disclaimer only for clinical/symptom triage responses

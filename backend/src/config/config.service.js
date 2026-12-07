@@ -404,6 +404,11 @@ class ConfigService {
     return this.getBoolean('CHAT_LLM_FIRST', true);
   }
 
+  get chatTotalTimeoutMs() {
+    const raw = this.getNumber('CHAT_TOTAL_TIMEOUT_MS', 15000);
+    return Math.max(50, Number.isFinite(raw) ? Math.floor(raw) : 15000);
+  }
+
   get chatFinalAnswerMode() {
     const raw = this.getString('CHAT_FINAL_ANSWER_MODE', 'any').toLowerCase();
     return raw === 'two_step' ? 'two_step' : 'any';
@@ -563,6 +568,7 @@ class ConfigService {
       clinicPaymentMethods: this.clinicPaymentMethods,
       clinicWebsiteDomain: this.clinicWebsiteDomain,
       chatLlmFirst: this.chatLlmFirst,
+      chatTotalTimeoutMs: this.chatTotalTimeoutMs,
       chatFinalAnswerMode: this.chatFinalAnswerMode,
       chatRateLimitGuestMax: this.chatRateLimitGuestMax,
       chatRateLimitUserMax: this.chatRateLimitUserMax,

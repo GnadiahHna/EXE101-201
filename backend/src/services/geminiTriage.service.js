@@ -148,7 +148,7 @@ function buildZodSchema(activeSpecialties) {
  * @param {Array<{role: string, text: string}>} history
  * @returns {Promise<object|null>}
  */
-async function callGeminiDynamicTriageWithMeta(userMessage, history = []) {
+async function callGeminiDynamicTriageWithMeta(userMessage, history = [], { deadlineMs = null } = {}) {
   const [activeSpecialties, customExamples] = await Promise.all([
     getCachedSpecialties(),
     loadActiveCustomScopeExamples(),
@@ -240,6 +240,7 @@ async function callGeminiDynamicTriageWithMeta(userMessage, history = []) {
     maxOutputTokens: 600,
     temperature: 0.1,
     timeoutMs: 10000,
+    deadlineMs,
   });
 
   return {

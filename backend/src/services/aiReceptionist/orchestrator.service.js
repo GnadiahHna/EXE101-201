@@ -8,6 +8,7 @@ const { parseViDateExpression } = require('../../utils/viDateParser');
 const { clock } = require('../clock.service');
 const {
   generateWithTools,
+  getEvalRetryPolicy,
   getLastGeminiFailureSource,
   getLastGeminiFailureDetails,
   extractSafeErrorLine,
@@ -1182,6 +1183,9 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
   });
 
   const maxCallsAllowed = Math.min(Math.max(1, Number(configService.chatMaxLlmCallsPerMessage || 2)), 4);
+  const appDeadlineMs = getEvalRetryPolicy()?.enabled
+    ? null
+    : Date.now() + configService.chatTotalTimeoutMs;
 
   const llmRes = await generateWithTools({
     purpose: 'receptionist',
@@ -1194,6 +1198,7 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
     maxSteps: maxCallsAllowed,
     maxOutputTokens: 750,
     temperature: 0.15,
+    deadlineMs: appDeadlineMs,
   });
 
   const geminiFailureSource = getLastGeminiFailureSource('receptionist');
@@ -1528,7 +1533,7 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
         llmToolTrace.push({ name: 'get_my_appointments', args: {}, result: apptRes, serverRecovery: true });
       }
 
-      if (llmCallsCount < maxCallsAllowed) {
+      if (llmCallsCount < maxCallsAllowed && (appDeadlineMs === null || Date.now() < appDeadlineMs)) {
         const recoverySummary = {
           clinicInfo: collector.clinicInfo || null,
           kbEntries: (collector.kbResults || []).map((k) => ({ id: k.id, title: k.title, answer: k.answer })),
@@ -1558,6 +1563,7 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
           maxSteps: 1,
           maxOutputTokens: 750,
           temperature: 0.1,
+          deadlineMs: appDeadlineMs,
         });
         llmCallsCount += Number(rewriteRes?.llmCalls ?? 0);
         llmStepsCount += Number(rewriteRes?.steps ?? 0);
@@ -1774,15 +1780,18 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
     finalAnswer = `${finalAnswer}\n\n${SERVER_MIXED_OFFTOPIC_SUFFIX}`;
   }
 
-  // Fallback restricted-mode notice on non-trivial IN_SCOPE fallback replies
+  // Fallback restricted-mode notice on non-trivial IN_SCOPE fallback replies AND any timeout fallback
   const isFallbackReply = responseLayer === 'FALLBACK_RULE' || String(responseSource || '').startsWith('fallback_');
+  const isTimeoutFallback =
+    isFallbackReply && responseSource === 'fallback_network' && runtimeFailureDetail?.kind === 'timeout';
   const shouldIncludeRestrictedNotice =
     isFallbackReply &&
-    finalScope === 'IN_SCOPE' &&
-    !['greeting', 'thanks', 'ai_overloaded', 'emergency_triage', 'clarify_scope'].includes(finalIntent) &&
     finalAnswer &&
     !finalAnswer.includes('chế độ hạn chế') &&
-    !finalAnswer.includes('đang quá tải');
+    ((isTimeoutFallback && !['greeting', 'thanks', 'emergency_triage', 'guardrail_rejection', 'out_of_scope'].includes(finalIntent)) ||
+      (finalScope === 'IN_SCOPE' &&
+        !['greeting', 'thanks', 'ai_overloaded', 'emergency_triage', 'clarify_scope'].includes(finalIntent) &&
+        !finalAnswer.includes('đang quá tải')));
   if (shouldIncludeRestrictedNotice) {
     finalAnswer = `${finalAnswer}\n\n${RESTRICTED_MODE_NOTICE}`;
   }

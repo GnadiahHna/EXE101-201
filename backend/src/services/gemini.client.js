@@ -677,12 +677,24 @@ async function executeModelCandidates({
   apiKey,
   maxBudget,
   timeoutMs,
+  deadlineMs = null,
   buildRequestBody,
   validatePayload,
   handle400Fallback = null,
 }) {
   const retryPolicy = evalRetryPolicy?.enabled ? evalRetryPolicy : null;
   const effectiveAttemptTimeoutMs = retryPolicy?.requestTimeoutMs || timeoutMs;
+  const appDeadlineMs = !retryPolicy && Number.isFinite(deadlineMs) ? deadlineMs : null;
+  const getRemainingAppBudgetMs = () => (appDeadlineMs === null ? Infinity : appDeadlineMs - Date.now());
+  const buildAppTimeoutFailure = (modelName) => ({
+    kind: 'timeout',
+    source: 'fallback_network',
+    httpStatus: null,
+    googleErrorStatus: null,
+    quotaId: null,
+    retryAfterSeconds: null,
+    model: modelName || null,
+  });
   let httpCalls = 0;
   const attemptLatenciesMs = [];
   let lastFailure = null;
@@ -694,6 +706,10 @@ async function executeModelCandidates({
   let modelIdx = 0;
   let iteration = 0;
   while (modelIdx < models.length && iteration < maxLoopIterations) {
+    if (appDeadlineMs !== null && getRemainingAppBudgetMs() <= 0) {
+      lastFailure = buildAppTimeoutFailure(models[modelIdx] || lastFailure?.model || null);
+      break;
+    }
     iteration += 1;
     const model = models[modelIdx];
     const requestBody = buildRequestBody(model);
@@ -720,12 +736,22 @@ async function executeModelCandidates({
       };
     }
 
+    if (appDeadlineMs !== null && getRemainingAppBudgetMs() <= 0) {
+      lastFailure = buildAppTimeoutFailure(model);
+      break;
+    }
+
+    const attemptTimeoutMs =
+      appDeadlineMs !== null
+        ? Math.max(1, Math.min(effectiveAttemptTimeoutMs, getRemainingAppBudgetMs()))
+        : effectiveAttemptTimeoutMs;
+
     const controller = new AbortController();
     let didTimeout = false;
     const timeoutHandle = setTimeout(() => {
       didTimeout = true;
       controller.abort();
-    }, effectiveAttemptTimeoutMs);
+    }, attemptTimeoutMs);
 
     const attemptStart = Date.now();
     try {
@@ -764,12 +790,20 @@ async function executeModelCandidates({
               attemptLatenciesMs,
             };
           }
+          if (appDeadlineMs !== null && getRemainingAppBudgetMs() <= 0) {
+            lastFailure = buildAppTimeoutFailure(model);
+            break;
+          }
+          const fbTimeoutMs =
+            appDeadlineMs !== null
+              ? Math.max(1, Math.min(effectiveAttemptTimeoutMs, getRemainingAppBudgetMs()))
+              : effectiveAttemptTimeoutMs;
           const fbCtrl = new AbortController();
           let fbTimeout = false;
           const fbTimer = setTimeout(() => {
             fbTimeout = true;
             fbCtrl.abort();
-          }, effectiveAttemptTimeoutMs);
+          }, fbTimeoutMs);
           const fbStart = Date.now();
           try {
             httpCalls += 1;
@@ -834,11 +868,28 @@ async function executeModelCandidates({
             continue;
           }
         } else if (!retryPolicy && res.status === 503 && process.env.NODE_ENV !== 'test' && iteration === 1) {
-          await new Promise((r) => setTimeout(r, 900));
+          const remBeforeSleep = getRemainingAppBudgetMs();
+          if (appDeadlineMs !== null && remBeforeSleep <= 100) {
+            lastFailure = buildAppTimeoutFailure(model);
+            break;
+          }
+          const sleepMs =
+            appDeadlineMs !== null ? Math.min(900, Math.max(0, Math.floor(remBeforeSleep / 2))) : 900;
+          if (sleepMs > 0) {
+            await new Promise((r) => setTimeout(r, sleepMs));
+          }
+          if (appDeadlineMs !== null && getRemainingAppBudgetMs() <= 0) {
+            lastFailure = buildAppTimeoutFailure(model);
+            break;
+          }
           continue;
         }
 
         if (!retryPolicy && modelIdx + 1 < models.length) {
+          if (appDeadlineMs !== null && getRemainingAppBudgetMs() <= 0) {
+            lastFailure = buildAppTimeoutFailure(model);
+            break;
+          }
           modelIdx += 1;
           continue;
         }
@@ -922,6 +973,10 @@ async function executeModelCandidates({
         }
       }
       if (!retryPolicy && caught.kind === 'timeout' && modelIdx + 1 < models.length) {
+        if (appDeadlineMs !== null && getRemainingAppBudgetMs() <= 0) {
+          lastFailure = buildAppTimeoutFailure(model);
+          break;
+        }
         modelIdx += 1;
         continue;
       }
@@ -958,6 +1013,7 @@ async function generateStructuredWithOutcome({
   maxOutputTokens = 600,
   temperature = 0.1,
   timeoutMs,
+  deadlineMs = null,
 }) {
   setLastFailure(purpose, null);
 
@@ -1013,6 +1069,7 @@ async function generateStructuredWithOutcome({
     apiKey,
     maxBudget,
     timeoutMs: effectiveTimeout,
+    deadlineMs,
     buildRequestBody: () => {
       const requestBody = {
         contents,
@@ -1145,6 +1202,7 @@ async function generateWithTools({
   maxOutputTokens = 700,
   temperature = 0.2,
   timeoutMs = 12000,
+  deadlineMs = null,
 }) {
   setLastFailure(purpose, null);
 
@@ -1190,6 +1248,22 @@ async function generateWithTools({
   const resolvedFinalMode = finalAnswerMode === 'two_step' ? 'two_step' : 'any';
 
   for (let step = 0; step < effectiveMaxSteps; step += 1) {
+    if (!evalRetryPolicy?.enabled && Number.isFinite(deadlineMs) && deadlineMs - Date.now() <= 0) {
+      recordFailure(purpose);
+      const timeoutDetail = normalizeFailureDetail(
+        {
+          kind: 'timeout',
+          source: 'fallback_network',
+          model: models[0] || null,
+          attempts: httpCalls,
+          attemptLatenciesMs: allAttemptLatenciesMs,
+        },
+        { source: 'fallback_network' },
+      );
+      setLastFailure(purpose, 'fallback_network', null, timeoutDetail);
+      return null;
+    }
+
     const shouldForceFinal = Boolean(finalToolName) && (effectiveMaxSteps === 1 || step === effectiveMaxSteps - 1);
     const finalDecl = finalToolName ? tools.find((t) => t.name === finalToolName) : null;
     const isTwoStepFinal = shouldForceFinal && resolvedFinalMode === 'two_step' && Boolean(finalDecl);
@@ -1200,6 +1274,7 @@ async function generateWithTools({
       apiKey,
       maxBudget,
       timeoutMs,
+      deadlineMs,
       buildRequestBody: () => {
         const requestBody = {
           contents: workingContents,
