@@ -431,8 +431,9 @@ describe('Eval Failure Telemetry, Transient Retry Accounting, Template Typo Guar
     // (f) fallback_app_error (app_exception) + "Ngoại lệ ứng dụng" summary distinction + zero PII/secret leak
     await AiUsage.deleteMany({});
     for (const k of Object.keys(circuitBreakers)) { circuitBreakers[k].failures = 0; circuitBreakers[k].isOpen = false; }
+    const syntheticApiKey = ['AI', 'za', 'x'.repeat(35)].join('');
     setTestToolRunner(() => {
-      throw new TypeError('Internal crash AIzaSecretKeyDoNotLeak');
+      throw new TypeError(`Internal crash ${syntheticApiKey}`);
     });
     const appChatRes = await handleReceptionistChat({
       message: 'tư vấn gói gia đình không tiết lộ bí mật',
@@ -443,7 +444,7 @@ describe('Eval Failure Telemetry, Transient Retry Accounting, Template Typo Guar
     assert.equal(appChatRes.metadata?.failureDetail?.errorName, 'TypeError');
     assert.match(appChatRes.metadata?.failureDetail?.errorLine || '', /\.js:\d+$/);
     const serializedDetail = JSON.stringify(appChatRes.metadata?.failureDetail || {});
-    assert.ok(!serializedDetail.includes('AIzaSecretKeyDoNotLeak'), 'Secrets must never appear in failureDetail');
+    assert.ok(!serializedDetail.includes(syntheticApiKey), 'Secrets must never appear in failureDetail');
     assert.ok(!serializedDetail.includes('bí mật'), 'User text must never appear in failureDetail');
 
     const origLog = console.log;
