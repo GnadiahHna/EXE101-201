@@ -11,6 +11,7 @@ const {
   getEvalRetryPolicy,
   getLastGeminiFailureSource,
   getLastGeminiFailureDetails,
+  getLastGeminiSteps,
   extractSafeErrorLine,
   normalizeFailureDetail,
 } = require('../gemini.client');
@@ -1204,7 +1205,7 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
   const geminiFailureSource = getLastGeminiFailureSource('receptionist');
   const geminiFailureDetails = getLastGeminiFailureDetails('receptionist');
   let llmCallsCount = Number(llmRes ? (llmRes.llmCalls ?? llmRes.steps ?? 0) : (geminiFailureDetails?.attempts || 0));
-  let llmStepsCount = Number(llmRes?.steps ?? 0);
+  let llmStepsCount = Number(llmRes ? (llmRes.steps ?? 0) : getLastGeminiSteps('receptionist'));
   let runtimeFailureDetail = geminiFailureDetails || null;
   const llmToolTrace = Array.isArray(llmRes?.toolTrace) ? [...llmRes.toolTrace] : [];
   const llmTriggeredTools = llmToolTrace.map((t) => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
@@ -1565,8 +1566,13 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
           temperature: 0.1,
           deadlineMs: appDeadlineMs,
         });
-        llmCallsCount += Number(rewriteRes?.llmCalls ?? 0);
-        llmStepsCount += Number(rewriteRes?.steps ?? 0);
+        if (rewriteRes) {
+          llmCallsCount += Number(rewriteRes.llmCalls ?? rewriteRes.steps ?? 0);
+          llmStepsCount += Number(rewriteRes.steps ?? 0);
+        } else {
+          llmCallsCount += Number(getLastGeminiFailureDetails('receptionist')?.attempts || 0);
+          llmStepsCount += Number(getLastGeminiSteps('receptionist'));
+        }
 
         if (rewriteRes?.finalAnswerCall) {
           const reParsed = FINAL_ANSWER_SCHEMA.safeParse(rewriteRes.finalAnswerCall.args);

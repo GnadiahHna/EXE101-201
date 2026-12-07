@@ -15,6 +15,9 @@ Tài liệu vận hành cho buổi demo trực tiếp nhằm tránh cạn quota 
     - Chào hỏi biến thể / câu mơ hồ / lạc đề thuần: **1 call/tin** (gọi `final_answer` ngay ở bước 1).
     - Câu cần tra cứu DB / đặt lịch / KB / phân luồng: **2 calls/tin** (bước 1 gọi tool dữ liệu, bước 2 gọi `final_answer`).
     - Trung bình đo được trên tập eval chuẩn trước đó: **`1.57` calls/tin** toàn tập (**`1.77` calls/tin** tính riêng các ca gọi LLM), trần **`2` calls/tin**.
+  - **Tách bạch `llmSteps` và `httpAttempts` (chi phí thử lại khi gặp `503`):**
+    - Báo cáo `eval:scope` ghi riêng **`llmSteps`** (số bước suy luận logic mỗi tin, ví dụ 1–2 bước) và **`httpAttempts`** (tổng số request HTTP thực gửi tới Gemini, bao gồm mọi lần thử lại / luân phiên model).
+    - **Cảnh báo hạn mức khi Google trả `503` (hoặc `429 RPM` / `timeout`):** mỗi lần thử lại đều làm tăng **`httpAttempts`** (và tiêu thêm 1 lượt trên bộ đếm ngân sách ngày nội bộ `AiUsage`, không đổi cách tính ngân sách) dù `llmSteps` không đổi. Khi upstream gặp đợt `503` kéo dài, một tin nhắn 2 bước có thể phát sinh nhiều `httpAttempts` và **nhanh chóng đốt cạn hạn mức Free Tier** (đặc biệt `gemini-3.5-flash` chỉ có 20 RPD). Nếu thấy `httpAttempts` cao hơn rõ rệt so với `llmSteps`, hãy tạm dừng eval live và chạy lại sau bằng `--resume`.
 - **Ước tính sức chứa Free Tier & Khuyến nghị dự phòng:**
   - `gemini-3.5-flash-lite`: **`500` RPD/project/model**, **`15` RPM**. Với **1.57–2.0 calls/tin**, Free Tier gánh tối đa **~250–318 tin nhắn/ngày** (khoảng **~7–10 tin/phút** ở trần 15 RPM).
   - `gemini-3.5-flash` (fallback thứ 2): chỉ có **`20` RPD/project/model**.

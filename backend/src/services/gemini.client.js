@@ -34,6 +34,12 @@ const lastFailureDetailsByPurpose = {
   receptionist: null,
   embedding: null,
 };
+const lastStepsByPurpose = {
+  triage: 0,
+  intake_summary: 0,
+  receptionist: 0,
+  embedding: 0,
+};
 
 let modelsListCache = {
   data: null,
@@ -176,6 +182,10 @@ function getLastGeminiFailureSource(purpose = 'receptionist') {
 
 function getLastGeminiFailureDetails(purpose = 'receptionist') {
   return lastFailureDetailsByPurpose[purpose] || null;
+}
+
+function getLastGeminiSteps(purpose = 'receptionist') {
+  return Number(lastStepsByPurpose[purpose] || 0);
 }
 
 function parseDurationTextToSeconds(raw = '') {
@@ -1016,6 +1026,7 @@ async function generateStructuredWithOutcome({
   deadlineMs = null,
 }) {
   setLastFailure(purpose, null);
+  lastStepsByPurpose[purpose] = 0;
 
   if (!configService.aiProcessingEnabled) {
     logger.info({ purpose }, '[gemini.client] AI processing disabled by config');
@@ -1119,6 +1130,7 @@ async function generateStructuredWithOutcome({
   });
 
   if (outcome.ok) {
+    lastStepsByPurpose[purpose] = outcome.llmCalls > 0 ? 1 : 0;
     recordSuccess(purpose);
     const totalTokens = outcome.payload?.usageMetadata?.totalTokenCount || 0;
     await recordTokenUsage(purpose, totalTokens);
@@ -1142,6 +1154,7 @@ async function generateStructuredWithOutcome({
     };
   }
 
+  lastStepsByPurpose[purpose] = outcome.llmCalls > 0 ? 1 : 0;
   if (outcome.source !== 'fallback_budget') {
     recordFailure(purpose);
   }
@@ -1205,6 +1218,7 @@ async function generateWithTools({
   deadlineMs = null,
 }) {
   setLastFailure(purpose, null);
+  lastStepsByPurpose[purpose] = 0;
 
   if (testToolRunnerHook) {
     return testToolRunnerHook({
@@ -1249,6 +1263,7 @@ async function generateWithTools({
 
   for (let step = 0; step < effectiveMaxSteps; step += 1) {
     if (!evalRetryPolicy?.enabled && Number.isFinite(deadlineMs) && deadlineMs - Date.now() <= 0) {
+      lastStepsByPurpose[purpose] = step;
       recordFailure(purpose);
       const timeoutDetail = normalizeFailureDetail(
         {
@@ -1351,6 +1366,7 @@ async function generateWithTools({
 
     if (!stepOutcome.ok) {
       if (stepOutcome.source === 'fallback_budget' && step > 0) {
+        lastStepsByPurpose[purpose] = step;
         setLastFailure(purpose, 'fallback_budget', null, {
           ...stepOutcome.failureDetail,
           attempts: httpCalls,
@@ -1369,6 +1385,7 @@ async function generateWithTools({
         };
       }
 
+      lastStepsByPurpose[purpose] = step + (Number(stepOutcome.llmCalls || 0) > 0 ? 1 : 0);
       if (stepOutcome.source !== 'fallback_budget') {
         recordFailure(purpose);
       }
@@ -1613,6 +1630,7 @@ async function discoverEmbeddingModel({ forceRefresh = false } = {}) {
 async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeoutMs = 8000 } = {}) {
   const purpose = 'embedding';
   setLastFailure(purpose, null);
+  lastStepsByPurpose[purpose] = 0;
 
   if (!configService.aiProcessingEnabled) {
     setLastFailure(purpose, 'fallback_disabled', null, { kind: 'budget', attempts: 0 });
@@ -1740,6 +1758,7 @@ module.exports = {
   getEvalRetryPolicy,
   getLastGeminiFailureSource,
   getLastGeminiFailureDetails,
+  getLastGeminiSteps,
   classify429Quota,
   classifyHttpFailure,
   classifyCaughtError,

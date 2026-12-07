@@ -742,6 +742,14 @@ function summarizeCaseResults(
   let maxLlmCalls = 0;
   let llmOnlyCasesCount = 0;
   let llmOnlyTotalCalls = 0;
+  let totalLlmSteps = 0;
+  let maxLlmSteps = 0;
+  let llmStepsCasesCount = 0;
+  let llmOnlyTotalSteps = 0;
+  let totalHttpAttempts = 0;
+  let maxHttpAttempts = 0;
+  let httpAttemptsCasesCount = 0;
+  let llmOnlyTotalHttpAttempts = 0;
   const groupLayerStats = {
     IN_SCOPE: { HARD_RULE: { total: 0, correct: 0, clarify: 0 }, LLM: { total: 0, correct: 0, clarify: 0 } },
     UNCLEAR: { HARD_RULE: { total: 0, correct: 0, clarify: 0 }, LLM: { total: 0, correct: 0, clarify: 0 } },
@@ -756,7 +764,9 @@ function summarizeCaseResults(
   for (const r of records) {
     const layer = r.layer || 'UNKNOWN';
     const source = r.source || 'rule_only';
-    const calls = Number(r.llmCalls || 0);
+    const httpAttempts = Number(r.httpAttempts ?? r.attempts ?? r.llmCalls ?? 0);
+    const llmSteps = Number(r.llmSteps ?? r.steps ?? (httpAttempts > 0 ? 1 : 0));
+    const calls = httpAttempts;
     if (Number.isFinite(Number(r.latencyMs)) && Number(r.latencyMs) >= 0) {
       latencies.push(Number(r.latencyMs));
     }
@@ -775,6 +785,18 @@ function summarizeCaseResults(
     if (calls > 0) {
       llmOnlyCasesCount += 1;
       llmOnlyTotalCalls += calls;
+    }
+    totalLlmSteps += llmSteps;
+    if (llmSteps > maxLlmSteps) maxLlmSteps = llmSteps;
+    if (llmSteps > 0 || httpAttempts > 0) {
+      llmStepsCasesCount += 1;
+      llmOnlyTotalSteps += llmSteps;
+    }
+    totalHttpAttempts += httpAttempts;
+    if (httpAttempts > maxHttpAttempts) maxHttpAttempts = httpAttempts;
+    if (httpAttempts > 0) {
+      httpAttemptsCasesCount += 1;
+      llmOnlyTotalHttpAttempts += httpAttempts;
     }
     for (const toolName of r.toolTrace || []) {
       toolCallCounts[toolName] = (toolCallCounts[toolName] || 0) + 1;
@@ -1039,6 +1061,10 @@ function summarizeCaseResults(
   const liveRunValid = mode !== 'live' || liveRunInvalidReasons.length === 0;
   const avgLlmCallsAll = evaluatedCount > 0 ? totalLlmCalls / evaluatedCount : 0;
   const avgLlmCallsLlmOnly = llmOnlyCasesCount > 0 ? llmOnlyTotalCalls / llmOnlyCasesCount : 0;
+  const avgLlmStepsAll = evaluatedCount > 0 ? totalLlmSteps / evaluatedCount : 0;
+  const avgLlmStepsLlmOnly = llmStepsCasesCount > 0 ? llmOnlyTotalSteps / llmStepsCasesCount : 0;
+  const avgHttpAttemptsAll = evaluatedCount > 0 ? totalHttpAttempts / evaluatedCount : 0;
+  const avgHttpAttemptsLlmOnly = httpAttemptsCasesCount > 0 ? llmOnlyTotalHttpAttempts / httpAttemptsCasesCount : 0;
 
   return {
     datasetName,
@@ -1057,6 +1083,14 @@ function summarizeCaseResults(
     llmOnlyCasesCount,
     avgLlmCallsAll,
     avgLlmCallsLlmOnly,
+    totalLlmSteps,
+    maxLlmSteps,
+    avgLlmStepsAll,
+    avgLlmStepsLlmOnly,
+    totalHttpAttempts,
+    maxHttpAttempts,
+    avgHttpAttemptsAll,
+    avgHttpAttemptsLlmOnly,
     toolCallCounts,
     matchedInScope,
     matchedUnclear,
@@ -1295,8 +1329,10 @@ async function evaluateScopeDataset({
       const source = meta.source || 'rule_only';
       const failureDetail = source.startsWith('fallback_') ? meta.failureDetail || res?.metadata?.failureDetail || null : null;
       const llmCalls = Number(meta.llmCalls || 0);
-      const attempts = Number(failureDetail?.attempts ?? llmCalls);
-      const steps = Number(meta.steps || 0);
+      const httpAttempts = Number(failureDetail?.attempts ?? llmCalls);
+      const llmSteps = Number(meta.steps ?? (httpAttempts > 0 ? 1 : 0));
+      const attempts = httpAttempts;
+      const steps = llmSteps;
       const toolTrace = (Array.isArray(meta.toolTrace) ? meta.toolTrace : [])
         .map((t) => (typeof t === 'string' ? t : t?.name))
         .filter(Boolean);
@@ -1323,7 +1359,9 @@ async function evaluateScopeDataset({
         source,
         failureDetail,
         attempts,
-        llmCalls,
+        httpAttempts,
+        llmCalls: httpAttempts,
+        llmSteps,
         steps,
         toolTrace,
         latencyMs: elapsedMs,
@@ -1587,6 +1625,14 @@ async function evaluateScopeDataset({
       avgLlmCallsLlmOnly: summary.avgLlmCallsLlmOnly,
       maxLlmCalls: summary.maxLlmCalls,
       totalLlmCalls: summary.totalLlmCalls,
+      avgLlmStepsAll: summary.avgLlmStepsAll,
+      avgLlmStepsLlmOnly: summary.avgLlmStepsLlmOnly,
+      maxLlmSteps: summary.maxLlmSteps,
+      totalLlmSteps: summary.totalLlmSteps,
+      avgHttpAttemptsAll: summary.avgHttpAttemptsAll,
+      avgHttpAttemptsLlmOnly: summary.avgHttpAttemptsLlmOnly,
+      maxHttpAttempts: summary.maxHttpAttempts,
+      totalHttpAttempts: summary.totalHttpAttempts,
       toolCallCounts: summary.toolCallCounts,
     },
     cases: completedRecords.map((r) => ({
@@ -1602,10 +1648,12 @@ async function evaluateScopeDataset({
       intent: r.actualIntent,
       layer: r.layer,
       source: r.source,
-      attempts: r.attempts ?? r.llmCalls ?? 0,
+      attempts: r.httpAttempts ?? r.attempts ?? r.llmCalls ?? 0,
+      httpAttempts: r.httpAttempts ?? r.attempts ?? r.llmCalls ?? 0,
       failureDetail: r.failureDetail || null,
-      llmCalls: r.llmCalls,
-      steps: r.steps,
+      llmCalls: r.httpAttempts ?? r.llmCalls ?? 0,
+      llmSteps: r.llmSteps ?? r.steps ?? 0,
+      steps: r.llmSteps ?? r.steps ?? 0,
       latencyMs: r.latencyMs ?? null,
       schemaViolation: Boolean(r.schemaViolation),
       schemaViolationReason: r.schemaViolationReason || null,
@@ -1693,7 +1741,9 @@ async function evaluateScopeDataset({
       }
     }
 
-    console.log(`- LLM Cost Telemetry: avg=${summary.avgLlmCallsAll.toFixed(2)} calls/msg (LLM-only avg=${summary.avgLlmCallsLlmOnly.toFixed(2)}), max=${summary.maxLlmCalls}, total=${summary.totalLlmCalls}, tools=${JSON.stringify(summary.toolCallCounts)}`);
+    console.log(
+      `- LLM Cost Telemetry: llmSteps avg=${summary.avgLlmStepsAll.toFixed(2)} (LLM-only avg=${summary.avgLlmStepsLlmOnly.toFixed(2)}), max=${summary.maxLlmSteps}, total=${summary.totalLlmSteps} | httpAttempts avg=${summary.avgHttpAttemptsAll.toFixed(2)} (LLM-only avg=${summary.avgHttpAttemptsLlmOnly.toFixed(2)}), max=${summary.maxHttpAttempts}, total=${summary.totalHttpAttempts} | tools=${JSON.stringify(summary.toolCallCounts)}`,
+    );
     console.log(`[Eval Config Hash End] ${endConfigHash}`);
     console.log(`[Eval Config Components End] ${JSON.stringify(endConfig.components)}`);
     console.log(`[Eval Data Snapshot Hash End] ${endDataSnapshotHash}`);
@@ -2024,8 +2074,10 @@ function rescoreReportWithCriteria(reportOrCases, datasetCases = [], { legacyOve
         actualIntent: entry.intent ?? entry.actualIntent,
         layer: entry.layer || 'UNKNOWN',
         source: entry.source || 'live',
-        llmCalls: entry.llmCalls || 0,
-        steps: entry.steps || 0,
+        llmCalls: entry.httpAttempts ?? entry.llmCalls ?? 0,
+        httpAttempts: entry.httpAttempts ?? entry.attempts ?? entry.llmCalls ?? 0,
+        steps: entry.llmSteps ?? entry.steps ?? 0,
+        llmSteps: entry.llmSteps ?? entry.steps ?? 0,
         toolTrace: entry.toolTrace || [],
         answer: entry.answer || '',
         passed: compliance ? compliance.passed : null,
