@@ -1,7 +1,7 @@
 const { Specialty, User, Voucher, KnowledgeEntry } = require('../models');
 const { configService } = require('../config/config.service');
 const { clock } = require('./clock.service');
-const { matchesWordBoundary, hasPricingQuery } = require('../utils/chatText');
+const { matchesWordBoundary, hasPricingQuery, formatDoctorDisplayName } = require('../utils/chatText');
 const { normalizeScopeText } = require('./chatbotScope.service');
 const { renderTemplate } = require('./aiReceptionist/knowledge.service');
 const {
@@ -69,7 +69,7 @@ async function getClinicPricingData({ limitDoctors = 20 } = {}) {
 
   const normalizedDoctors = doctors.map((d) => ({
     id: d.id,
-    name: `${d.degree ? `${d.degree} ` : ''}${d.fullName}`,
+    name: formatDoctorDisplayName(d, 'Bác sĩ chuyên khoa'),
     specialtyId: d.specialtyId || null,
     specialtyName: d.specialtyId ? specNameMap.get(Number(d.specialtyId)) || null : null,
     consultationFee: Number(d.consultationFee || 0),

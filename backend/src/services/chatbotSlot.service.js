@@ -2,6 +2,7 @@ const { DoctorShift, User, Specialty } = require('../models');
 const { clock } = require('./clock.service');
 const { toClinicDateString, toClinicTimeString } = require('../utils/timezone');
 const { configService } = require('../config/config.service');
+const { formatDoctorDisplayName } = require('../utils/chatText');
 
 /**
  * Check if a slot on `shiftDate` at `startTime` (HH:mm) satisfies the configured
@@ -49,7 +50,7 @@ async function getSuggestedSlotsForSpecialty(specialtyId, limit = 4) {
       .lean();
 
     if (!doctors.length) return [];
-    const doctorMap = new Map(doctors.map((d) => [d.id, `${d.degree ? d.degree + ' ' : ''}${d.fullName}`]));
+    const doctorMap = new Map(doctors.map((d) => [d.id, formatDoctorDisplayName(d)]));
     const doctorIds = doctors.map((d) => d.id);
 
     const tz = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
@@ -259,7 +260,7 @@ async function findAvailableSlotOptions({
         endTime: windowSlots[windowSlots.length - 1].endTime,
         shiftType: shift.shift,
         doctorId: shift.doctorId,
-        doctorName: doc ? `${doc.degree ? doc.degree + ' ' : ''}${doc.fullName}` : 'Bác sĩ chuyên khoa',
+        doctorName: formatDoctorDisplayName(doc, 'Bác sĩ chuyên khoa'),
         specialtyId: doc?.specialtyId || specialtyId || null,
         specialtyName: doc?.specialtyId ? specMap.get(doc.specialtyId) || '' : '',
         consultationFee: Number(doc?.consultationFee || 0),

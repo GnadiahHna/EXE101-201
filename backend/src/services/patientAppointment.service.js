@@ -18,6 +18,7 @@ const voucherService = require('./voucher.service');
 const { clock } = require('./clock.service');
 const env = require('../config/env');
 const emailService = require('./email.service');
+const { formatDoctorDisplayName } = require('../utils/chatText');
 
 const getTodayString = () => {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -622,7 +623,7 @@ async function bookAppointment(user, query = {}, body = {}) {
   // 10.1 Gửi thông báo In-App Notification (nhảy chuông thông báo) và email xác nhận
   try {
     const { notificationService } = require('./notification.service');
-    const doctorName = doctor ? `${doctor.degree ? doctor.degree + ' ' : ''}${doctor.fullName}` : 'Bác sĩ';
+    const doctorName = formatDoctorDisplayName(doctor, 'Bác sĩ');
     const dateFormatted = appointment.appointmentDate;
     const timeFormatted = appointment.appointmentTime || firstSlotTime || '';
     await notificationService.notifyUser({

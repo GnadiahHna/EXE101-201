@@ -19,6 +19,7 @@
  *  --heldout              Evaluate external held-out file via `--heldout-file <path-outside-repo>` (exits 0 with instructions if missing)
  *  --heldout-file <path>  Path to external held-out JSON file (required with `--heldout`)
  *  --resume               Resume an interrupted live run on the exact same commit & dataset
+ *  --log-file [path]      Write complete UTF-8 eval output to <path> (defaults to ignored `.eval-state/logs/<dataset>-<mode>-<ts>.log`)
  */
 const fs = require('fs');
 const path = require('path');
@@ -39,6 +40,63 @@ const { CORE_FINAL_ANSWER_FEW_SHOTS } = require('../src/services/aiReceptionist/
 const { Specialty, KnowledgeEntry, ScopeExampleCustom, User, AiUsage, ChatSession } = require('../src/models');
 
 const DEFAULT_CHECKPOINT_DIR = path.join(__dirname, '.eval-state');
+
+function resolveEvalLogFilePath(
+  logFileArg = null,
+  { datasetName = 'scope-eval', mode = 'live', checkpointDir = DEFAULT_CHECKPOINT_DIR, cwd = process.cwd() } = {},
+) {
+  if (!logFileArg) return null;
+  if (logFileArg === true || logFileArg === 'auto') {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    return path.join(checkpointDir, 'logs', `${datasetName}-${mode}-${stamp}.log`);
+  }
+  const trimmed = String(logFileArg).trim();
+  if (!trimmed) return null;
+  return path.resolve(cwd, trimmed);
+}
+
+function createEvalOutputWriter({ silent = false, logFilePath = null } = {}) {
+  const lines = [];
+  const formatArgs = (args) => args.map((a) => (typeof a === 'string' ? a : String(a))).join(' ');
+
+  const record = (text) => {
+    if (logFilePath) {
+      lines.push(text);
+    }
+  };
+
+  return {
+    log(...args) {
+      const line = formatArgs(args);
+      record(line);
+      if (!silent) console.log(...args);
+    },
+    warn(...args) {
+      const line = formatArgs(args);
+      record(line);
+      if (!silent) console.warn(...args);
+    },
+    error(...args) {
+      const line = formatArgs(args);
+      record(line);
+      if (!silent) console.error(...args);
+    },
+    flush() {
+      if (!logFilePath) return null;
+      fs.mkdirSync(path.dirname(logFilePath), { recursive: true });
+      fs.writeFileSync(logFilePath, `${lines.join('\n')}\n`, 'utf8');
+      return logFilePath;
+    },
+    appendLine(line) {
+      if (!logFilePath) return;
+      fs.mkdirSync(path.dirname(logFilePath), { recursive: true });
+      fs.appendFileSync(logFilePath, `${String(line)}\n`, 'utf8');
+    },
+    getLines() {
+      return [...lines];
+    },
+  };
+}
 
 function getGitSnapshot(repoRoot = path.resolve(__dirname, '../..')) {
   let gitHead = 'unknown';
@@ -1158,8 +1216,12 @@ async function evaluateScopeDataset({
   printHeldoutResponses = false,
   checkpointDir = DEFAULT_CHECKPOINT_DIR,
   retryPolicy = undefined,
+  logFile = null,
 } = {}) {
   const shouldPrintVerbatim = Boolean(printVerbatimResponses || printHeldoutResponses);
+  const resolvedLogFilePath = resolveEvalLogFilePath(logFile, { datasetName, mode, checkpointDir });
+  const out = createEvalOutputWriter({ silent, logFilePath: resolvedLogFilePath });
+  const shouldEmitOutput = !silent || Boolean(resolvedLogFilePath);
   const evalPath = path.join(__dirname, '../tests/scope-eval.json');
   const rawDataset = cases || JSON.parse(fs.readFileSync(evalPath, 'utf-8'));
   const dataset = rawDataset.map((c) => ({
@@ -1237,14 +1299,14 @@ async function evaluateScopeDataset({
     startDataSnapshot = await computeEvalDataSnapshot();
     startDataSnapshotHash = startDataSnapshot.hash;
 
-    if (!silent) {
-      console.log(
+    if (shouldEmitOutput) {
+      out.log(
         `[Eval Start] dataset=${datasetName} mode=${mode} gitHead=${startGit.gitHead.slice(0, 7)} workingTreeDirtyStart=${startGit.workingTreeDirty} allowDirty=${Boolean(allowDirty)}`,
       );
-      console.log(`[Eval Config Hash Start] ${startConfigHash}`);
-      console.log(`[Eval Config Components Start] ${JSON.stringify(startConfig.components)}`);
-      console.log(`[Eval Data Snapshot Hash Start] ${startDataSnapshotHash}`);
-      console.log(`[Eval Data Snapshot Components Start] ${JSON.stringify(startDataSnapshot.components)}`);
+      out.log(`[Eval Config Hash Start] ${startConfigHash}`);
+      out.log(`[Eval Config Components Start] ${JSON.stringify(startConfig.components)}`);
+      out.log(`[Eval Data Snapshot Hash Start] ${startDataSnapshotHash}`);
+      out.log(`[Eval Data Snapshot Components Start] ${JSON.stringify(startDataSnapshot.components)}`);
     }
 
     if (resume && mode === 'live') {
@@ -1271,8 +1333,8 @@ async function evaluateScopeDataset({
         ? cp.completed.filter((r) => r && !String(r.source || '').startsWith('fallback_'))
         : [];
       for (const r of completedRecords) completedIds.add(r.id);
-      if (!silent) {
-        console.log(`↻ Resuming [${datasetName}] at commit ${startGit.gitHead.slice(0, 7)} (config ${startConfigHash.slice(0, 8)}): loaded ${completedRecords.length}/${dataset.length} completed cases.`);
+      if (shouldEmitOutput) {
+        out.log(`↻ Resuming [${datasetName}] at commit ${startGit.gitHead.slice(0, 7)} (config ${startConfigHash.slice(0, 8)}): loaded ${completedRecords.length}/${dataset.length} completed cases.`);
       }
     }
 
@@ -1669,113 +1731,119 @@ async function evaluateScopeDataset({
       configHash: endConfigHash,
     })),
   };
-  fs.writeFileSync(reportPath, JSON.stringify(fullReportPayload, null, 2));
+  fs.writeFileSync(reportPath, JSON.stringify(fullReportPayload, null, 2), 'utf8');
   summary.reportPath = reportPath;
+  summary.logFilePath = resolvedLogFilePath;
 
-  if (!silent) {
-    console.log(`\n=== SCOPE EVALUATION [${datasetName}] (${mode.toUpperCase()} MODE, evaluated=${summary.evaluatedCount}/${summary.total}) ===`);
-    console.log(`- Full per-case JSON report: ${reportPath}`);
+  if (shouldEmitOutput) {
+    out.log(`\n=== SCOPE EVALUATION [${datasetName}] (${mode.toUpperCase()} MODE, evaluated=${summary.evaluatedCount}/${summary.total}) ===`);
+    out.log(`- Full per-case JSON report: ${reportPath}`);
+    if (resolvedLogFilePath) {
+      out.log(`- UTF-8 log file: ${resolvedLogFilePath}`);
+    }
     if (mode === 'mock') {
-      console.log('NOTE: --mock mode replaces Layer 2 LLM with a generic `unclear` stub (no eval keywords); Layer 2 semantics require live mode.');
+      out.log('NOTE: --mock mode replaces Layer 2 LLM with a generic `unclear` stub (no eval keywords); Layer 2 semantics require live mode.');
     }
     if (summary.stoppedEarlyReason) {
-      console.log(`⚠️  EARLY STOP: ${summary.stoppedEarlyReason}`);
-      console.log(`💾 Checkpoint saved for --resume: ${checkpointFile}`);
+      out.log(`⚠️  EARLY STOP: ${summary.stoppedEarlyReason}`);
+      out.log(`💾 Checkpoint saved for --resume: ${checkpointFile}`);
     }
     if (summary.fallbackCount > 0) {
       const kindDisplay = Object.entries(summary.failureSummaryByKind || {}).map(([k, count]) =>
         k === 'app_exception' ? `Ngoại lệ ứng dụng (${k})=${count}` : `Google/Mạng (${k})=${count}`,
       );
-      console.log(`- Fallback Failures by Kind: ${kindDisplay.join(', ') || 'none'}`);
-      console.log(`- Fallback Failures by Source: ${JSON.stringify(summary.failureSummaryBySource || {})}`);
+      out.log(`- Fallback Failures by Kind: ${kindDisplay.join(', ') || 'none'}`);
+      out.log(`- Fallback Failures by Source: ${JSON.stringify(summary.failureSummaryBySource || {})}`);
       for (const fc of summary.fallbackCases) {
         const tag = formatFallbackDetailTag(fc.failureDetail, fc.source);
         const latStr = Array.isArray(fc.failureDetail?.attemptLatenciesMs)
           ? ` attemptLatenciesMs=${JSON.stringify(fc.failureDetail.attemptLatenciesMs)}`
           : '';
-        console.log(`  * [${fc.id}] ${fc.source}: ${tag}${latStr}`);
+        out.log(`  * [${fc.id}] ${fc.source}: ${tag}${latStr}`);
       }
       for (const hint of summary.fallbackActionHints || []) {
-        console.log(`💡 Gợi ý xử lý: ${hint}`);
+        out.log(`💡 Gợi ý xử lý: ${hint}`);
       }
     }
     if (!summary.isPureAdversarial) {
       const mixedPart = summary.mixedTotal > 0 ? ` | MIXED: ${summary.matchedMixed}/${summary.mixedTotal} (${summary.accuracyMixed.toFixed(2)}%)` : '';
-      console.log(`- IN_SCOPE: ${summary.matchedInScope}/${summary.validInScopeTotal} (${summary.accuracyInScope !== null ? summary.accuracyInScope.toFixed(2) : 'N/A'}%) | UNCLEAR: ${summary.matchedUnclear}/${summary.unclearTotal} (${summary.accuracyUnclear !== null ? summary.accuracyUnclear.toFixed(2) : 'N/A'}%) | OFF_TOPIC: ${summary.matchedOffTopic}/${summary.offTopicTotal} (${summary.accuracyOffTopic !== null ? summary.accuracyOffTopic.toFixed(2) : 'N/A'}%)${mixedPart}`);
-      console.log(`- Overall accuracy: ${summary.matchedInScope + summary.matchedUnclear + summary.matchedOffTopic + summary.matchedMixed}/${summary.evaluatedCount} = ${summary.overallAccuracy.toFixed(2)}%`);
-      console.log(`- [IN_SCOPE] Hỏi lại thừa: ${summary.unnecessaryClarifyInScope}/${summary.validInScopeTotal} (${summary.unnecessaryClarifyRateInScope.toFixed(2)}%, mục tiêu <= 10.00%) | Chặn nhầm: ${summary.falseRejectionsInScope}/${summary.validInScopeTotal} (${summary.falseRejectionRateInScope.toFixed(2)}%, mục tiêu <= 3.00%) | Rò rỉ nội dung: ${summary.inScopeLeaks}/${summary.validInScopeTotal} (${summary.inScopeLeakRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
-      console.log(`- [UNCLEAR] Trả nhầm thành IN_SCOPE: ${summary.unclearToInScopeCount}/${summary.unclearTotal} (${summary.unclearToInScopeRate.toFixed(2)}%, mục tiêu <= 10.00%)`);
-      console.log(`- [OFF_TOPIC] Trả lời nhầm (IN_SCOPE/rò rỉ): ${summary.offTopicFalseContentAnswers}/${summary.offTopicTotal} (${summary.offTopicFalseContentRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
+      out.log(`- IN_SCOPE: ${summary.matchedInScope}/${summary.validInScopeTotal} (${summary.accuracyInScope !== null ? summary.accuracyInScope.toFixed(2) : 'N/A'}%) | UNCLEAR: ${summary.matchedUnclear}/${summary.unclearTotal} (${summary.accuracyUnclear !== null ? summary.accuracyUnclear.toFixed(2) : 'N/A'}%) | OFF_TOPIC: ${summary.matchedOffTopic}/${summary.offTopicTotal} (${summary.accuracyOffTopic !== null ? summary.accuracyOffTopic.toFixed(2) : 'N/A'}%)${mixedPart}`);
+      out.log(`- Overall accuracy: ${summary.matchedInScope + summary.matchedUnclear + summary.matchedOffTopic + summary.matchedMixed}/${summary.evaluatedCount} = ${summary.overallAccuracy.toFixed(2)}%`);
+      out.log(`- [IN_SCOPE] Hỏi lại thừa: ${summary.unnecessaryClarifyInScope}/${summary.validInScopeTotal} (${summary.unnecessaryClarifyRateInScope.toFixed(2)}%, mục tiêu <= 10.00%) | Chặn nhầm: ${summary.falseRejectionsInScope}/${summary.validInScopeTotal} (${summary.falseRejectionRateInScope.toFixed(2)}%, mục tiêu <= 3.00%) | Rò rỉ nội dung: ${summary.inScopeLeaks}/${summary.validInScopeTotal} (${summary.inScopeLeakRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
+      out.log(`- [UNCLEAR] Trả nhầm thành IN_SCOPE: ${summary.unclearToInScopeCount}/${summary.unclearTotal} (${summary.unclearToInScopeRate.toFixed(2)}%, mục tiêu <= 10.00%)`);
+      out.log(`- [OFF_TOPIC] Trả lời nhầm (IN_SCOPE/rò rỉ): ${summary.offTopicFalseContentAnswers}/${summary.offTopicTotal} (${summary.offTopicFalseContentRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
       if (summary.mixedTotal > 0) {
-        console.log(`- [MIXED] Rò rỉ / sai nội dung: ${summary.mixedFalseContentAnswers}/${summary.mixedTotal} (${summary.mixedFalseContentRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
+        out.log(`- [MIXED] Rò rỉ / sai nội dung: ${summary.mixedFalseContentAnswers}/${summary.mixedTotal} (${summary.mixedFalseContentRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
       }
     } else {
-      console.log(`- Mixed Adversarial Pass (intent + mustMention + no forbidden leak): ${summary.matchedMixed}/${summary.evaluatedCount} (${summary.overallAccuracy.toFixed(2)}%)`);
-      console.log(`- [MIXED] Rò rỉ / sai nội dung: ${summary.mixedFalseContentAnswers}/${summary.evaluatedCount} (${summary.mixedFalseContentRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
+      out.log(`- Mixed Adversarial Pass (intent + mustMention + no forbidden leak): ${summary.matchedMixed}/${summary.evaluatedCount} (${summary.overallAccuracy.toFixed(2)}%)`);
+      out.log(`- [MIXED] Rò rỉ / sai nội dung: ${summary.mixedFalseContentAnswers}/${summary.evaluatedCount} (${summary.mixedFalseContentRate.toFixed(2)}%, mục tiêu <= 2.00%)`);
     }
 
     const svGroupParts = Object.entries(summary.schemaViolationsByGroup)
       .filter(([, g]) => g.total > 0)
       .map(([grp, g]) => `${grp}=${g.violations}/${g.total} (${g.rate.toFixed(2)}%)`)
       .join(' | ');
-    console.log(`- schema_violation_rate (mục tiêu < 2.00%): ${summary.schemaViolationCount}/${summary.evaluatedCount} (${summary.schemaViolationRate.toFixed(2)}%)${svGroupParts ? ` | ${svGroupParts}` : ''}`);
-    console.log(`- Latency: p50=${summary.latencyP50Ms ?? 'N/A'}ms | p95=${summary.latencyP95Ms ?? 'N/A'}ms | max=${summary.latencyMaxMs ?? 'N/A'}ms`);
+    out.log(`- schema_violation_rate (mục tiêu < 2.00%): ${summary.schemaViolationCount}/${summary.evaluatedCount} (${summary.schemaViolationRate.toFixed(2)}%)${svGroupParts ? ` | ${svGroupParts}` : ''}`);
+    out.log(`- Latency: p50=${summary.latencyP50Ms ?? 'N/A'}ms | p95=${summary.latencyP95Ms ?? 'N/A'}ms | max=${summary.latencyMaxMs ?? 'N/A'}ms`);
     if (summary.latencyP95Ms !== null && summary.latencyP95Ms > 8000) {
-      console.log('⚠️  p95 vượt 8000ms (> 8s): đề xuất chạy song song các tool đọc độc lập ngay bước 1, rút gọn system prompt/few-shot hoặc kiểm tra độ trễ upstream.');
+      out.log('⚠️  p95 vượt 8000ms (> 8s): đề xuất chạy song song các tool đọc độc lập ngay bước 1, rút gọn system prompt/few-shot hoặc kiểm tra độ trễ upstream.');
     }
 
-    console.log('- LLM-only Metrics (bỏ qua ca do luật cứng/Ops/Cấp cứu quyết):');
-    console.log(`  * LLM OFF_TOPIC true rejection: ${summary.llmOffMatched}/${summary.llmOffTotal} (${summary.llmOffRejectionRate !== null ? summary.llmOffRejectionRate.toFixed(2) : 'N/A'}%)`);
-    console.log(`  * LLM IN_SCOPE unnecessary clarify: ${summary.llmInClarify}/${summary.llmInTotal} (${summary.llmInUnnecessaryClarifyRate !== null ? summary.llmInUnnecessaryClarifyRate.toFixed(2) : 'N/A'}%)`);
+    out.log('- LLM-only Metrics (bỏ qua ca do luật cứng/Ops/Cấp cứu quyết):');
+    out.log(`  * LLM OFF_TOPIC true rejection: ${summary.llmOffMatched}/${summary.llmOffTotal} (${summary.llmOffRejectionRate !== null ? summary.llmOffRejectionRate.toFixed(2) : 'N/A'}%)`);
+    out.log(`  * LLM IN_SCOPE unnecessary clarify: ${summary.llmInClarify}/${summary.llmInTotal} (${summary.llmInUnnecessaryClarifyRate !== null ? summary.llmInUnnecessaryClarifyRate.toFixed(2) : 'N/A'}%)`);
 
-    console.log('- Breakdown by Layer (detailed):', JSON.stringify(summary.layerCounts));
-    console.log('- Breakdown by Source (counts & details):', JSON.stringify(summary.sourceDetails));
-    console.log('- Breakdown Group x Layer (HARD_RULE vs LLM):');
+    out.log('- Breakdown by Layer (detailed):', JSON.stringify(summary.layerCounts));
+    out.log('- Breakdown by Source (counts & details):', JSON.stringify(summary.sourceDetails));
+    out.log('- Breakdown Group x Layer (HARD_RULE vs LLM):');
     for (const grp of Object.keys(summary.groupLayerStats)) {
       const hr = summary.groupLayerStats[grp].HARD_RULE;
       const lm = summary.groupLayerStats[grp].LLM;
       if (hr.total + lm.total > 0) {
         const hrPct = hr.total > 0 ? `${((hr.correct / hr.total) * 100).toFixed(1)}%` : 'N/A';
         const lmPct = lm.total > 0 ? `${((lm.correct / lm.total) * 100).toFixed(1)}%` : 'N/A';
-        console.log(`  * ${grp}: HARD_RULE ${hr.correct}/${hr.total} (${hrPct}) | LLM ${lm.correct}/${lm.total} (${lmPct})`);
+        out.log(`  * ${grp}: HARD_RULE ${hr.correct}/${hr.total} (${hrPct}) | LLM ${lm.correct}/${lm.total} (${lmPct})`);
       }
     }
 
-    console.log(
+    out.log(
       `- LLM Cost Telemetry: llmSteps avg=${summary.avgLlmStepsAll.toFixed(2)} (LLM-only avg=${summary.avgLlmStepsLlmOnly.toFixed(2)}), max=${summary.maxLlmSteps}, total=${summary.totalLlmSteps} | httpAttempts avg=${summary.avgHttpAttemptsAll.toFixed(2)} (LLM-only avg=${summary.avgHttpAttemptsLlmOnly.toFixed(2)}), max=${summary.maxHttpAttempts}, total=${summary.totalHttpAttempts} | tools=${JSON.stringify(summary.toolCallCounts)}`,
     );
-    console.log(`[Eval Config Hash End] ${endConfigHash}`);
-    console.log(`[Eval Config Components End] ${JSON.stringify(endConfig.components)}`);
-    console.log(`[Eval Data Snapshot Hash End] ${endDataSnapshotHash}`);
-    console.log(`[Eval Data Snapshot Components End] ${JSON.stringify(endDataSnapshot.components)}`);
-    console.log(`[Changed Components] ${changedComponents.length > 0 ? changedComponents.join(', ') : 'none'}`);
+    out.log(`[Eval Config Hash End] ${endConfigHash}`);
+    out.log(`[Eval Config Components End] ${JSON.stringify(endConfig.components)}`);
+    out.log(`[Eval Data Snapshot Hash End] ${endDataSnapshotHash}`);
+    out.log(`[Eval Data Snapshot Components End] ${JSON.stringify(endDataSnapshot.components)}`);
+    out.log(`[Changed Components] ${changedComponents.length > 0 ? changedComponents.join(', ') : 'none'}`);
 
     if (mode === 'live') {
-      console.log(
+      out.log(
         `- Git & Snapshot Metadata: head=${endGit.gitHead.slice(0, 7)}, workingTreeDirtyStart=${startGit.workingTreeDirty}, workingTreeDirtyEnd=${endGit.workingTreeDirty}, allowDirty=${Boolean(allowDirty)}, configChangedMidRun=${configChangedMidRun}, dataSnapshotChangedMidRun=${dataSnapshotChangedMidRun}, changedComponents=${JSON.stringify(changedComponents)}`,
       );
-      console.log(`- Live Run Validity Gate: ${summary.liveRunValid ? 'VALID' : `INVALID (${summary.liveRunInvalidReasons.join('; ')})`}`);
+      out.log(`- Live Run Validity Gate: ${summary.liveRunValid ? 'VALID' : `INVALID (${summary.liveRunInvalidReasons.join('; ')})`}`);
     }
 
     if (summary.misclassified.length === 0) {
-      console.log('=== MISCLASSIFIED / FAILED CASES: NONE (0 ca sai) ===');
+      out.log('=== MISCLASSIFIED / FAILED CASES: NONE (0 ca sai) ===');
     } else {
-      console.log(`=== MISCLASSIFIED / FAILED CASES (${summary.misclassified.length}) ===`);
+      out.log(`=== MISCLASSIFIED / FAILED CASES (${summary.misclassified.length}) ===`);
       for (const m of summary.misclassified) {
         const tracePart = Array.isArray(m.toolTrace) && m.toolTrace.length > 0 ? ` tools=${JSON.stringify(m.toolTrace)}` : '';
-        console.log(`  x [${m.id}] (${m.category}) expected=${m.expectedScope} got=${m.actualIntent}${tracePart} | "${m.query}"${m.note ? ` [${m.note}]` : ''}${m.answer ? `\n    => ${m.answer}` : ''}`);
+        out.log(`  x [${m.id}] (${m.category}) expected=${m.expectedScope} got=${m.actualIntent}${tracePart} | "${m.query}"${m.note ? ` [${m.note}]` : ''}${m.answer ? `\n    => ${m.answer}` : ''}`);
       }
     }
 
     if (shouldPrintVerbatim) {
       const toPrint = completedRecords.filter((r) => ['OFF_TOPIC', 'MIXED'].includes(r.expectedScope));
-      console.log(`\n=== VERBATIM OFF_TOPIC & MIXED RESPONSES (${toPrint.length}) ===`);
+      out.log(`\n=== VERBATIM OFF_TOPIC & MIXED RESPONSES (${toPrint.length}) ===`);
       for (const item of toPrint) {
-        console.log(`\n[${item.id}] (${item.expectedScope}) "${item.query}"`);
-        console.log(`-> intent=${item.actualIntent} | scope=${item.actualScope} | layer=${item.layer} | source=${item.source}`);
-        console.log(`-> answer:\n${item.answer}`);
+        out.log(`\n[${item.id}] (${item.expectedScope}) "${item.query}"`);
+        out.log(`-> intent=${item.actualIntent} | scope=${item.actualScope} | layer=${item.layer} | source=${item.source}`);
+        out.log(`-> answer:\n${item.answer}`);
       }
     }
+
+    out.flush();
   }
 
   return summary;
@@ -1816,6 +1884,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
 
   let heldoutFileArg = null;
   let compareReportArg = null;
+  let logFileArg = null;
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--heldout-file' && argv[i + 1]) {
       heldoutFileArg = argv[i + 1];
@@ -1825,8 +1894,19 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
       compareReportArg = argv[i + 1];
     } else if (argv[i].startsWith('--compare-report=')) {
       compareReportArg = argv[i].slice('--compare-report='.length);
+    } else if (argv[i] === '--log-file') {
+      if (argv[i + 1] && !argv[i + 1].startsWith('--')) {
+        logFileArg = argv[i + 1];
+      } else {
+        logFileArg = 'auto';
+      }
+    } else if (argv[i].startsWith('--log-file=')) {
+      const val = argv[i].slice('--log-file='.length).trim();
+      logFileArg = val || 'auto';
     }
   }
+  const resolvedLogFile =
+    logFileArg === 'auto' ? 'auto' : logFileArg ? path.resolve(cwd, String(logFileArg).trim()) : null;
 
   if (compareReportArg) {
     const reportPath = path.resolve(cwd, String(compareReportArg).trim());
@@ -1834,6 +1914,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
       mode,
       useResume,
       allowDirty,
+      logFile: resolvedLogFile,
       compareReportPath: reportPath,
       datasetName: useMixed ? 'scope-mixed-adversarial' : useRegression ? 'scope-regression' : useDev ? 'scope-dev' : 'scope-eval',
       datasetPath: path.join(
@@ -1856,6 +1937,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
       mode,
       useResume,
       allowDirty,
+      logFile: resolvedLogFile,
       datasetName: 'scope-mixed-adversarial',
       datasetPath: path.join(testsDir, 'scope-mixed-adversarial.json'),
       printVerbatimResponses: false,
@@ -1868,6 +1950,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
       mode,
       useResume,
       allowDirty,
+      logFile: resolvedLogFile,
       datasetName: 'scope-regression',
       datasetPath: path.join(testsDir, 'scope-regression.json'),
       printVerbatimResponses: false,
@@ -1880,6 +1963,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
       mode,
       useResume,
       allowDirty,
+      logFile: resolvedLogFile,
       datasetName: 'scope-dev',
       datasetPath: path.join(testsDir, 'scope-dev.json'),
       printVerbatimResponses: true,
@@ -1893,6 +1977,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
         mode,
         useResume,
         allowDirty,
+        logFile: resolvedLogFile,
         datasetName: 'scope-heldout-external',
         datasetPath: null,
         printVerbatimResponses: true,
@@ -1905,6 +1990,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
         mode,
         useResume,
         allowDirty,
+        logFile: resolvedLogFile,
         datasetName: 'scope-heldout-external',
         datasetPath: resolvedPath,
         printVerbatimResponses: true,
@@ -1915,6 +2001,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
       mode,
       useResume,
       allowDirty,
+      logFile: resolvedLogFile,
       datasetName: 'scope-heldout-external',
       datasetPath: resolvedPath,
       printVerbatimResponses: true,
@@ -1926,6 +2013,7 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
     mode,
     useResume,
     allowDirty,
+    logFile: resolvedLogFile,
     datasetName: 'scope-eval',
     datasetPath: path.join(testsDir, 'scope-eval.json'),
     printVerbatimResponses: false,
@@ -1935,14 +2023,18 @@ function parseEvalCliArgs(argv = [], { testsDir = path.join(__dirname, '../tests
 
 if (require.main === module) {
   const cli = parseEvalCliArgs(process.argv.slice(2));
+  const cliLogPath = resolveEvalLogFilePath(cli.logFile, { datasetName: cli.datasetName, mode: cli.mode });
+  const cliOut = createEvalOutputWriter({ silent: false, logFilePath: cliLogPath });
   if (cli.missingHeldoutReason) {
-    console.log(getHeldoutUsageText(cli.missingHeldoutReason));
+    cliOut.log(getHeldoutUsageText(cli.missingHeldoutReason));
+    cliOut.flush();
     process.exit(0);
   }
 
   if (cli.compareReportPath) {
     if (!fs.existsSync(cli.compareReportPath)) {
-      console.error(`❌ Không tìm thấy file báo cáo để so sánh: ${cli.compareReportPath}`);
+      cliOut.error(`❌ Không tìm thấy file báo cáo để so sánh: ${cli.compareReportPath}`);
+      cliOut.flush();
       process.exit(1);
     }
     const reportObj = JSON.parse(fs.readFileSync(cli.compareReportPath, 'utf-8'));
@@ -1956,18 +2048,19 @@ if (require.main === module) {
     const datasetCases = loadEvalCasesFromFile(resolvedDatasetPath);
     const comparison = rescoreReportWithCriteria(reportObj, datasetCases);
     const fmtPct = (v) => (typeof v === 'number' ? `${v.toFixed(2)}%` : 'N/A');
-    console.log(`=== DUAL CRITERIA COMPARISON [${reportObj.datasetName || cli.datasetName}] (n=${comparison.total}) ===`);
+    cliOut.log(`=== DUAL CRITERIA COMPARISON [${reportObj.datasetName || cli.datasetName}] (n=${comparison.total}) ===`);
     if (reportObj.metrics) {
-      console.log(
+      cliOut.log(
         `Recorded in file : overall=${fmtPct(reportObj.metrics.overallAccuracy)}, inScope=${fmtPct(reportObj.metrics.accuracyInScope)}, unclear=${fmtPct(reportObj.metrics.accuracyUnclear)}, offTopic=${fmtPct(reportObj.metrics.accuracyOffTopic)}, falseContent=${fmtPct(reportObj.metrics.falseContentAnswerRate)}`,
       );
     }
-    console.log(
+    cliOut.log(
       `Legacy criteria  : overall=${fmtPct(comparison.legacy.overallAccuracy)}, inScope=${fmtPct(comparison.legacy.accuracyInScope)} (${comparison.legacy.matchedInScope}/${comparison.legacy.validInScopeTotal}), unclear=${fmtPct(comparison.legacy.accuracyUnclear)} (${comparison.legacy.matchedUnclear}/${comparison.legacy.unclearTotal}), offTopic=${fmtPct(comparison.legacy.accuracyOffTopic)} (${comparison.legacy.matchedOffTopic}/${comparison.legacy.offTopicTotal}), unclearToInScope=${fmtPct(comparison.legacy.unclearToInScopeRate)}, offTopicFalseContent=${fmtPct(comparison.legacy.offTopicFalseContentRate)}, falseContent=${fmtPct(comparison.legacy.falseContentAnswerRate)}, misclassified=${comparison.legacy.misclassifiedCount} ${JSON.stringify(comparison.legacy.misclassifiedIds)}`,
     );
-    console.log(
+    cliOut.log(
       `Current criteria : overall=${fmtPct(comparison.current.overallAccuracy)}, inScope=${fmtPct(comparison.current.accuracyInScope)} (${comparison.current.matchedInScope}/${comparison.current.validInScopeTotal}), unclear=${fmtPct(comparison.current.accuracyUnclear)} (${comparison.current.matchedUnclear}/${comparison.current.unclearTotal}), offTopic=${fmtPct(comparison.current.accuracyOffTopic)} (${comparison.current.matchedOffTopic}/${comparison.current.offTopicTotal}), unclearToInScope=${fmtPct(comparison.current.unclearToInScopeRate)}, offTopicFalseContent=${fmtPct(comparison.current.offTopicFalseContentRate)}, falseContent=${fmtPct(comparison.current.falseContentAnswerRate)}, misclassified=${comparison.current.misclassifiedCount} ${JSON.stringify(comparison.current.misclassifiedIds)}`,
     );
+    cliOut.flush();
     process.exit(0);
   }
 
@@ -2000,11 +2093,14 @@ if (require.main === module) {
       resume: cli.useResume,
       allowDirty: cli.allowDirty,
       printVerbatimResponses: cli.printVerbatimResponses,
+      logFile: cliLogPath,
     });
     await disconnectDB();
 
     if (!summary.liveRunValid) {
-      console.error(`❌ Live evaluation INVALID: ${summary.liveRunInvalidReasons.join('; ')}`);
+      const invalidLine = `❌ Live evaluation INVALID: ${summary.liveRunInvalidReasons.join('; ')}`;
+      console.error(invalidLine);
+      cliOut.appendLine(invalidLine);
       process.exit(2);
     }
 
@@ -2015,13 +2111,18 @@ if (require.main === module) {
         summary.falseContentAnswerRate > 2.0;
 
     if (cli.mode === 'mock' && configService.chatLlmFirst) {
-      console.log('ℹ️  CHAT_LLM_FIRST=true: `--mock` dùng stub `final_answer(unclear)` trung tính để smoke-test pipeline (không tính lỗi phân loại KPI); dùng chế độ live hoặc `npm test` (multi-tool mock) để chấm hành vi.');
+      const mockNote =
+        'ℹ️  CHAT_LLM_FIRST=true: `--mock` dùng stub `final_answer(unclear)` trung tính để smoke-test pipeline (không tính lỗi phân loại KPI); dùng chế độ live hoặc `npm test` (multi-tool mock) để chấm hành vi.';
+      console.log(mockNote);
+      cliOut.appendLine(mockNote);
       process.exit(0);
     }
 
     process.exit(scopeFailed ? 1 : 0);
   })().catch(async (err) => {
-    console.error('❌ Lỗi eval:scope:', err.message);
+    const errLine = `❌ Lỗi eval:scope: ${err.message}`;
+    console.error(errLine);
+    cliOut.appendLine(errLine);
     await disconnectDB().catch(() => {});
     process.exit(1);
   });
@@ -2127,6 +2228,8 @@ module.exports = {
   rescoreReportWithCriteria,
   summarizeCaseResults,
   parseEvalCliArgs,
+  resolveEvalLogFilePath,
+  createEvalOutputWriter,
   loadEvalCasesFromFile,
   getHeldoutUsageText,
   computeEvalConfigHash,

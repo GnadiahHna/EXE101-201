@@ -188,11 +188,48 @@ function isServiceOrSpecialtyHint(hint = '', activeSpecialties = []) {
   return false;
 }
 
+const MAX_SHORT_DOCTOR_DEGREE_LEN = 35;
+
+/**
+ * Format doctor display name for slot cards, pricing lists, and chatbot replies.
+ * Uses `fullName` as primary display name; prepends `degree` ONLY when it is a
+ * concise title (<= 35 chars, no trailing period between title and name, and no
+ * multi-clause bio punctuation such as `;`, `,`, `. ` or line breaks).
+ */
+function formatDoctorDisplayName(doctor, fallback = 'Bác sĩ chuyên khoa') {
+  const fullName = String(doctor?.fullName || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!fullName) return fallback;
+
+  const rawDegree = String(doctor?.degree || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!rawDegree) return fullName;
+
+  const isShortConciseTitle =
+    rawDegree.length <= MAX_SHORT_DOCTOR_DEGREE_LEN &&
+    !/[.!?;:,]$/.test(rawDegree) &&
+    !/[;,\n\r]/.test(rawDegree) &&
+    !/\.\s/.test(rawDegree);
+
+  if (!isShortConciseTitle) {
+    return fullName;
+  }
+
+  if (fullName.toLowerCase().startsWith(rawDegree.toLowerCase())) {
+    return fullName;
+  }
+  return `${rawDegree} ${fullName}`;
+}
+
 module.exports = {
   removeVietnameseTones,
   matchesWordBoundary,
   redactPII,
   hasPricingQuery,
   isServiceOrSpecialtyHint,
+  formatDoctorDisplayName,
+  MAX_SHORT_DOCTOR_DEGREE_LEN,
   CLINICAL_SYMPTOM_TOKENS,
 };
