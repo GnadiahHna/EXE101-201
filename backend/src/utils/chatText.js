@@ -193,8 +193,10 @@ const MAX_SHORT_DOCTOR_DEGREE_LEN = 35;
 /**
  * Format doctor display name for slot cards, pricing lists, and chatbot replies.
  * Uses `fullName` as primary display name; prepends `degree` ONLY when it is a
- * concise title (<= 35 chars, no trailing period between title and name, and no
- * multi-clause bio punctuation such as `;`, `,`, `. ` or line breaks).
+ * concise title (<= 35 chars). Strips a single trailing period on short degrees
+ * (e.g. "Bác sĩ chuyên khoa II." -> "Bác sĩ chuyên khoa II"), while rejecting
+ * long descriptions, multi-clause text (`;`, `,`, newlines), multiple dots, or
+ * multi-word strings with a period in the middle.
  */
 function formatDoctorDisplayName(doctor, fallback = 'Bác sĩ chuyên khoa') {
   const fullName = String(doctor?.fullName || '')
@@ -207,20 +209,31 @@ function formatDoctorDisplayName(doctor, fallback = 'Bác sĩ chuyên khoa') {
     .trim();
   if (!rawDegree) return fullName;
 
+  if (/\.{2,}$/.test(rawDegree) || /[!?;:,]$/.test(rawDegree)) {
+    return fullName;
+  }
+
+  const normalizedDegree = rawDegree.endsWith('.') ? rawDegree.slice(0, -1).trim() : rawDegree;
+  if (!normalizedDegree) return fullName;
+
+  const hasMiddleSentencePeriod =
+    normalizedDegree.includes('.') &&
+    (/\.\s|\s\.|\.{2,}/.test(normalizedDegree) || normalizedDegree.includes(' '));
+
   const isShortConciseTitle =
-    rawDegree.length <= MAX_SHORT_DOCTOR_DEGREE_LEN &&
-    !/[.!?;:,]$/.test(rawDegree) &&
-    !/[;,\n\r]/.test(rawDegree) &&
-    !/\.\s/.test(rawDegree);
+    normalizedDegree.length <= MAX_SHORT_DOCTOR_DEGREE_LEN &&
+    !/[.!?;:,]$/.test(normalizedDegree) &&
+    !/[;,\n\r]/.test(normalizedDegree) &&
+    !hasMiddleSentencePeriod;
 
   if (!isShortConciseTitle) {
     return fullName;
   }
 
-  if (fullName.toLowerCase().startsWith(rawDegree.toLowerCase())) {
+  if (fullName.toLowerCase().startsWith(normalizedDegree.toLowerCase())) {
     return fullName;
   }
-  return `${rawDegree} ${fullName}`;
+  return `${normalizedDegree} ${fullName}`;
 }
 
 module.exports = {

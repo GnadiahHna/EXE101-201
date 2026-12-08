@@ -98,6 +98,18 @@ describe('Eval --log-file UTF-8 output & Doctor display name formatting (offline
         consultationFee: 400000,
         isEnable: true,
       },
+      {
+        id: 21004,
+        email: 'doc.short.dot@example.com',
+        password: passwordHash,
+        fullName: 'Doãn Bá Bình',
+        userType: ROLES.DOCTOR,
+        role: 'Doctor',
+        specialtyId: 3,
+        degree: 'Bác sĩ chuyên khoa II.',
+        consultationFee: 320000,
+        isEnable: true,
+      },
     ]);
 
     // Fixed clock: 2026-12-03 08:00 Asia/Ho_Chi_Minh (01:00 UTC)
@@ -133,6 +145,16 @@ describe('Eval --log-file UTF-8 output & Doctor display name formatting (offline
         endTime: '17:00',
         status: 'ACTIVE',
         slots: [{ id: 81003, slotNumber: 1, startTime: '14:00', endTime: '14:30', status: 'AVAILABLE' }],
+      },
+      {
+        id: 71004,
+        doctorId: 21004,
+        date: '2026-12-04',
+        shift: 'AFTERNOON',
+        startTime: '13:30',
+        endTime: '17:00',
+        status: 'ACTIVE',
+        slots: [{ id: 81004, slotNumber: 1, startTime: '14:30', endTime: '15:00', status: 'AVAILABLE' }],
       },
     ]);
     invalidateSpecialtiesCache();
@@ -226,8 +248,8 @@ describe('Eval --log-file UTF-8 output & Doctor display name formatting (offline
     }
   });
 
-  it('Req 5 (unit): uses fullName as primary display name and prepends degree ONLY for concise titles without trailing period', () => {
-    // Long / sentence-like / period-terminated seed degrees -> display fullName ONLY
+  it('Req 5 (unit): uses fullName as primary display name, trims single trailing period on short degrees, and rejects long/multi-clause/middle-period strings', () => {
+    // Long / multi-clause / middle-period / double-period degrees -> display fullName ONLY
     assert.equal(
       formatDoctorDisplayName({
         fullName: 'Nguyễn Quang Hải',
@@ -251,20 +273,43 @@ describe('Eval --log-file UTF-8 output & Doctor display name formatting (offline
     );
     assert.equal(
       formatDoctorDisplayName({
-        fullName: 'Doãn Bá Bình',
-        degree: 'Bác sĩ chuyên khoa II.',
-      }),
-      'Doãn Bá Bình',
-    );
-    assert.equal(
-      formatDoctorDisplayName({
         fullName: 'Nguyễn Thị Thu',
         degree: 'Thạc sĩ, Bác sĩ chuyên khoa II.',
       }),
       'Nguyễn Thị Thu',
     );
+    assert.equal(
+      formatDoctorDisplayName({
+        fullName: 'Trần Văn C',
+        degree: 'Bác sĩ chuyên khoa II. Nội khoa',
+      }),
+      'Trần Văn C',
+    );
+    assert.equal(
+      formatDoctorDisplayName({
+        fullName: 'Doãn Bá Bình',
+        degree: 'Bác sĩ chuyên khoa II..',
+      }),
+      'Doãn Bá Bình',
+    );
 
-    // Concise titles (<= 35 chars, no trailing period, no bio separators) -> display cleanly
+    // Short degrees (<= 35 chars) ending with a single trailing period -> strip trailing period & display
+    assert.equal(
+      formatDoctorDisplayName({
+        fullName: 'Doãn Bá Bình',
+        degree: 'Bác sĩ chuyên khoa II.',
+      }),
+      'Bác sĩ chuyên khoa II Doãn Bá Bình',
+    );
+    assert.equal(
+      formatDoctorDisplayName({
+        fullName: 'Lê Xuân Túy',
+        degree: 'Bác sĩ chuyên khoa II Tim mạch.',
+      }),
+      'Bác sĩ chuyên khoa II Tim mạch Lê Xuân Túy',
+    );
+
+    // Concise titles (<= 35 chars, no bio separators) -> display cleanly
     assert.equal(
       formatDoctorDisplayName({ fullName: 'Tôn Thất Việt Hùng', degree: 'BS CKII' }),
       'BS CKII Tôn Thất Việt Hùng',
@@ -284,35 +329,44 @@ describe('Eval --log-file UTF-8 output & Doctor display name formatting (offline
     assert.equal(formatDoctorDisplayName(null, 'Bác sĩ'), 'Bác sĩ');
   });
 
-  it('Req 5 (integration): slot cards, pricing data, and chatbot replies omit long doctor degree descriptions', async () => {
-    const rhmSlots = await getSuggestedSlotsForSpecialty(3, 3);
-    assert.equal(rhmSlots.length, 1);
-    assert.equal(rhmSlots[0].doctorName, 'Nguyễn Quang Hải');
-    assert.ok(!rhmSlots[0].doctorName.includes('Tiến sĩ chuyên ngành'));
+  it('Req 5 (integration): slot cards, pricing data, and chatbot replies omit long degrees and strip single trailing dot on short degrees', async () => {
+    const rhmSlots = await getSuggestedSlotsForSpecialty(3, 5);
+    assert.equal(rhmSlots.length, 2);
+    const rhmById = new Map(rhmSlots.map((s) => [s.doctorId, s.doctorName]));
+    assert.equal(rhmById.get(21002), 'Nguyễn Quang Hải');
+    assert.equal(rhmById.get(21004), 'Bác sĩ chuyên khoa II Doãn Bá Bình');
+    assert.ok(!rhmById.get(21002).includes('Tiến sĩ chuyên ngành'));
+    assert.ok(!rhmById.get(21004).includes('II.'));
 
     const cardSlots = await findAvailableSlotOptions({ dateFrom: '2026-12-04', dateTo: '2026-12-04', maxOptions: 10 });
     const byDocId = new Map(cardSlots.map((s) => [s.doctorId, s.doctorName]));
     assert.equal(byDocId.get(21001), 'BS CKII Tôn Thất Việt Hùng');
     assert.equal(byDocId.get(21002), 'Nguyễn Quang Hải');
     assert.equal(byDocId.get(21003), 'Lâm Trọng Cơ');
+    assert.equal(byDocId.get(21004), 'Bác sĩ chuyên khoa II Doãn Bá Bình');
 
     const pricing = await getClinicPricingData();
     const pricingById = new Map(pricing.doctors.map((d) => [d.id, d.name]));
     assert.equal(pricingById.get(21001), 'BS CKII Tôn Thất Việt Hùng');
     assert.equal(pricingById.get(21002), 'Nguyễn Quang Hải');
     assert.equal(pricingById.get(21003), 'Lâm Trọng Cơ');
+    assert.equal(pricingById.get(21004), 'Bác sĩ chuyên khoa II Doãn Bá Bình');
 
-    // End-to-end chatbot fallback reply for Răng Hàm Mặt slot inquiry: slot card & answer text both use clean fullName
+    // End-to-end chatbot fallback reply for Răng Hàm Mặt slot inquiry: slot cards & answer text use clean display names
     process.env.AI_PROCESSING_ENABLED = 'false';
     try {
       const chatRes = await handleReceptionistChat({
         message: 'chuyên khoa răng hàm mặt ngày mai có ca khám nào trống không?',
         sessionId: 'doctor-display-slot-reply',
       });
-      assert.equal(chatRes.slotOptions.length, 1);
-      assert.equal(chatRes.slotOptions[0].doctorName, 'Nguyễn Quang Hải');
+      assert.equal(chatRes.slotOptions.length, 2);
+      const replySlotMap = new Map(chatRes.slotOptions.map((s) => [s.startTime, s.doctorName]));
+      assert.equal(replySlotMap.get('09:00'), 'Nguyễn Quang Hải');
+      assert.equal(replySlotMap.get('14:30'), 'Bác sĩ chuyên khoa II Doãn Bá Bình');
       assert.ok(chatRes.answer.includes('Nguyễn Quang Hải'), chatRes.answer);
+      assert.ok(chatRes.answer.includes('Bác sĩ chuyên khoa II Doãn Bá Bình'), chatRes.answer);
       assert.ok(!chatRes.answer.includes('Tiến sĩ chuyên ngành Phẫu thuật hàm mặt.'), chatRes.answer);
+      assert.ok(!chatRes.answer.includes('Bác sĩ chuyên khoa II. Doãn Bá Bình'), chatRes.answer);
     } finally {
       process.env.AI_PROCESSING_ENABLED = 'true';
     }
