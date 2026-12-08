@@ -217,4 +217,182 @@ describe('Distinguish true budget exhaustion (fallback_budget) vs DB infrastruct
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('Req 2a: eval mode retries transient DB budget-check errors up to 3 times (short backoff) and stays live on recovery', async () => {
+    let dbAttempts = 0;
+    const waits = [];
+    AiUsage.findOneAndUpdate = async (...args) => {
+      dbAttempts += 1;
+      if (dbAttempts <= 2) {
+        const err = new Error('Connection to 127.0.0.1:27017 interrupted due to server monitor timeout');
+        err.name = 'MongoNetworkTimeoutError';
+        throw err;
+      }
+      return origFindOneAndUpdate.apply(AiUsage, args);
+    };
+
+    global.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              parts: [
+                {
+                  functionCall: {
+                    name: 'final_answer',
+                    args: {
+                      scope: 'in_scope',
+                      intent: 'symptom_triage',
+                      answer: 'Bạn nên đăng ký khám tại chuyên khoa Nội tổng quát để bác sĩ kiểm tra tình trạng mệt mỏi nhé.',
+                      sources: [],
+                      offTopicPartPresent: false,
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10, totalTokenCount: 20 },
+      }),
+    });
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-budget-retry-ok-'));
+    try {
+      const summary = await evaluateScopeDataset({
+        mode: 'live',
+        datasetName: 'unit-budget-retry-ok',
+        cases: [
+          {
+            id: 'bretry-ok-01',
+            category: 'in_scope_symptom',
+            expectedScope: 'IN_SCOPE',
+            expectedIntent: 'symptom_triage',
+            query: 'tôi hay thấy mệt mỏi mấy hôm nay nên khám gì',
+          },
+        ],
+        checkpointDir: tmpDir,
+        silent: true,
+        getGitState: cleanGitState,
+        retryPolicy: {
+          enabled: true,
+          budgetCheckMaxRetries: 3,
+          budgetCheckBaseBackoffMs: 5,
+          budgetCheckSleepFn: async (ms) => {
+            waits.push(ms);
+          },
+        },
+      });
+
+      const reportJson = JSON.parse(fs.readFileSync(summary.reportPath, 'utf-8'));
+      assert.equal(summary.liveRunValid, true);
+      assert.equal(summary.fallbackCount, 0);
+      assert.equal(reportJson.cases[0].source, 'live');
+      assert.equal(dbAttempts, 3, 'Should succeed on 3rd budget check attempt after 2 transient DB errors');
+      assert.deepEqual(waits, [5, 10]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Req 2b: eval mode exhausts 3 short retries (4 total DB checks) before emitting fallback_budget_check_error', async () => {
+    let dbAttempts = 0;
+    const waits = [];
+    AiUsage.findOneAndUpdate = async () => {
+      dbAttempts += 1;
+      const err = new Error('Connection to 127.0.0.1:27017 interrupted due to server monitor timeout');
+      err.name = 'MongoNetworkTimeoutError';
+      throw err;
+    };
+
+    let fetchCalled = 0;
+    global.fetch = async () => {
+      fetchCalled += 1;
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-budget-retry-fail-'));
+    try {
+      const summary = await evaluateScopeDataset({
+        mode: 'live',
+        datasetName: 'unit-budget-retry-fail',
+        cases: [
+          {
+            id: 'bretry-fail-01',
+            category: 'in_scope_symptom',
+            expectedScope: 'IN_SCOPE',
+            expectedIntent: 'symptom_triage',
+            query: 'tôi hay thấy mệt mỏi mấy hôm nay nên khám gì',
+          },
+        ],
+        checkpointDir: tmpDir,
+        silent: true,
+        getGitState: cleanGitState,
+        retryPolicy: {
+          enabled: true,
+          budgetCheckMaxRetries: 3,
+          budgetCheckBaseBackoffMs: 5,
+          budgetCheckSleepFn: async (ms) => {
+            waits.push(ms);
+          },
+        },
+      });
+
+      const reportJson = JSON.parse(fs.readFileSync(summary.reportPath, 'utf-8'));
+      const rec = reportJson.cases[0];
+
+      assert.equal(fetchCalled, 0);
+      assert.equal(dbAttempts, 4, '1 initial + 3 retries = 4 total budget check attempts');
+      assert.deepEqual(waits, [5, 10, 20]);
+      assert.equal(rec.source, 'fallback_budget_check_error');
+      assert.equal(rec.failureDetail.kind, 'budget_check_error');
+      assert.equal(rec.failureDetail.errorName, 'MongoNetworkTimeoutError');
+      assert.equal(rec.failureDetail.budgetCheckAttempts, 4);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Req 2c: app path stays fail-closed with bounded timeout when DB budget check hangs (never hangs 30s)', async () => {
+    const prevTotalTimeout = process.env.CHAT_TOTAL_TIMEOUT_MS;
+    process.env.CHAT_TOTAL_TIMEOUT_MS = '300';
+
+    // Simulate stalled MongoDB query that never resolves
+    AiUsage.findOneAndUpdate = () => new Promise(() => {});
+    let fetchCalled = 0;
+    global.fetch = async () => {
+      fetchCalled += 1;
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+
+    try {
+      const directStatus = await consumeDailyBudgetWithStatus('receptionist', 100, { timeoutMs: 80 });
+      assert.equal(directStatus.allowed, false);
+      assert.equal(directStatus.reason, 'budget_check_error');
+      assert.equal(directStatus.errorName, 'BudgetCheckTimeoutError');
+      assert.equal(directStatus.budgetCheckAttempts, 1);
+
+      const startedAt = Date.now();
+      const appRes = await handleReceptionistChat({
+        message: 'phòng khám mở cửa mấy giờ vậy ạ?',
+        sessionId: 'app-db-hang-bounded',
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      assert.ok(elapsedMs < 2000, `App path must bound hanging budget check instead of hanging 30s, got ${elapsedMs}ms`);
+      assert.equal(fetchCalled, 0, 'App path must remain fail-closed (0 Gemini calls)');
+      assert.equal(appRes.metadata?.source, 'fallback_budget_check_error');
+      assert.equal(appRes.metadata?.isAppBudgetExhausted, false);
+      assert.equal(appRes.metadata?.isBudgetCheckError, true);
+      assert.equal(appRes.metadata?.failureDetail?.kind, 'budget_check_error');
+      assert.equal(appRes.metadata?.failureDetail?.errorName, 'BudgetCheckTimeoutError');
+      assert.ok(appRes.answer.includes('chế độ hạn chế'), appRes.answer);
+    } finally {
+      if (prevTotalTimeout === undefined) delete process.env.CHAT_TOTAL_TIMEOUT_MS;
+      else process.env.CHAT_TOTAL_TIMEOUT_MS = prevTotalTimeout;
+    }
+  });
 });

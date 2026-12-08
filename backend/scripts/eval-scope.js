@@ -1292,6 +1292,7 @@ async function evaluateScopeDataset({
         maxTimeoutRetries: 2,
         maxTotalWaitMs: 60000,
         requestTimeoutMs: configService.evalRequestTimeoutMs,
+        budgetCheckMaxRetries: 3,
         ...(retryPolicy || {}),
       });
       process.env.AI_PROCESSING_ENABLED = 'true';
