@@ -33,6 +33,8 @@ const {
   setEvalKeyMode,
   setUsageNamespace,
   setEvalRetryPolicy,
+  resolveDailyBudgetForPurpose,
+  getClinicTodayKey,
   extractSafeErrorLine,
 } = require('../src/services/gemini.client');
 const { invalidateSpecialtiesCache } = require('../src/services/geminiTriage.service');
@@ -491,7 +493,7 @@ function buildFallbackActionHints(fallbackCases = []) {
         `Ngoại lệ ứng dụng (${fd.errorName || 'Error'} tại ${fd.errorLine || 'unknown'}): sửa lỗi code ứng dụng tại dòng nguồn vừa nêu (không phải lỗi mạng hay Google).`,
       );
     } else if (src === 'fallback_budget') {
-      addHint(src, 'Cạn ngân sách AI nội bộ (namespace eval): tăng AI_EVAL_DAILY_BUDGET hoặc chạy `npm run ai-usage:reset-today`.');
+      addHint(src, 'Cạn ngân sách AI nội bộ (namespace eval): tăng AI_EVAL_DAILY_BUDGET hoặc chạy `npm run ai-usage:reset-today -- --include-eval --yes`.');
     } else if (src === 'fallback_budget_check_error' || fd.kind === 'budget_check_error') {
       addHint(
         'fallback_budget_check_error',
@@ -1244,15 +1246,12 @@ async function evaluateScopeDataset({
   const prevFeature = process.env.FEATURE_AI_RECEPTIONIST;
   const prevApiKey = process.env.GEMINI_API_KEY;
   const prevModels = process.env.GEMINI_MODELS;
-  const prevRecBudget = process.env.AI_RECEPTIONIST_DAILY_BUDGET;
-  const prevChatBudget = process.env.CHAT_DAILY_BUDGET;
   const prevUsageNs = process.env.AI_USAGE_NAMESPACE;
 
   const evalScopeFilter = { $or: [{ namespace: 'eval' }, { key: /^eval:/ }, { purpose: /^eval:/ }] };
   const mockBaselineEvalUsage = mode === 'mock' ? await AiUsage.find(evalScopeFilter).lean().catch(() => null) : null;
   const evalRunId = crypto.randomBytes(4).toString('hex');
   const createdSessionIds = [];
-  const evalDailyBudget = Math.max(configService.aiEvalDailyBudget || 10000, Number(prevRecBudget || 150));
 
   let startGit = null;
   let startConfig = null;
@@ -1270,8 +1269,6 @@ async function evaluateScopeDataset({
     process.env.AI_USAGE_NAMESPACE = 'eval';
     setUsageNamespace('eval');
     process.env.FEATURE_AI_RECEPTIONIST = 'false';
-    process.env.AI_RECEPTIONIST_DAILY_BUDGET = String(evalDailyBudget);
-    process.env.CHAT_DAILY_BUDGET = String(Math.max(evalDailyBudget, Number(prevChatBudget || 200)));
 
     if (mode === 'mock') {
       setEvalKeyMode(false);
@@ -1305,9 +1302,25 @@ async function evaluateScopeDataset({
     startDataSnapshot = await computeEvalDataSnapshot();
     startDataSnapshotHash = startDataSnapshot.hash;
 
+    const evalBudgetPurpose = configService.chatLlmFirst ? 'receptionist' : 'triage';
+    const evalBudgetLimit = Number(resolveDailyBudgetForPurpose(evalBudgetPurpose) || 0);
+    const evalTodayKey = getClinicTodayKey();
+    const evalClinicTz = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
+    let evalUsedBefore = 0;
+    if (mongoose.connection.readyState === 1) {
+      const existingEvalUsage = await AiUsage.findOne({ key: `eval:${evalBudgetPurpose}:${evalTodayKey}` })
+        .select('count')
+        .lean()
+        .catch(() => null);
+      evalUsedBefore = Number(existingEvalUsage?.count || 0);
+    }
+
     if (shouldEmitOutput) {
       out.log(
         `[Eval Start] dataset=${datasetName} mode=${mode} gitHead=${startGit.gitHead.slice(0, 7)} workingTreeDirtyStart=${startGit.workingTreeDirty} allowDirty=${Boolean(allowDirty)}`,
+      );
+      out.log(
+        `[Eval Budget] namespace=eval, budget=${evalBudgetLimit}, used=${evalUsedBefore} (date=${evalTodayKey}, tz=${evalClinicTz})`,
       );
       out.log(`[Eval Config Hash Start] ${startConfigHash}`);
       out.log(`[Eval Config Components Start] ${JSON.stringify(startConfig.components)}`);
@@ -1547,10 +1560,6 @@ async function evaluateScopeDataset({
     else process.env.GEMINI_API_KEY = prevApiKey;
     if (prevModels === undefined) delete process.env.GEMINI_MODELS;
     else process.env.GEMINI_MODELS = prevModels;
-    if (prevRecBudget === undefined) delete process.env.AI_RECEPTIONIST_DAILY_BUDGET;
-    else process.env.AI_RECEPTIONIST_DAILY_BUDGET = prevRecBudget;
-    if (prevChatBudget === undefined) delete process.env.CHAT_DAILY_BUDGET;
-    else process.env.CHAT_DAILY_BUDGET = prevChatBudget;
   }
 
   const endConfigHash = endConfig.hash;

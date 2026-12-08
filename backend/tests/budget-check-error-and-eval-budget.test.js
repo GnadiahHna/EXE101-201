@@ -24,11 +24,16 @@ const realFetch = global.fetch;
 const logger = require('../src/utils/logger');
 const {
   consumeDailyBudgetWithStatus,
+  resolveDailyBudgetForPurpose,
+  getClinicTodayKey,
   circuitBreakers,
   setUsageNamespace,
   setEvalRetryPolicy,
   setTestToolRunner,
 } = require('../src/services/gemini.client');
+const { configService } = require('../src/config/config.service');
+const { resetTodayAiUsage } = require('../scripts/resetAiUsageToday');
+const { getAiUsageSummary } = require('../src/services/adminAnalytics.service');
 const { setClock, createFakeClock, RealClock } = require('../src/services/clock.service');
 const { invalidateSpecialtiesCache } = require('../src/services/geminiTriage.service');
 const { evaluateScopeDataset } = require('../scripts/eval-scope');
@@ -393,6 +398,146 @@ describe('Distinguish true budget exhaustion (fallback_budget) vs DB infrastruct
     } finally {
       if (prevTotalTimeout === undefined) delete process.env.CHAT_TOTAL_TIMEOUT_MS;
       else process.env.CHAT_TOTAL_TIMEOUT_MS = prevTotalTimeout;
+    }
+  });
+
+  it('Req 3: daily counter keys use Asia/Ho_Chi_Minh timezone consistently across gemini.client, adminAnalytics, and ai-usage:reset-today', async () => {
+    // 2026-12-07 18:30 UTC == 2026-12-08 01:30 Asia/Ho_Chi_Minh (cross-midnight boundary!)
+    setClock(createFakeClock('2026-12-07T18:30:00.000Z'));
+
+    assert.equal(getClinicTodayKey(), '2026-12-08');
+
+    setUsageNamespace('app');
+    const appOk = await consumeDailyBudgetWithStatus('receptionist', 100);
+    assert.equal(appOk.allowed, true);
+
+    setUsageNamespace('eval');
+    const evalOk = await consumeDailyBudgetWithStatus('receptionist', 10000);
+    assert.equal(evalOk.allowed, true);
+
+    const appDoc = await AiUsage.findOne({ key: 'receptionist:2026-12-08' }).lean();
+    const evalDoc = await AiUsage.findOne({ key: 'eval:receptionist:2026-12-08' }).lean();
+    assert.ok(appDoc, 'Expected app key dated 2026-12-08 in Asia/Ho_Chi_Minh');
+    assert.equal(appDoc.date, '2026-12-08');
+    assert.ok(evalDoc, 'Expected eval key eval:receptionist:2026-12-08 in Asia/Ho_Chi_Minh');
+    assert.equal(evalDoc.date, '2026-12-08');
+
+    // adminAnalytics reads the exact same Asia/Ho_Chi_Minh date (only app namespace)
+    const adminSummary = await getAiUsageSummary();
+    const recRow = adminSummary.purposes.find((p) => p.purpose === 'receptionist');
+    assert.equal(recRow?.count, 1);
+
+    const silentOut = { log: () => {}, error: () => {} };
+    // Default reset (includeEval=false) deletes app key for 2026-12-08, preserving eval key
+    const resetApp = await resetTodayAiUsage({ yes: true, includeEval: false, isProduction: false, out: silentOut });
+    assert.equal(resetApp.date, '2026-12-08');
+    assert.equal(resetApp.deletedCount, 1);
+    assert.equal(await AiUsage.findOne({ key: 'receptionist:2026-12-08' }).lean(), null);
+    assert.ok(await AiUsage.findOne({ key: 'eval:receptionist:2026-12-08' }).lean());
+
+    // Reset with includeEval=true deletes the exact eval:receptionist:2026-12-08 key
+    const resetEval = await resetTodayAiUsage({ yes: true, includeEval: true, isProduction: false, out: silentOut });
+    assert.equal(resetEval.date, '2026-12-08');
+    assert.equal(resetEval.deletedCount, 1);
+    assert.equal(await AiUsage.findOne({ key: 'eval:receptionist:2026-12-08' }).lean(), null);
+  });
+
+  it('Req 4: namespace=eval uses AI_EVAL_DAILY_BUDGET (default 10000) directly without falling back to app budgets, and eval logs namespace=eval, budget=..., used=...', async () => {
+    const prevEvalBudget = process.env.AI_EVAL_DAILY_BUDGET;
+    delete process.env.AI_EVAL_DAILY_BUDGET;
+    process.env.AI_RECEPTIONIST_DAILY_BUDGET = '1';
+    process.env.CHAT_DAILY_BUDGET = '1';
+    process.env.EMBEDDING_DAILY_BUDGET = '1';
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-budget-banner-'));
+    const logPath = path.join(tmpDir, 'eval-budget.log');
+    try {
+      // Code default for AI_EVAL_DAILY_BUDGET is 10000
+      assert.equal(configService.aiEvalDailyBudget, 10000);
+
+      setUsageNamespace('eval');
+      assert.equal(resolveDailyBudgetForPurpose('receptionist'), 10000);
+      assert.equal(resolveDailyBudgetForPurpose('triage'), 10000);
+      assert.equal(resolveDailyBudgetForPurpose('embedding'), 10000);
+
+      setUsageNamespace('app');
+      assert.equal(resolveDailyBudgetForPurpose('receptionist'), 1);
+      assert.equal(resolveDailyBudgetForPurpose('triage'), 1);
+
+      // Pre-seed eval usage to 43 (far above AI_RECEPTIONIST_DAILY_BUDGET=1, far below AI_EVAL_DAILY_BUDGET=10000)
+      await AiUsage.create({
+        key: 'eval:receptionist:2026-12-08',
+        namespace: 'eval',
+        purpose: 'eval:receptionist',
+        date: '2026-12-08',
+        count: 43,
+      });
+
+      global.fetch = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    functionCall: {
+                      name: 'final_answer',
+                      args: {
+                        scope: 'in_scope',
+                        intent: 'symptom_triage',
+                        answer: 'Bạn nên đăng ký khám tại chuyên khoa Nội tổng quát để bác sĩ kiểm tra tình trạng mệt mỏi nhé.',
+                        sources: [],
+                        offTopicPartPresent: false,
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10, totalTokenCount: 20 },
+        }),
+      });
+
+      const summary = await evaluateScopeDataset({
+        mode: 'live',
+        datasetName: 'unit-eval-budget-banner',
+        cases: [
+          {
+            id: 'ebudget-01',
+            category: 'in_scope_symptom',
+            expectedScope: 'IN_SCOPE',
+            expectedIntent: 'symptom_triage',
+            query: 'tôi hay thấy mệt mỏi mấy hôm nay nên khám gì',
+          },
+        ],
+        checkpointDir: tmpDir,
+        silent: true,
+        logFile: logPath,
+        getGitState: cleanGitState,
+      });
+
+      assert.equal(summary.liveRunValid, true);
+      assert.equal(summary.fallbackCount, 0);
+
+      const logContent = fs.readFileSync(logPath, 'utf8');
+      assert.ok(
+        logContent.includes('namespace=eval, budget=10000, used=43'),
+        `Expected startup budget line with namespace=eval, budget=10000, used=43, got:\n${logContent}`,
+      );
+      assert.ok(!logContent.includes(process.env.GEMINI_API_KEY), 'Log must never print API key');
+
+      // Confirm app budget env vars were NOT mutated and eval usage incremented to 44
+      assert.equal(process.env.AI_RECEPTIONIST_DAILY_BUDGET, '1');
+      const afterDoc = await AiUsage.findOne({ key: 'eval:receptionist:2026-12-08' }).lean();
+      assert.equal(afterDoc?.count, 44);
+    } finally {
+      if (prevEvalBudget === undefined) delete process.env.AI_EVAL_DAILY_BUDGET;
+      else process.env.AI_EVAL_DAILY_BUDGET = prevEvalBudget;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

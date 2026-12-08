@@ -511,6 +511,21 @@ function getClinicTodayKey() {
   return toClinicDateString(clock.now(), configService.clinicTimeZone || 'Asia/Ho_Chi_Minh');
 }
 
+/**
+ * Resolve effective daily budget limit for the active usage namespace & purpose.
+ * When running in `eval` namespace, ALWAYS uses `AI_EVAL_DAILY_BUDGET` (never falls back
+ * to app-side `AI_RECEPTIONIST_DAILY_BUDGET` / `CHAT_DAILY_BUDGET` / `EMBEDDING_DAILY_BUDGET`).
+ */
+function resolveDailyBudgetForPurpose(purpose = 'receptionist') {
+  if (getUsageNamespace() === 'eval') {
+    return configService.aiEvalDailyBudget;
+  }
+  if (purpose === 'receptionist') return configService.aiReceptionistDailyBudget;
+  if (purpose === 'intake_summary') return configService.intakeSummaryDailyBudget;
+  if (purpose === 'embedding') return configService.embeddingDailyBudget;
+  return configService.chatDailyBudget;
+}
+
 const CIRCUIT_FAILURE_THRESHOLD = 5;
 const CIRCUIT_RESET_MS = 60 * 1000; // 1 minute
 
@@ -1281,7 +1296,7 @@ async function generateStructuredWithOutcome({
     };
   }
 
-  const maxBudget = purpose === 'intake_summary' ? configService.intakeSummaryDailyBudget : configService.chatDailyBudget;
+  const maxBudget = resolveDailyBudgetForPurpose(purpose);
   const effectiveTimeout = timeoutMs || (purpose === 'intake_summary' ? 20000 : 10000);
   const maxCallsPerMsg = Math.max(1, configService.chatMaxLlmCallsPerMessage || 2);
   const configuredModels = configService.geminiModels || ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
@@ -1463,7 +1478,7 @@ async function generateWithTools({
     return null;
   }
 
-  const maxBudget = purpose === 'receptionist' ? configService.aiReceptionistDailyBudget : configService.chatDailyBudget;
+  const maxBudget = resolveDailyBudgetForPurpose(purpose);
   const configuredMaxSteps = maxSteps ?? configService.chatMaxLlmCallsPerMessage ?? 2;
   const models = configService.geminiModels || ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
   const workingContents = Array.isArray(contents) ? [...contents] : [];
@@ -1866,7 +1881,7 @@ async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeou
     return { ok: false, vector: null, model: null, source: modelSrc };
   }
 
-  const budgetRes = await consumeDailyBudgetWithStatus(purpose, configService.embeddingDailyBudget);
+  const budgetRes = await consumeDailyBudgetWithStatus(purpose, resolveDailyBudgetForPurpose(purpose));
   if (!budgetRes.allowed) {
     const isCheckErr = budgetRes.reason === 'budget_check_error';
     const budgetSource = isCheckErr ? 'fallback_budget_check_error' : 'fallback_budget';
@@ -1987,6 +2002,8 @@ module.exports = {
   resetModelsCache,
   consumeDailyBudget,
   consumeDailyBudgetWithStatus,
+  resolveDailyBudgetForPurpose,
+  getClinicTodayKey,
   recordFallbackEvent,
   circuitBreakers,
   setTestToolRunner,
