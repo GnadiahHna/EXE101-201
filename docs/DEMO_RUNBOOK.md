@@ -76,6 +76,9 @@ Mặc định của ứng dụng là `TRUST_PROXY=false` (an toàn khi chạy tr
 
 ## 5. Quy trình chạy Live Eval & Điều kiện VALID / Dừng khẩn cấp
 
+- **Chuẩn bị môi trường trước mỗi lượt eval dài (chống lỗi `fallback_budget_check_error`):**
+  - **Tắt chế độ ngủ (Sleep / Modern Standby / Hibernate)** của máy trong suốt lượt chạy eval để tránh Windows tạm ngưng tiến trình/socket cục bộ gây đứt kết nối MongoDB (`server monitor timeout`).
+  - **Kiểm tra MongoDB còn sống trước mỗi lượt eval** (ví dụ `mongosh --eval "db.runCommand({ ping: 1 })" --quiet` hoặc kiểm tra dịch vụ `MongoDB` đang `Running`); trên môi trường dev (`NODE_ENV !== 'production'`), `backend/src/config/db.js` dùng `serverSelectionTimeoutMS=10000` và `socketTimeoutMS=20000` (production giữ nguyên mặc định driver).
 - **Thứ tự chạy chuẩn** (luôn dùng `GEMINI_API_KEY_EVAL` thuộc Project riêng, sau khi đã chạy `npm run seed` + `npm run seed:demo-shifts`):
   1. `cd backend && npm run eval:scope -- --regression` (kiểm tra lỗi hành vi/tool planning trước)
   2. `cd backend && npm run eval:scope -- --mixed` (kiểm tra adversarial mixed-intent & chống rò rỉ nội dung lạc đề)
