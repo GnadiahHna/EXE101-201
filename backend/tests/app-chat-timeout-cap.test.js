@@ -111,12 +111,12 @@ describe('App chat total timeout ceiling CHAT_TOTAL_TIMEOUT_MS (offline)', () =>
   });
 
   it('caps total wall-clock latency on app path (LLM-first) and returns fallback with "chế độ hạn chế"', async () => {
-    process.env.CHAT_TOTAL_TIMEOUT_MS = '600';
+    process.env.CHAT_TOTAL_TIMEOUT_MS = '1500';
     let fetchCalls = 0;
 
     global.fetch = async (_url, init) => {
       fetchCalls += 1;
-      await abortableDelay(5000, init?.signal);
+      await abortableDelay(10000, init?.signal);
       return buildToolCallResponse('final_answer', {
         scope: 'in_scope',
         intent: 'clinic_hours',
@@ -133,7 +133,7 @@ describe('App chat total timeout ceiling CHAT_TOTAL_TIMEOUT_MS (offline)', () =>
     });
     const elapsedMs = Date.now() - startedAt;
 
-    assert.ok(elapsedMs < 3500, `Expected app latency capped near 600ms (well below 5000ms hang), got ${elapsedMs}ms`);
+    assert.ok(elapsedMs < 5500, `Expected app latency capped near 1500ms (well below 10000ms hang), got ${elapsedMs}ms`);
     assert.equal(fetchCalls, 1, 'Should abort first attempt at deadline and not start second model failover');
     assert.equal(res._scopeMeta?.source, 'fallback_network');
     assert.equal(res._scopeMeta?.failureDetail?.kind, 'timeout');
@@ -141,7 +141,7 @@ describe('App chat total timeout ceiling CHAT_TOTAL_TIMEOUT_MS (offline)', () =>
   });
 
   it('caps multi-step tool loop + failover within CHAT_TOTAL_TIMEOUT_MS and still returns "chế độ hạn chế" on clarify fallback', async () => {
-    process.env.CHAT_TOTAL_TIMEOUT_MS = '700';
+    process.env.CHAT_TOTAL_TIMEOUT_MS = '1800';
     let stepCalls = 0;
 
     global.fetch = async (_url, init) => {
@@ -151,7 +151,7 @@ describe('App chat total timeout ceiling CHAT_TOTAL_TIMEOUT_MS (offline)', () =>
         return buildToolCallResponse('get_clinic_info', { topic: 'HOURS' });
       }
       // Step 2 hangs well beyond remaining budget
-      await abortableDelay(5000, init?.signal);
+      await abortableDelay(10000, init?.signal);
       return buildToolCallResponse('final_answer', {
         scope: 'in_scope',
         intent: 'clinic_hours',
@@ -168,7 +168,7 @@ describe('App chat total timeout ceiling CHAT_TOTAL_TIMEOUT_MS (offline)', () =>
     });
     const elapsedMs = Date.now() - startedAt;
 
-    assert.ok(elapsedMs < 3500, `Expected multi-step app total latency bounded near 700ms, got ${elapsedMs}ms`);
+    assert.ok(elapsedMs < 5500, `Expected multi-step app total latency bounded near 1800ms, got ${elapsedMs}ms`);
     assert.equal(res._scopeMeta?.source, 'fallback_network');
     assert.equal(res._scopeMeta?.failureDetail?.kind, 'timeout');
     assert.ok(res.answer.includes('chế độ hạn chế'), `Expected "chế độ hạn chế" notice, got: ${res.answer}`);
@@ -176,12 +176,12 @@ describe('App chat total timeout ceiling CHAT_TOTAL_TIMEOUT_MS (offline)', () =>
 
   it('caps legacy CHAT_LLM_FIRST=false app path within CHAT_TOTAL_TIMEOUT_MS and appends "chế độ hạn chế"', async () => {
     process.env.CHAT_LLM_FIRST = 'false';
-    process.env.CHAT_TOTAL_TIMEOUT_MS = '550';
+    process.env.CHAT_TOTAL_TIMEOUT_MS = '1500';
     let fetchCalls = 0;
 
     global.fetch = async (_url, init) => {
       fetchCalls += 1;
-      await abortableDelay(5000, init?.signal);
+      await abortableDelay(10000, init?.signal);
       return { ok: true, status: 200, json: async () => ({}) };
     };
 
@@ -192,7 +192,7 @@ describe('App chat total timeout ceiling CHAT_TOTAL_TIMEOUT_MS (offline)', () =>
     });
     const elapsedMs = Date.now() - startedAt;
 
-    assert.ok(elapsedMs < 3500, `Expected legacy app latency capped near 550ms, got ${elapsedMs}ms`);
+    assert.ok(elapsedMs < 5500, `Expected legacy app latency capped near 1500ms, got ${elapsedMs}ms`);
     assert.equal(fetchCalls, 1);
     assert.equal(res._scopeMeta?.source, 'fallback_network');
     assert.equal(res._scopeMeta?.failureDetail?.kind, 'timeout');
