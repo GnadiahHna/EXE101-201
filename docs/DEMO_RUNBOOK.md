@@ -106,4 +106,43 @@ Mặc định của ứng dụng là `TRUST_PROXY=false` (an toàn khi chạy tr
 - **YÊU CẦU DUYỆT CHUYÊN MÔN:** Các nhóm trong `redFlagRules.json` hiện mang trạng thái `DRAFT_PENDING_MEDICAL_REVIEW` với `reviewedBy: ""` và `reviewedAt: ""` để trống. Nội dung y khoa (`symptomTerms`, `severityTerms`, `warningText`) **CẦN** người có chuyên môn y khoa của nhóm/phòng khám rà soát và điền `reviewedBy`/`reviewedAt` trước khi đưa vào vận hành thực tế.
 - **Lead time gợi ý slot (`SLOT_SUGGEST_MIN_LEAD_MINUTES`):** Mặc định `30` phút (tối thiểu `>= 30`, trong khi luồng đặt lịch hiện chặn `<= currentTime`). Các slot trong ngày có `startTime < now + SLOT_SUGGEST_MIN_LEAD_MINUTES` theo `Asia/Ho_Chi_Minh` sẽ không được gợi ý.
 
+---
+
+## 7. Việc tối ưu sau (Chưa triển khai — chờ sau vòng eval live & held-out)
+
+**Bối cảnh đo đạc hiện tại:**
+- Qua vòng live eval trên tập `--regression`, độ trễ thực tế ghi nhận quanh `p50 ≈ 8.2s`, `p95 ≈ 10.9s` (cao hơn ngưỡng mục tiêu `p95 <= 8s` nêu ở Mục 5).
+- Đo kích thước ngữ cảnh gửi lên Gemini trên `backend/src/services/chat/orchestrator.service.js`: `systemInstruction` ≈ `8.655` ký tự (trong đó `CORE_FINAL_ANSWER_FEW_SHOTS` gồm 6 ví dụ ≈ `2.094` ký tự) và `toolDeclarations` gồm 7 tool ≈ `5.008` ký tự (tổng ≈ `13.7k+` ký tự bị gửi lặp lại ở lượt 2-step). Ngoài ra, vòng lặp thực thi tool trong `backend/src/services/gemini.client.js` hiện chạy tuần tự từng tool bằng `for (... of actionCalls) { await onToolCall(...); }`.
+- **Trạng thái:** **CHƯA triển khai** ở vòng hiện tại để giữ hành vi và prompt ổn định cho vòng đánh giá live + held-out chuẩn trên `HEAD`. Chỉ cân nhắc thực hiện ở một vòng riêng sau khi đã có bộ số liệu baseline đầy đủ.
+
+### Đề xuất 1 — Chạy song song các tool đọc độc lập ở bước 1 (`Promise.all`)
+
+- **Phạm vi dự kiến:** Trong `backend/src/services/gemini.client.js`, chỉ cho phép chạy song song khi một lượt gọi model trả về nhiều function call thuộc **whitelist tool đọc độc lập** (`get_clinic_info`, `search_knowledge`, `find_available_slots`, `list_specialties`, `get_my_appointments`), đồng thời giữ nguyên thứ tự ghi `toolTrace` và `collector.evidence` tất định.
+- **Giữ chạy tuần tự tuyệt đối** đối với các tool ghi/có trạng thái hoặc có phụ thuộc đầu ra (`propose_reschedule`, `propose_cancel`, `handoff_to_receptionist`, và các chuỗi tool phụ thuộc nhau).
+- **Ước tính cải thiện:** Giảm khoảng `150–400ms` ở các lượt truy vấn nhiều nguồn DB đồng thời (và tiềm năng giảm tới `3–4s` nếu kết hợp giảm bớt 1 vòng gọi LLM phụ không cần thiết).
+- **Rủi ro cần kiểm soát:**
+  - Nếu gộp nhầm tool có phụ thuộc dữ liệu (ví dụ `find_available_slots` phụ thuộc chuyên khoa từ `suggest_specialty`, hoặc `propose_reschedule` phụ thuộc `appointmentId` từ `get_my_appointments`) sẽ gây lỗi tham số hoặc race condition.
+  - Thay đổi thứ tự thu thập `collector.evidence` hoặc `toolTrace` có thể ảnh hưởng tới tính tất định của `sources` và một số kiểm thử hiện có nếu không sắp xếp lại theo thứ tự khai báo ban đầu của model.
+
+### Đề xuất 2 — Rút gọn `systemInstruction` / few-shots và chỉ gửi declaration `final_answer` ở bước cuối
+
+- **Phạm vi dự kiến:**
+  - Tinh gọn `systemInstruction` trong `backend/src/services/chat/orchestrator.service.js` từ ~`8.655` ký tự xuống ~`4.500–5.500` ký tự (loại bỏ câu chữ trùng lặp giữa phần hướng dẫn chung và các luật chuyên mục).
+  - Cô đọng `CORE_FINAL_ANSWER_FEW_SHOTS` từ 6 ví dụ (~`2.094` ký tự) xuống 3–4 ví dụ súc tích phủ đủ các nhóm hành vi cốt lõi.
+  - Ở bước chốt câu trả lời (`final_answer` forced step), chỉ truyền declaration của riêng `final_answer` (~`1.2k` ký tự) thay vì truyền lại toàn bộ 7 tool (~`5.0k` ký tự).
+- **Ước tính cải thiện:** Giảm khoảng `35–45%` số token đầu vào (ước tính cắt ~`1.5–3.0s` trên các lượt 2-step, hướng tới `p50 ≈ 5.5–6.5s`, `p95 < 8.5s`), đồng thời tiết kiệm hạn mức TPM/chi phí.
+- **Rủi ro cần kiểm soát:**
+  - Rút ngắn prompt/few-shots có nguy cơ làm tăng `schema_violation_rate` (model bỏ sót trường JSON hoặc trả sai định dạng `final_answer`).
+  - Có thể suy giảm độ chính xác trích dẫn `sources`, khả năng tách ý ở ca `MIXED`, hoặc độ nghiêm ngặt từ chối ở ca `OFF_TOPIC` / `adversarial` nếu cắt nhầm ràng buộc quan trọng.
+
+### Yêu cầu bắt buộc nếu áp dụng sau này
+
+- Bất kỳ thay đổi nào thuộc Đề xuất 1 hoặc Đề xuất 2 (đụng tới vòng lặp tool hoặc prompt/few-shots) đều **BẮT BUỘC** phải chạy lại **toàn bộ bộ kiểm thử offline + đầy đủ cả 4 tập live eval** theo đúng thứ tự ở Mục 5 để so sánh trực tiếp trước/sau (`latencyMs p50/p95`, `schema_violation_rate`, tỷ lệ rò rỉ và pass rate):
+  1. `cd backend && npm run eval:scope -- --regression`
+  2. `cd backend && npm run eval:scope -- --mixed`
+  3. `cd backend && npm run eval:scope`
+  4. `cd backend && npm run eval:scope -- --heldout --heldout-file <duong-dan-ngoai-repo>`
+- Chỉ chấp nhận merge tối ưu khi **không có hồi quy** về `schema_violation_rate`, hành vi `MIXED`/`OFF_TOPIC`/red-flag, và toàn bộ lượt chạy đạt trạng thái `VALID` (`0` fallback).
+
+
 
