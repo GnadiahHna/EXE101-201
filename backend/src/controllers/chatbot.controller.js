@@ -62,6 +62,7 @@ const askQuestion = async (req, res, next) => {
       failureKind: result.metadata?.failureDetail?.kind || null,
       httpStatus: result.metadata?.failureDetail?.httpStatus ?? null,
       isAppBudgetExhausted: Boolean(result.metadata?.isAppBudgetExhausted),
+      isBudgetCheckError: Boolean(result.metadata?.isBudgetCheckError),
       isGoogleDailyQuotaExhausted: Boolean(result.metadata?.isGoogleDailyQuotaExhausted),
       restrictedMode: Boolean(result.metadata?.restrictedMode),
       toolTrace: toolTraceNames,

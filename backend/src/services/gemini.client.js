@@ -124,7 +124,21 @@ function resolveScopedUsageKey(purpose, todayStr) {
 function normalizeFailureDetail(detail = null, { source = null } = {}) {
   if (!detail && !source) return null;
   const base = detail || {};
-  const kind = base.kind || (source === 'fallback_budget' ? 'budget' : source === 'fallback_circuit' ? 'circuit' : source === 'fallback_app_error' ? 'app_exception' : source === 'fallback_network' ? 'network' : source === 'fallback_disabled' || source === 'fallback_no_key' ? 'budget' : 'http');
+  const kind =
+    base.kind ||
+    (source === 'fallback_budget_check_error'
+      ? 'budget_check_error'
+      : source === 'fallback_budget'
+        ? 'budget'
+        : source === 'fallback_circuit'
+          ? 'circuit'
+          : source === 'fallback_app_error'
+            ? 'app_exception'
+            : source === 'fallback_network'
+              ? 'network'
+              : source === 'fallback_disabled' || source === 'fallback_no_key'
+                ? 'budget'
+                : 'http');
   return {
     kind,
     source: base.source || source || null,
@@ -141,10 +155,13 @@ function normalizeFailureDetail(detail = null, { source = null } = {}) {
     attemptLatenciesMs: Array.isArray(base.attemptLatenciesMs)
       ? base.attemptLatenciesMs.map((n) => Math.max(0, Math.round(Number(n) || 0)))
       : [],
-    ...(kind === 'app_exception'
+    ...(kind === 'app_exception' || kind === 'budget_check_error'
       ? {
-          errorName: base.errorName || 'Error',
+          errorName: sanitizeSafeToken(base.errorName, /^[A-Za-z0-9_]{1,64}$/) || 'Error',
           errorLine: base.errorLine || 'unknown',
+          ...(Number.isFinite(Number(base.budgetCheckAttempts))
+            ? { budgetCheckAttempts: Number(base.budgetCheckAttempts) }
+            : {}),
         }
       : {}),
   };
@@ -516,16 +533,18 @@ function recordFailure(purpose) {
 }
 
 /**
- * Atomic Mongo Daily Budget Consumption
- * @param {string} purpose - 'triage' | 'intake_summary'
- * @param {number} maxDailyBudget
- * @returns {Promise<boolean>} - true if under budget and incremented; false if budget exceeded
+ * Atomic Mongo Daily Budget Consumption returning structured status:
+ *  - { allowed: true, reason: 'ok' }
+ *  - { allowed: false, reason: 'exhausted' }
+ *  - { allowed: false, reason: 'budget_check_error', errorName, errorLine, budgetCheckAttempts }
  */
-async function consumeDailyBudget(purpose, maxDailyBudget) {
+async function consumeDailyBudgetWithStatus(purpose, maxDailyBudget) {
   const todayStr = getClinicTodayKey(); // "YYYY-MM-DD" in clinic timezone
   const { namespace, scopedPurpose, key } = resolveScopedUsageKey(purpose, todayStr);
   const limit = Number(maxDailyBudget || 0);
-  if (limit <= 0) return false;
+  if (limit <= 0) {
+    return { allowed: false, reason: 'exhausted', budgetCheckAttempts: 0 };
+  }
 
   try {
     // 1. Atomic conditional increment if existing doc is strictly under budget
@@ -534,7 +553,7 @@ async function consumeDailyBudget(purpose, maxDailyBudget) {
       { $inc: { count: 1 } },
       { returnDocument: 'after' },
     );
-    if (incExisting) return true;
+    if (incExisting) return { allowed: true, reason: 'ok', budgetCheckAttempts: 1 };
 
     // 2. Check if document already exists at/above limit without relying on E11000 upsert failure
     const existing = await AiUsage.findOne({ key }).select('count').lean();
@@ -545,19 +564,19 @@ async function consumeDailyBudget(purpose, maxDailyBudget) {
           { $inc: { count: 1 } },
           { returnDocument: 'after' },
         );
-        return Boolean(retryInc);
+        return { allowed: Boolean(retryInc), reason: retryInc ? 'ok' : 'exhausted', budgetCheckAttempts: 1 };
       }
       logger.warn(
         { namespace, purpose: scopedPurpose, todayStr, maxDailyBudget: limit },
         '[gemini.client] Daily AI budget exhausted',
       );
-      return false;
+      return { allowed: false, reason: 'exhausted', budgetCheckAttempts: 1 };
     }
 
     // 3. First call of the day: create atomically (handles concurrent first-insert race cleanly)
     try {
       await AiUsage.create({ key, namespace, purpose: scopedPurpose, date: todayStr, count: 1 });
-      return true;
+      return { allowed: true, reason: 'ok', budgetCheckAttempts: 1 };
     } catch (insertErr) {
       if (insertErr?.code === 11000) {
         const raced = await AiUsage.findOneAndUpdate(
@@ -565,20 +584,50 @@ async function consumeDailyBudget(purpose, maxDailyBudget) {
           { $inc: { count: 1 } },
           { returnDocument: 'after' },
         );
-        return Boolean(raced);
+        return { allowed: Boolean(raced), reason: raced ? 'ok' : 'exhausted', budgetCheckAttempts: 1 };
       }
       throw insertErr;
     }
   } catch (err) {
-    logger.warn({ err: err.message, purpose: scopedPurpose }, '[gemini.client] Daily budget check exception');
-    return false;
+    const errorName = sanitizeSafeToken(err?.name, /^[A-Za-z0-9_]{1,64}$/) || 'Error';
+    const errorLine = extractSafeErrorLine(err);
+    logger.warn(
+      { namespace, purpose: scopedPurpose, key, errorName, errorLine },
+      '[gemini.client] Daily budget check exception',
+    );
+    return {
+      allowed: false,
+      reason: 'budget_check_error',
+      errorName,
+      errorLine,
+      budgetCheckAttempts: 1,
+    };
   }
 }
 
 /**
- * Record distinct fallback event counters (app budget vs Google daily 429 vs Google RPM 429) and structured logs.
+ * Atomic Mongo Daily Budget Consumption (boolean wrapper kept for backwards compatibility)
+ * @param {string} purpose - 'triage' | 'intake_summary' | 'receptionist' | 'embedding'
+ * @param {number} maxDailyBudget
+ * @returns {Promise<boolean>} - true if under budget and incremented; false if budget exceeded or DB error
  */
-async function recordFallbackEvent({ purpose, source, retryAfterText = null, model = null } = {}) {
+async function consumeDailyBudget(purpose, maxDailyBudget) {
+  const res = await consumeDailyBudgetWithStatus(purpose, maxDailyBudget);
+  return Boolean(res.allowed);
+}
+
+/**
+ * Record distinct fallback event counters (app budget vs budget check infra error vs Google daily 429 vs Google RPM 429) and structured logs.
+ */
+async function recordFallbackEvent({
+  purpose,
+  source,
+  retryAfterText = null,
+  model = null,
+  errorName = null,
+  errorLine = null,
+  budgetCheckAttempts = null,
+} = {}) {
   const todayStr = getClinicTodayKey();
   const { namespace, scopedPurpose, key } = resolveScopedUsageKey(purpose, todayStr);
 
@@ -594,6 +643,23 @@ async function recordFallbackEvent({ purpose, source, retryAfterText = null, mod
       },
       '[gemini.client] App daily AI budget exhausted (fallback_budget)',
     );
+  } else if (source === 'fallback_budget_check_error') {
+    logger.warn(
+      {
+        event: 'AI_BUDGET_CHECK_ERROR',
+        namespace,
+        purpose: scopedPurpose,
+        key,
+        todayStr,
+        model,
+        errorName: sanitizeSafeToken(errorName, /^[A-Za-z0-9_]{1,64}$/) || 'Error',
+        errorLine: errorLine || 'unknown',
+        ...(Number.isFinite(Number(budgetCheckAttempts)) ? { budgetCheckAttempts: Number(budgetCheckAttempts) } : {}),
+      },
+      '[gemini.client] Daily AI budget check failed due to DB/infrastructure error (fallback_budget_check_error)',
+    );
+    // Do NOT increment budgetRejectedCount or write back to MongoDB after a DB failure
+    return;
   } else if (source === 'fallback_quota_daily') {
     logger.warn(
       {
@@ -725,21 +791,42 @@ async function executeModelCandidates({
     const requestBody = buildRequestBody(model);
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-    const budgetOk = await consumeDailyBudget(purpose, maxBudget);
-    if (!budgetOk) {
-      await recordFallbackEvent({ purpose, source: 'fallback_budget', model });
+    const budgetRes = await consumeDailyBudgetWithStatus(purpose, maxBudget);
+    if (!budgetRes.allowed) {
+      const isCheckErr = budgetRes.reason === 'budget_check_error';
+      const budgetSource = isCheckErr ? 'fallback_budget_check_error' : 'fallback_budget';
+      const budgetKind = isCheckErr ? 'budget_check_error' : 'budget';
+      await recordFallbackEvent({
+        purpose,
+        source: budgetSource,
+        model,
+        ...(isCheckErr
+          ? {
+              errorName: budgetRes.errorName,
+              errorLine: budgetRes.errorLine,
+              budgetCheckAttempts: budgetRes.budgetCheckAttempts,
+            }
+          : {}),
+      });
       return {
         ok: false,
-        source: 'fallback_budget',
+        source: budgetSource,
         failureDetail: normalizeFailureDetail(
           {
-            kind: 'budget',
-            source: 'fallback_budget',
+            kind: budgetKind,
+            source: budgetSource,
             model,
             attempts: httpCalls,
             attemptLatenciesMs,
+            ...(isCheckErr
+              ? {
+                  errorName: budgetRes.errorName,
+                  errorLine: budgetRes.errorLine,
+                  budgetCheckAttempts: budgetRes.budgetCheckAttempts,
+                }
+              : {}),
           },
-          { source: 'fallback_budget' },
+          { source: budgetSource },
         ),
         llmCalls: httpCalls,
         attemptLatenciesMs,
@@ -786,15 +873,42 @@ async function executeModelCandidates({
       if (res.status === 400 && typeof handle400Fallback === 'function') {
         const fbReq = handle400Fallback(requestBody, errTxt);
         if (fbReq) {
-          const fbBudgetOk = await consumeDailyBudget(purpose, maxBudget);
-          if (!fbBudgetOk) {
-            await recordFallbackEvent({ purpose, source: 'fallback_budget', model });
+          const fbBudgetRes = await consumeDailyBudgetWithStatus(purpose, maxBudget);
+          if (!fbBudgetRes.allowed) {
+            const isCheckErr = fbBudgetRes.reason === 'budget_check_error';
+            const budgetSource = isCheckErr ? 'fallback_budget_check_error' : 'fallback_budget';
+            const budgetKind = isCheckErr ? 'budget_check_error' : 'budget';
+            await recordFallbackEvent({
+              purpose,
+              source: budgetSource,
+              model,
+              ...(isCheckErr
+                ? {
+                    errorName: fbBudgetRes.errorName,
+                    errorLine: fbBudgetRes.errorLine,
+                    budgetCheckAttempts: fbBudgetRes.budgetCheckAttempts,
+                  }
+                : {}),
+            });
             return {
               ok: false,
-              source: 'fallback_budget',
+              source: budgetSource,
               failureDetail: normalizeFailureDetail(
-                { kind: 'budget', source: 'fallback_budget', model, attempts: httpCalls, attemptLatenciesMs },
-                { source: 'fallback_budget' },
+                {
+                  kind: budgetKind,
+                  source: budgetSource,
+                  model,
+                  attempts: httpCalls,
+                  attemptLatenciesMs,
+                  ...(isCheckErr
+                    ? {
+                        errorName: fbBudgetRes.errorName,
+                        errorLine: fbBudgetRes.errorLine,
+                        budgetCheckAttempts: fbBudgetRes.budgetCheckAttempts,
+                      }
+                    : {}),
+                },
+                { source: budgetSource },
               ),
               llmCalls: httpCalls,
               attemptLatenciesMs,
@@ -1155,7 +1269,7 @@ async function generateStructuredWithOutcome({
   }
 
   lastStepsByPurpose[purpose] = outcome.llmCalls > 0 ? 1 : 0;
-  if (outcome.source !== 'fallback_budget') {
+  if (!['fallback_budget', 'fallback_budget_check_error'].includes(outcome.source)) {
     recordFailure(purpose);
   }
   setLastFailure(purpose, outcome.source, outcome.failureDetail?.retryAfterText || null, outcome.failureDetail);
@@ -1386,7 +1500,7 @@ async function generateWithTools({
       }
 
       lastStepsByPurpose[purpose] = step + (Number(stepOutcome.llmCalls || 0) > 0 ? 1 : 0);
-      if (stepOutcome.source !== 'fallback_budget') {
+      if (!['fallback_budget', 'fallback_budget_check_error'].includes(stepOutcome.source)) {
         recordFailure(purpose);
       }
       const fullDetail = normalizeFailureDetail(
@@ -1653,11 +1767,36 @@ async function embedTextContent({ text, taskType = 'SEMANTIC_SIMILARITY', timeou
     return { ok: false, vector: null, model: null, source: modelSrc };
   }
 
-  const budgetOk = await consumeDailyBudget(purpose, configService.embeddingDailyBudget);
-  if (!budgetOk) {
-    setLastFailure(purpose, 'fallback_budget', null, { kind: 'budget', model: modelInfo.model, attempts: 0 });
-    await recordFallbackEvent({ purpose, source: 'fallback_budget', model: modelInfo.model });
-    return { ok: false, vector: null, model: modelInfo.model, source: 'fallback_budget' };
+  const budgetRes = await consumeDailyBudgetWithStatus(purpose, configService.embeddingDailyBudget);
+  if (!budgetRes.allowed) {
+    const isCheckErr = budgetRes.reason === 'budget_check_error';
+    const budgetSource = isCheckErr ? 'fallback_budget_check_error' : 'fallback_budget';
+    const budgetKind = isCheckErr ? 'budget_check_error' : 'budget';
+    setLastFailure(purpose, budgetSource, null, {
+      kind: budgetKind,
+      model: modelInfo.model,
+      attempts: 0,
+      ...(isCheckErr
+        ? {
+            errorName: budgetRes.errorName,
+            errorLine: budgetRes.errorLine,
+            budgetCheckAttempts: budgetRes.budgetCheckAttempts,
+          }
+        : {}),
+    });
+    await recordFallbackEvent({
+      purpose,
+      source: budgetSource,
+      model: modelInfo.model,
+      ...(isCheckErr
+        ? {
+            errorName: budgetRes.errorName,
+            errorLine: budgetRes.errorLine,
+            budgetCheckAttempts: budgetRes.budgetCheckAttempts,
+          }
+        : {}),
+    });
+    return { ok: false, vector: null, model: modelInfo.model, source: budgetSource };
   }
 
   const cleanText = String(text || '').trim().slice(0, 1000);
@@ -1748,6 +1887,7 @@ module.exports = {
   embedTextContent,
   resetModelsCache,
   consumeDailyBudget,
+  consumeDailyBudgetWithStatus,
   recordFallbackEvent,
   circuitBreakers,
   setTestToolRunner,

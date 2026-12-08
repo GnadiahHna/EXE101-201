@@ -83,6 +83,7 @@ const RESTRICTED_MODE_NOTICE =
 
 function classifyFallbackCategory(source) {
   if (source === 'fallback_budget') return 'app_budget_exhausted';
+  if (source === 'fallback_budget_check_error') return 'budget_check_error';
   if (source === 'fallback_quota_daily') return 'google_daily_quota_exhausted';
   if (source === 'fallback_quota_rpm') return 'google_rpm_rate_limited';
   if (source === 'fallback_unavailable') return 'google_upstream_unavailable';
@@ -124,6 +125,7 @@ function attachChatMeta(
 
   const fallbackCategory = classifyFallbackCategory(source);
   const isAppBudgetExhausted = source === 'fallback_budget';
+  const isBudgetCheckError = source === 'fallback_budget_check_error';
   const isGoogleDailyQuotaExhausted = source === 'fallback_quota_daily';
   const restrictedMode = layer === 'FALLBACK_RULE' || Boolean(fallbackCategory);
   const normalizedFailure =
@@ -142,6 +144,7 @@ function attachChatMeta(
     restrictedMode,
     ...(fallbackCategory ? { fallbackCategory } : {}),
     isAppBudgetExhausted,
+    isBudgetCheckError,
     isGoogleDailyQuotaExhausted,
     ...(quotaRetryAfterText ? { quotaRetryAfterText } : {}),
     ...(normalizedFailure ? { failureDetail: normalizedFailure } : {}),
@@ -490,6 +493,7 @@ async function runDeterministicFallback({
     'fallback_quota_daily',
     'fallback_quota_rpm',
     'fallback_budget',
+    'fallback_budget_check_error',
     'fallback_circuit',
     'fallback_unavailable',
   ].includes(fallbackSource);
@@ -1786,15 +1790,17 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
     finalAnswer = `${finalAnswer}\n\n${SERVER_MIXED_OFFTOPIC_SUFFIX}`;
   }
 
-  // Fallback restricted-mode notice on non-trivial IN_SCOPE fallback replies AND any timeout fallback
+  // Fallback restricted-mode notice on non-trivial IN_SCOPE fallback replies AND timeout/budget-check-error fallbacks
   const isFallbackReply = responseLayer === 'FALLBACK_RULE' || String(responseSource || '').startsWith('fallback_');
-  const isTimeoutFallback =
-    isFallbackReply && responseSource === 'fallback_network' && runtimeFailureDetail?.kind === 'timeout';
+  const isTimeoutOrInfraFallback =
+    isFallbackReply &&
+    ((responseSource === 'fallback_network' && runtimeFailureDetail?.kind === 'timeout') ||
+      responseSource === 'fallback_budget_check_error');
   const shouldIncludeRestrictedNotice =
     isFallbackReply &&
     finalAnswer &&
     !finalAnswer.includes('chế độ hạn chế') &&
-    ((isTimeoutFallback && !['greeting', 'thanks', 'emergency_triage', 'guardrail_rejection', 'out_of_scope'].includes(finalIntent)) ||
+    ((isTimeoutOrInfraFallback && !['greeting', 'thanks', 'emergency_triage', 'guardrail_rejection', 'out_of_scope'].includes(finalIntent)) ||
       (finalScope === 'IN_SCOPE' &&
         !['greeting', 'thanks', 'ai_overloaded', 'emergency_triage', 'clarify_scope'].includes(finalIntent) &&
         !finalAnswer.includes('đang quá tải')));

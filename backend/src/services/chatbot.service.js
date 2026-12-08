@@ -674,7 +674,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
   if (!finalResponse) {
     responseLayer = 'FALLBACK_RULE';
     const fallbackMatch = ruleBasedDynamicFallback(normText, activeSpecialties);
-    const isQuotaOrBudgetOverload = ['fallback_quota_daily', 'fallback_quota_rpm', 'fallback_budget', 'fallback_circuit', 'fallback_unavailable'].includes(llmSource);
+    const isQuotaOrBudgetOverload = ['fallback_quota_daily', 'fallback_quota_rpm', 'fallback_budget', 'fallback_budget_check_error', 'fallback_circuit', 'fallback_unavailable'].includes(llmSource);
 
     if (fallbackMatch?.isUnavailable) {
       return withScopeMeta(buildSpecialtyNotAvailableResponse(activeSpecialties), 'FALLBACK_RULE', llmSource, llmModel, {

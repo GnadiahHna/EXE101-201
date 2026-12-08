@@ -492,6 +492,11 @@ function buildFallbackActionHints(fallbackCases = []) {
       );
     } else if (src === 'fallback_budget') {
       addHint(src, 'Cạn ngân sách AI nội bộ (namespace eval): tăng AI_EVAL_DAILY_BUDGET hoặc chạy `npm run ai-usage:reset-today`.');
+    } else if (src === 'fallback_budget_check_error' || fd.kind === 'budget_check_error') {
+      addHint(
+        'fallback_budget_check_error',
+        `Lỗi hạ tầng khi kiểm tra ngân sách AI (${fd.errorName || 'DbError'}): kiểm tra dịch vụ MongoDB đang chạy ổn định và máy không ở chế độ ngủ/tiết kiệm điện, sau đó chạy lại với --resume.`,
+      );
     } else if (src === 'fallback_circuit') {
       addHint(src, 'Circuit breaker đang mở do lỗi liên tiếp trước đó: xem failureDetail của ca lỗi trước, xử lý nguyên nhân rồi đợi hồi mạch.');
     }
@@ -1750,7 +1755,11 @@ async function evaluateScopeDataset({
     }
     if (summary.fallbackCount > 0) {
       const kindDisplay = Object.entries(summary.failureSummaryByKind || {}).map(([k, count]) =>
-        k === 'app_exception' ? `Ngoại lệ ứng dụng (${k})=${count}` : `Google/Mạng (${k})=${count}`,
+        k === 'app_exception'
+          ? `Ngoại lệ ứng dụng (${k})=${count}`
+          : k === 'budget_check_error'
+            ? `Lỗi kiểm tra ngân sách/DB (${k})=${count}`
+            : `Google/Mạng (${k})=${count}`,
       );
       out.log(`- Fallback Failures by Kind: ${kindDisplay.join(', ') || 'none'}`);
       out.log(`- Fallback Failures by Source: ${JSON.stringify(summary.failureSummaryBySource || {})}`);
