@@ -200,6 +200,48 @@ function validateGroundedResponse(answerText, { activeSpecialties = [], evidence
   return { valid: true, reason: null, missingFacts: [] };
 }
 
+const INTENT_TO_CLINIC_TOPIC = {
+  clinic_hours: 'HOURS',
+  clinic_address: 'ADDRESS',
+  clinic_pricing: 'PRICING',
+  clinic_voucher: 'VOUCHERS',
+  clinic_booking_guide: 'BOOKING_GUIDE',
+  clinic_specialties: 'SPECIALTIES',
+  human_request: 'HOTLINE',
+};
+
+/**
+ * Determine which structured clinicInfo fields should be rendered strictly from tool arguments
+ * (`get_clinic_info({ topic })`) and `final_answer.intent` — NEVER from keyword lists.
+ */
+function resolveClinicInfoRenderTopics({ clinicInfo = null, intent = null, explicitClinicTopics = [] } = {}) {
+  const explicitSet = new Set();
+  for (const t of Array.isArray(explicitClinicTopics) ? explicitClinicTopics : []) {
+    const up = String(t || '').toUpperCase().trim();
+    if (up && up !== 'ALL') explicitSet.add(up);
+  }
+  if (explicitSet.size === 0 && Array.isArray(clinicInfo?.topics)) {
+    for (const t of clinicInfo.topics) {
+      const up = String(t || '').toUpperCase().trim();
+      if (up && up !== 'ALL') explicitSet.add(up);
+    }
+  }
+  if (explicitSet.size === 0 && clinicInfo?.topic) {
+    const up = String(clinicInfo.topic).toUpperCase().trim();
+    if (up && up !== 'ALL') explicitSet.add(up);
+  }
+  if (explicitSet.size > 0) {
+    return explicitSet;
+  }
+
+  const intentTopic = intent ? INTENT_TO_CLINIC_TOPIC[intent] || null : null;
+  if (intentTopic) {
+    return new Set([intentTopic]);
+  }
+
+  return new Set(['ALL']);
+}
+
 /**
  * Deterministic server-generated fallback response built strictly from structured tool results
  * when LLM hallucinates numbers, violates safety rules, or exhausts step budget after calling tools.
@@ -211,6 +253,9 @@ function buildStructuredFallbackAnswer({
   appointments = [],
   appointmentsChecked = false,
   clinicInfo = null,
+  explicitClinicTopics = [],
+  kbSearchCalled = false,
+  kbSearchFound = false,
   pendingAction = null,
   handoffTicket = null,
   suggestedSpecialty = null,
@@ -310,7 +355,13 @@ function buildStructuredFallbackAnswer({
     }
   }
 
-  if (intent === 'clinic_booking_guide' || clinicInfo?.topic === 'BOOKING_GUIDE') {
+  const renderTopics = clinicInfo
+    ? resolveClinicInfoRenderTopics({ clinicInfo, intent, explicitClinicTopics })
+    : new Set();
+  const isAllTopic = renderTopics.has('ALL');
+  const isUncoveredKbMiss = Boolean(kbSearchCalled && !kbSearchFound && isAllTopic);
+
+  if (intent === 'clinic_booking_guide' || renderTopics.has('BOOKING_GUIDE')) {
     const fallbackGuide = getBookingGuideData();
     const steps =
       Array.isArray(clinicInfo?.bookingSteps) && clinicInfo.bookingSteps.length > 0
@@ -326,36 +377,50 @@ function buildStructuredFallbackAnswer({
     );
   }
 
-  if (Array.isArray(specialtiesList) && specialtiesList.length > 0) {
-    const specLines = specialtiesList.map((s) => `- **${s.name}**: ${s.description || 'Khám chuyên khoa'}`);
+  const effectiveSpecialties =
+    Array.isArray(specialtiesList) && specialtiesList.length > 0
+      ? specialtiesList
+      : renderTopics.has('SPECIALTIES') && Array.isArray(clinicInfo?.specialties) && clinicInfo.specialties.length > 0
+        ? clinicInfo.specialties
+        : null;
+
+  if (effectiveSpecialties) {
+    const specLines = effectiveSpecialties.map((s) => `- **${s.name}**: ${s.description || 'Khám chuyên khoa'}`);
     parts.push(`Các chuyên khoa đang phục vụ tại phòng khám:\n\n${specLines.join('\n')}`);
   }
 
-  if (
-    clinicInfo &&
-    (parts.length === 0 ||
-      (requestedDateExhausted && slotOptions.length === 0) ||
-      ['PRICING', 'VOUCHERS', 'HOURS', 'ADDRESS'].includes(clinicInfo.topic))
-  ) {
+  const shouldRenderClinicInfoBlock =
+    Boolean(clinicInfo) &&
+    !isUncoveredKbMiss &&
+    ((!isAllTopic && renderTopics.size > 0) ||
+      (isAllTopic && (parts.length === 0 || (requestedDateExhausted && slotOptions.length === 0))));
+
+  if (shouldRenderClinicInfoBlock) {
     const infoLines = [];
-    if (clinicInfo.feeRange) {
+    if ((renderTopics.has('PRICING') || isAllTopic) && clinicInfo.feeRange) {
       const pricingLines = formatClinicPricingBlock(clinicInfo, {
         requestedSpecialtyId,
         requestedSpecialtyName,
       });
       infoLines.push(...pricingLines);
     }
-    if (['HOURS', 'ALL'].includes(clinicInfo.topic) || parts.length === 0) {
+    if ((renderTopics.has('HOURS') || isAllTopic) && clinicInfo.clinicOpenHours) {
       infoLines.push(`- Giờ làm việc: ${clinicInfo.clinicOpenHours}`);
     }
-    if (['ADDRESS', 'ALL'].includes(clinicInfo.topic) || parts.length === 0) {
-      infoLines.push(`- Địa chỉ: ${clinicInfo.clinicAddress}`);
-      infoLines.push(`- Hotline: ${clinicInfo.clinicHotline}`);
-      if (clinicInfo.parkingInfo && (clinicInfo.topic === 'ADDRESS' || parts.length === 0)) {
+    if (renderTopics.has('ADDRESS') || isAllTopic) {
+      if (clinicInfo.clinicAddress) {
+        infoLines.push(`- Địa chỉ: ${clinicInfo.clinicAddress}`);
+      }
+      if (clinicInfo.clinicHotline) {
+        infoLines.push(`- Hotline: ${clinicInfo.clinicHotline}`);
+      }
+      if (clinicInfo.parkingInfo) {
         infoLines.push(`- Khu vực đỗ xe: ${clinicInfo.parkingInfo}`);
       }
+    } else if (renderTopics.has('HOTLINE') && clinicInfo.clinicHotline) {
+      infoLines.push(`- Hotline: ${clinicInfo.clinicHotline}`);
     }
-    if (Array.isArray(clinicInfo.activeVouchers)) {
+    if ((renderTopics.has('VOUCHERS') || isAllTopic) && Array.isArray(clinicInfo.activeVouchers)) {
       if (clinicInfo.activeVouchers.length > 0) {
         const vLines = clinicInfo.activeVouchers
           .slice(0, 3)
@@ -366,6 +431,12 @@ function buildStructuredFallbackAnswer({
         infoLines.push('- Hiện tại phòng khám chưa có mã ưu đãi/voucher công khai nào đang áp dụng.');
       }
     }
+    if (renderTopics.has('DOCTORS') && Array.isArray(clinicInfo.doctors) && clinicInfo.doctors.length > 0) {
+      const docLines = clinicInfo.doctors
+        .slice(0, 6)
+        .map((d) => `- ${d.name}${d.specialtyName ? ` (${d.specialtyName})` : ''}`);
+      infoLines.push(...docLines);
+    }
     if (infoLines.length > 0) {
       parts.unshift(`**${clinicInfo.clinicName}**\n${infoLines.join('\n')}`);
     }
@@ -375,10 +446,13 @@ function buildStructuredFallbackAnswer({
     return parts.join('\n\n');
   }
 
-  return 'Mình chưa có thông tin chính xác cho câu hỏi này từ dữ liệu hiện tại của phòng khám. Bạn có muốn mình chuyển yêu cầu này tới lễ tân để hỗ trợ chính xác hơn không?';
+  const hotline = configService.clinicHotline || '1900 6868';
+  return `Mình chưa có thông tin chính xác về mục này. Bạn có thể chọn **Chuyển cho lễ tân** hoặc liên hệ hotline **${hotline}** để được hỗ trợ trực tiếp nhé.`;
 }
 
 module.exports = {
+  INTENT_TO_CLINIC_TOPIC,
+  resolveClinicInfoRenderTopics,
   extractQuantitativeTokens,
   buildEvidenceFactBank,
   validateGroundedResponse,

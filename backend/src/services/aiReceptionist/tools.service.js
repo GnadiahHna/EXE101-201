@@ -291,6 +291,78 @@ function wrapToolData(toolName, payload) {
   };
 }
 
+function scopeClinicInfoSnapshotForTool(info, normalizedTopic = 'ALL') {
+  if (!info || typeof info !== 'object') return info;
+  const topic = String(normalizedTopic || info.topic || 'ALL').toUpperCase();
+  if (topic === 'HOURS') {
+    return {
+      topic,
+      clinicName: info.clinicName,
+      clinicOpenHours: info.clinicOpenHours,
+      checkinEarlyMinutes: info.checkinEarlyMinutes,
+      clinicHotline: info.clinicHotline,
+    };
+  }
+  if (topic === 'ADDRESS') {
+    return {
+      topic,
+      clinicName: info.clinicName,
+      clinicAddress: info.clinicAddress,
+      clinicHotline: info.clinicHotline,
+      parkingInfo: info.parkingInfo,
+    };
+  }
+  if (topic === 'PRICING') {
+    return {
+      topic,
+      clinicName: info.clinicName,
+      clinicHotline: info.clinicHotline,
+      ...(info.feeRange ? { feeRange: info.feeRange } : {}),
+      ...(Array.isArray(info.doctors) ? { doctors: info.doctors } : {}),
+      ...(Array.isArray(info.bySpecialty) ? { bySpecialty: info.bySpecialty } : {}),
+    };
+  }
+  if (topic === 'VOUCHERS') {
+    return {
+      topic,
+      clinicName: info.clinicName,
+      ...(Array.isArray(info.activeVouchers) ? { activeVouchers: info.activeVouchers } : {}),
+    };
+  }
+  if (topic === 'BOOKING_GUIDE') {
+    return {
+      topic,
+      clinicName: info.clinicName,
+      bookingSteps: info.bookingSteps,
+      paymentMethods: info.paymentMethods,
+      bookingGuideSource: info.bookingGuideSource,
+      ...(info.bookingGuideKbId !== undefined ? { bookingGuideKbId: info.bookingGuideKbId } : {}),
+      cancelMinHours: info.cancelMinHours,
+      maxPatientReschedules: info.maxPatientReschedules,
+      cancelLockThreshold: info.cancelLockThreshold,
+      bookingLockDurationHours: info.bookingLockDurationHours,
+      paymentPendingTtlMinutes: info.paymentPendingTtlMinutes,
+    };
+  }
+  if (topic === 'SPECIALTIES') {
+    return {
+      topic,
+      clinicName: info.clinicName,
+      ...(Array.isArray(info.specialties) ? { specialties: info.specialties } : {}),
+    };
+  }
+  if (topic === 'DOCTORS') {
+    return {
+      topic,
+      clinicName: info.clinicName,
+      ...(Array.isArray(info.doctors) ? { doctors: info.doctors } : {}),
+      ...(Array.isArray(info.bySpecialty) ? { bySpecialty: info.bySpecialty } : {}),
+      ...(Array.isArray(info.specialties) ? { specialties: info.specialties } : {}),
+    };
+  }
+  return info;
+}
+
 /**
  * Create a scoped tool executor bound to the authenticated Principal (from JWT) and server ChatSession.
  */
@@ -314,6 +386,18 @@ function createToolExecutor({
   }
   if (!Array.isArray(collector.kbIds)) {
     collector.kbIds = [];
+  }
+  if (!Array.isArray(collector.clinicInfoTopics)) {
+    collector.clinicInfoTopics = [];
+  }
+  if (!Array.isArray(collector.explicitClinicTopics)) {
+    collector.explicitClinicTopics = [];
+  }
+  if (typeof collector.kbSearchCalled !== 'boolean') {
+    collector.kbSearchCalled = false;
+  }
+  if (typeof collector.kbSearchFound !== 'boolean') {
+    collector.kbSearchFound = false;
   }
 
   return async function executeTool(toolName, rawArgs = {}) {
@@ -798,6 +882,7 @@ function createToolExecutor({
 
     // 5. search_knowledge (read + anonymous unanswered tracking)
     if (toolName === 'search_knowledge') {
+      collector.kbSearchCalled = true;
       const results = await knowledgeService.searchKnowledge({
         query: args.query,
         specialtyId: args.specialtyId || null,
@@ -805,6 +890,7 @@ function createToolExecutor({
       });
 
       if (results.length > 0) {
+        collector.kbSearchFound = true;
         session.consecutiveKbMisses = 0;
         collector.kbResults.push(...results);
         collector.evidence.push(...results);
@@ -856,10 +942,31 @@ function createToolExecutor({
 
     // 6. get_clinic_info (read — reuses structured data from chatbotOps)
     if (toolName === 'get_clinic_info') {
-      const info = await getClinicStructuredSnapshot({ topic: args.topic || 'ALL' });
-      collector.clinicInfo = info;
-      collector.evidence.push(info);
-      return wrapToolData(toolName, info);
+      const normalizedTopic = args.topic ? String(args.topic).toUpperCase() : 'ALL';
+      const isExplicitSpecific = Boolean(args.topic && normalizedTopic !== 'ALL');
+      const info = await getClinicStructuredSnapshot({ topic: normalizedTopic });
+      const scopedInfo = scopeClinicInfoSnapshotForTool(info, normalizedTopic);
+
+      collector.clinicInfoTopics.push(normalizedTopic);
+      if (isExplicitSpecific && !collector.explicitClinicTopics.includes(normalizedTopic)) {
+        collector.explicitClinicTopics.push(normalizedTopic);
+      }
+      if (collector.clinicInfo) {
+        collector.clinicInfo = {
+          ...collector.clinicInfo,
+          ...info,
+          topic: collector.explicitClinicTopics.length === 1 ? collector.explicitClinicTopics[0] : normalizedTopic,
+          topics: [...collector.explicitClinicTopics],
+        };
+      } else {
+        collector.clinicInfo = {
+          ...info,
+          topic: normalizedTopic,
+          topics: [...collector.explicitClinicTopics],
+        };
+      }
+      collector.evidence.push(scopedInfo);
+      return wrapToolData(toolName, scopedInfo);
     }
 
     // 7. handoff_to_receptionist (write)
@@ -902,5 +1009,6 @@ module.exports = {
   TOOL_SCHEMAS,
   GEMINI_FUNCTION_DECLARATIONS,
   buildGeminiFunctionDeclarations,
+  scopeClinicInfoSnapshotForTool,
   createToolExecutor,
 };

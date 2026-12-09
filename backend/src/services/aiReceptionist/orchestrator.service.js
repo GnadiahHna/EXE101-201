@@ -20,7 +20,11 @@ const logger = require('../../utils/logger');
 
 const sessionService = require('./session.service');
 const { buildGeminiFunctionDeclarations, createToolExecutor } = require('./tools.service');
-const { validateGroundedResponse, buildStructuredFallbackAnswer } = require('./groundingValidator.service');
+const {
+  INTENT_TO_CLINIC_TOPIC,
+  validateGroundedResponse,
+  buildStructuredFallbackAnswer,
+} = require('./groundingValidator.service');
 const { selectSemanticExamplesAndHints } = require('./semanticRouter.service');
 const { applySymptomSafetyWarnings } = require('./safetyNotice.service');
 const {
@@ -445,6 +449,70 @@ function inferBusinessIntentFromCollector(collector, rawInput = '') {
   return null;
 }
 
+const CLINIC_INFO_TOPIC_CHECK_INTENTS = new Set([
+  'clinic_info',
+  'clinic_hours',
+  'clinic_address',
+  'clinic_pricing',
+  'clinic_voucher',
+  'clinic_specialties',
+  'clinic_booking_guide',
+  'booking_help',
+]);
+
+/**
+ * Determine whether executed tools actually cover the requested clinic topic, strictly from
+ * tool arguments & tool results (NEVER from a keyword list).
+ */
+function hasToolCoverageForClinicTopic(collector, finalIntent) {
+  if (!collector) return false;
+  if (collector.kbSearchFound || (Array.isArray(collector.kbResults) && collector.kbResults.length > 0)) {
+    return true;
+  }
+  if (collector.pendingAction || collector.handoffTicket || collector.suggestedSpecialty) {
+    return true;
+  }
+  if (
+    (Array.isArray(collector.slotOptions) && collector.slotOptions.length > 0) ||
+    Boolean(collector.requestedDateExhausted)
+  ) {
+    return true;
+  }
+  if (Array.isArray(collector.specialtiesList) && collector.specialtiesList.length > 0) {
+    return true;
+  }
+  if (Array.isArray(collector.appointments) && collector.appointments.length > 0) {
+    return true;
+  }
+
+  const explicitTopics = new Set(Array.isArray(collector.explicitClinicTopics) ? collector.explicitClinicTopics : []);
+  const expectedTopic = INTENT_TO_CLINIC_TOPIC[finalIntent] || null;
+  if (expectedTopic) {
+    return explicitTopics.has(expectedTopic);
+  }
+
+  if (
+    explicitTopics.has('DOCTORS') &&
+    Array.isArray(collector.clinicInfo?.doctors) &&
+    collector.clinicInfo.doctors.length > 0
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * True when a clinic-info/booking intent ran `search_knowledge` with `found: false`
+ * and NO other tool covered the asked topic (so server must return the uncertain-topic
+ * payload with hotline + handoff CTA instead of dumping a generic clinic info block).
+ */
+function isMissingClinicTopicData(collector, finalIntent) {
+  if (!CLINIC_INFO_TOPIC_CHECK_INTENTS.has(finalIntent)) return false;
+  if (!collector?.kbSearchCalled || collector.kbSearchFound) return false;
+  return !hasToolCoverageForClinicTopic(collector, finalIntent);
+}
+
 /**
  * Shared structured response builder preserving friendly clinic dates, specialty context,
  * and next-day suggestions from tool outputs.
@@ -457,6 +525,9 @@ function buildStructuredAnswerFromCollector(collector, finalIntent, { appointmen
     appointments: collector.appointments,
     appointmentsChecked,
     clinicInfo: collector.clinicInfo,
+    explicitClinicTopics: collector.explicitClinicTopics,
+    kbSearchCalled: collector.kbSearchCalled,
+    kbSearchFound: collector.kbSearchFound,
     pendingAction: collector.pendingAction,
     handoffTicket: collector.handoffTicket,
     suggestedSpecialty: collector.suggestedSpecialty,
@@ -880,11 +951,13 @@ async function runDeterministicFallback({
   }
 
   if (layer1.subIntent === 'clinic_info') {
+    const uncertain = buildServerUncertainClinicPayload();
     return {
       intent: 'knowledge_base',
       scope: 'IN_SCOPE',
-      answer: buildStructuredFallbackAnswer({ kbResults: [], clinicInfo: null }),
-      quickReplies: CONTEXTUAL_QUICK_REPLIES,
+      answer: uncertain.answer,
+      quickReplies: uncertain.quickReplies,
+      actions: uncertain.actions,
     };
   }
 
@@ -931,6 +1004,15 @@ async function buildMixedServerPayload({ collector, finalIntent, isAuthenticated
         pendingAction: collector.pendingAction,
         handoffTicket: collector.handoffTicket,
       }),
+    };
+  }
+
+  if (isMissingClinicTopicData(collector, finalIntent)) {
+    const uncertain = buildServerUncertainClinicPayload();
+    return {
+      answer: uncertain.answer,
+      quickReplies: uncertain.quickReplies,
+      actions: uncertain.actions,
     };
   }
 
@@ -1126,7 +1208,11 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
     appointments: [],
     slotOptions: [],
     kbResults: [],
+    kbSearchCalled: false,
+    kbSearchFound: false,
     clinicInfo: null,
+    clinicInfoTopics: [],
+    explicitClinicTopics: [],
     specialtiesList: null,
     suggestedSpecialty: null,
     requestedDateExhausted: null,
@@ -1516,10 +1602,24 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
 
     let uncertainClinicFallback = false;
 
+    // Missing clinic-topic guard: if `search_knowledge` already returned `found: false` and
+    // no other tool covered the asked topic, immediately return the server uncertain-topic template
+    // (hotline + handoff CTA) instead of running recovery `ALL` fetch or dumping generic clinic info.
+    if (!serverEnforcedSlotAnswer && isMissingClinicTopicData(collector, finalIntent)) {
+      uncertainClinicFallback = true;
+      const uncertain = buildServerUncertainClinicPayload();
+      finalAnswer = uncertain.answer;
+      customQuickReplies = uncertain.quickReplies;
+      customActions = uncertain.actions;
+      groundingFallback = true;
+      groundingReason = 'MISSING_TOPIC_DATA';
+      responseSource = 'grounding_template';
+    }
+
     // For clinic info / booking / appointment intents, require non-empty verified sources;
     // otherwise server fetches data (`get_clinic_info` + `search_knowledge` [+ `get_my_appointments`])
     // and requests 1 rewrite (or uses safe "chưa có thông tin chính xác" template).
-    if (!serverEnforcedSlotAnswer && SOURCE_REQUIRED_INTENTS.has(finalIntent) && verifiedSources.length === 0) {
+    if (!uncertainClinicFallback && !serverEnforcedSlotAnswer && SOURCE_REQUIRED_INTENTS.has(finalIntent) && verifiedSources.length === 0) {
       const preRecoveryAnswer = String(finalData.answer || '').trim();
       let hadValidRewrite = false;
       if (!collector.toolNamesUsed.includes('get_clinic_info')) {
@@ -1624,6 +1724,17 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
       }
     }
 
+    if (!uncertainClinicFallback && !serverEnforcedSlotAnswer && isMissingClinicTopicData(collector, finalIntent)) {
+      uncertainClinicFallback = true;
+      const uncertain = buildServerUncertainClinicPayload();
+      finalAnswer = uncertain.answer;
+      customQuickReplies = uncertain.quickReplies;
+      customActions = uncertain.actions;
+      groundingFallback = true;
+      groundingReason = 'MISSING_TOPIC_DATA';
+      responseSource = 'grounding_template';
+    }
+
     if (!uncertainClinicFallback && !serverEnforcedSlotAnswer) {
       if (collector.clinicInfo?.feeRange && !collector.requestedSpecialtyId) {
         const pricingSpec = matchActiveSpecialtyFromQuery(redactedInput, activeSpecialties, { allowOpsModifiers: true });
@@ -1713,10 +1824,16 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
       };
     }
     groundingFallback = !llmRes?.budgetExhausted;
-    finalAnswer =
-      finalScope === 'UNCLEAR'
-        ? buildClarifyPayload().answer
-        : buildStructuredAnswerFromCollector(collector, finalIntent, { now, timeZone: tz });
+    if (finalScope === 'UNCLEAR') {
+      finalAnswer = buildClarifyPayload().answer;
+    } else if (isMissingClinicTopicData(collector, finalIntent)) {
+      const uncertain = buildServerUncertainClinicPayload();
+      finalAnswer = uncertain.answer;
+      customQuickReplies = uncertain.quickReplies;
+      customActions = uncertain.actions;
+    } else {
+      finalAnswer = buildStructuredAnswerFromCollector(collector, finalIntent, { now, timeZone: tz });
+    }
   } else {
     // (5) Fallback ONLY when LLM unavailable / disabled / no key / quota / circuit breaker
     responseLayer = 'FALLBACK_RULE';
@@ -1972,4 +2089,6 @@ module.exports = {
   buildReceptionistSystemInstruction,
   buildCoreFinalAnswerFewShots,
   CORE_FINAL_ANSWER_FEW_SHOTS,
+  hasToolCoverageForClinicTopic,
+  isMissingClinicTopicData,
 };
