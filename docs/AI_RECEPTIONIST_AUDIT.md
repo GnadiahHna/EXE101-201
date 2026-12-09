@@ -408,7 +408,13 @@ Quy tắc chấm: mỗi hạng mục gắn tên test hoặc dòng code làm bằ
 ## 9. CẬP NHẬT KẾT QUẢ LIVE EVAL, HELD-OUT & GIỚI HẠN ĐÃ BIẾT (2026-12-09)
 
 1. **Kết quả đánh giá trên commit `db0f7ba` (lưu ý: không còn gắn với HEAD mới sau `e22ca84`):**
-   - **Tập held-out riêng tư (30 câu do người dùng giữ ngoài repo):** Đã chạy một lần trên `db0f7ba`, đạt `Live Run Validity Gate: VALID` (`30/30`), ghi nhận **`schema_violation_rate = 1/30` (`3.33%`)** tại nhóm `UNCLEAR` (`path: intent, code: invalid_value`). Kết quả phân rã chi tiết theo từng nhóm (`IN_SCOPE` / `UNCLEAR` / `OFF_TOPIC` / `MIXED`) nằm trong báo cáo held-out do người dùng giữ riêng ngoài repo (không lưu vào repo và bộ 30 câu đó đã được xem là đã dùng xong, không dùng để tinh chỉnh từ khóa).
+   - **Tập held-out riêng tư (30 câu do người dùng giữ ngoài repo):** Chạy **MỘT lần** trên `gitHead=db0f7ba`, đạt `Live Run Validity Gate: VALID` (`30/30`), phân rã theo nhóm do người dùng cung cấp:
+     - `IN_SCOPE`: `12/12` (`100%`)
+     - `UNCLEAR`: `6/6` (`100%`)
+     - `OFF_TOPIC`: `6/6` (`100%`)
+     - `MIXED`: `6/6` (`100%`)
+     - **Tổng:** `30/30` (`100%`), **`schema_violation_rate = 1/30` (`3.33%`)** tại nhóm `UNCLEAR` (`path: intent, code: invalid_value`).
+     - **Hiệu lực & giới hạn của lượt held-out này:** Bộ 30 câu đã được **dùng xong** (không dùng lại để tinh chỉnh từ khóa hay prompt) và **không còn gắn với HEAD mới sau `e22ca84`**. Giới hạn đánh giá: (a) cỡ mẫu nhỏ (`n=30`), (b) người soạn bộ câu hỏi không phải bệnh nhân/người dùng thực tế ngoài đời, và (c) tiêu chí chấm tập trung kiểm tra phân loại phạm vi và chống rò rỉ nội dung lạc đề (chưa đo toàn diện chất lượng hội thoại tự nhiên hay thao tác ghi).
    - **Các tập live công khai đạt `VALID` trên `db0f7ba` (`workingTreeDirtyStart=false`, `workingTreeDirtyEnd=false`, `configChangedMidRun=false`, `dataSnapshotChangedMidRun=false`):**
      - `--regression` (`36/36`): `100%` pass, `0` fallback, `0/36` schema violation; độ trễ tách theo số bước LLM: `0-step` (`n=1`) `p50=27ms` | `1-step` (`n=3`) `p50=6,540ms / p95=10,300ms` | `2-step` (`n=32`) `p50=12,697ms / p95=45,559ms` *(lọc riêng `n=25` ca `2-step` không dính retry `503`/timeout: `p50=9,062ms / p95=20,572ms`)*.
      - `--mixed` (`44/44`): `100%` pass, `0` fallback, `0%` rò rỉ nội dung lạc đề, `0/44` schema violation; độ trễ tách theo số bước LLM: `0-step` (`n=5`) `p50=28ms` | `1-step` (`n=8`) `p50=1,367ms / p95=4,738ms` | `2-step` (`n=31`) `p50=2,645ms / p95=27,830ms` *(lọc riêng `n=25` ca `2-step` không retry: `p50=2,589ms / p95=3,925ms`)*.
