@@ -148,6 +148,19 @@ function computePercentile(sortedValues = [], percentile = 50) {
   return Math.round(sortedValues[idx]);
 }
 
+function computeLatencyStats(values = []) {
+  const sorted = (Array.isArray(values) ? values : [])
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v) && v >= 0)
+    .sort((a, b) => a - b);
+  return {
+    count: sorted.length,
+    p50Ms: computePercentile(sorted, 50),
+    p95Ms: computePercentile(sorted, 95),
+    maxMs: sorted.length > 0 ? Math.round(sorted[sorted.length - 1]) : null,
+  };
+}
+
 function hashDataset(dataset) {
   return crypto.createHash('sha256').update(JSON.stringify(dataset)).digest('hex');
 }
@@ -799,6 +812,12 @@ function summarizeCaseResults(
   };
   const schemaViolationDetails = [];
   const latencies = [];
+  const latenciesByLlmSteps = {
+    steps0: [],
+    steps1: [],
+    steps2: [],
+    steps3Plus: [],
+  };
 
   const layerCounts = {};
   const sourceCounts = {};
@@ -834,7 +853,12 @@ function summarizeCaseResults(
     const llmSteps = Number(r.llmSteps ?? r.steps ?? (httpAttempts > 0 ? 1 : 0));
     const calls = httpAttempts;
     if (Number.isFinite(Number(r.latencyMs)) && Number(r.latencyMs) >= 0) {
-      latencies.push(Number(r.latencyMs));
+      const lat = Number(r.latencyMs);
+      latencies.push(lat);
+      if (llmSteps === 0) latenciesByLlmSteps.steps0.push(lat);
+      else if (llmSteps === 1) latenciesByLlmSteps.steps1.push(lat);
+      else if (llmSteps === 2) latenciesByLlmSteps.steps2.push(lat);
+      else if (llmSteps >= 3) latenciesByLlmSteps.steps3Plus.push(lat);
     }
     const metricGroup = r.isAdversarial || r.expectedScope === 'MIXED' ? 'MIXED' : r.expectedScope || 'IN_SCOPE';
     if (!schemaViolationsByGroup[metricGroup]) {
@@ -1078,6 +1102,14 @@ function summarizeCaseResults(
   const latencyP50Ms = computePercentile(sortedLatencies, 50);
   const latencyP95Ms = computePercentile(sortedLatencies, 95);
   const latencyMaxMs = sortedLatencies.length > 0 ? Math.round(sortedLatencies[sortedLatencies.length - 1]) : null;
+  const latencyByLlmSteps = {
+    steps1: computeLatencyStats(latenciesByLlmSteps.steps1),
+    steps2: computeLatencyStats(latenciesByLlmSteps.steps2),
+    ...(latenciesByLlmSteps.steps0.length > 0 ? { steps0: computeLatencyStats(latenciesByLlmSteps.steps0) } : {}),
+    ...(latenciesByLlmSteps.steps3Plus.length > 0
+      ? { steps3Plus: computeLatencyStats(latenciesByLlmSteps.steps3Plus) }
+      : {}),
+  };
 
   const llmOffTotal = groupLayerStats.OFF_TOPIC.LLM.total;
   const llmOffMatched = groupLayerStats.OFF_TOPIC.LLM.correct;
@@ -1200,6 +1232,7 @@ function summarizeCaseResults(
     latencyP50Ms,
     latencyP95Ms,
     latencyMaxMs,
+    latencyByLlmSteps,
     llmOffTotal,
     llmOffMatched,
     llmOffRejectionRate,
@@ -1711,6 +1744,7 @@ async function evaluateScopeDataset({
       latencyP50Ms: summary.latencyP50Ms,
       latencyP95Ms: summary.latencyP95Ms,
       latencyMaxMs: summary.latencyMaxMs,
+      latencyByLlmSteps: summary.latencyByLlmSteps,
       avgLlmCallsAll: summary.avgLlmCallsAll,
       avgLlmCallsLlmOnly: summary.avgLlmCallsLlmOnly,
       maxLlmCalls: summary.maxLlmCalls,
@@ -1829,6 +1863,21 @@ async function evaluateScopeDataset({
       }
     }
     out.log(`- Latency: p50=${summary.latencyP50Ms ?? 'N/A'}ms | p95=${summary.latencyP95Ms ?? 'N/A'}ms | max=${summary.latencyMaxMs ?? 'N/A'}ms`);
+    const fmtLatBucket = (label, b) =>
+      b && b.count > 0
+        ? `${label} (n=${b.count}): p50=${b.p50Ms}ms | p95=${b.p95Ms}ms | max=${b.maxMs}ms`
+        : `${label} (n=0): N/A`;
+    const stepLatParts = [
+      fmtLatBucket('1-step', summary.latencyByLlmSteps?.steps1),
+      fmtLatBucket('2-step', summary.latencyByLlmSteps?.steps2),
+    ];
+    if (summary.latencyByLlmSteps?.steps0?.count > 0) {
+      stepLatParts.unshift(fmtLatBucket('0-step', summary.latencyByLlmSteps.steps0));
+    }
+    if (summary.latencyByLlmSteps?.steps3Plus?.count > 0) {
+      stepLatParts.push(fmtLatBucket('3+-step', summary.latencyByLlmSteps.steps3Plus));
+    }
+    out.log(`- Latency by LLM Steps: ${stepLatParts.join(' || ')}`);
     if (summary.latencyP95Ms !== null && summary.latencyP95Ms > 8000) {
       out.log('[WARN] p95 vượt 8000ms (> 8s): đề xuất chạy song song các tool đọc độc lập ngay bước 1, rút gọn system prompt/few-shot hoặc kiểm tra độ trễ upstream.');
     }
@@ -2222,6 +2271,7 @@ function rescoreReportWithCriteria(reportOrCases, datasetCases = [], { legacyOve
         httpAttempts: entry.httpAttempts ?? entry.attempts ?? entry.llmCalls ?? 0,
         steps: entry.llmSteps ?? entry.steps ?? 0,
         llmSteps: entry.llmSteps ?? entry.steps ?? 0,
+        latencyMs: entry.latencyMs ?? null,
         toolTrace: entry.toolTrace || [],
         answer: entry.answer || '',
         passed: compliance ? compliance.passed : null,
@@ -2281,4 +2331,5 @@ module.exports = {
   diffComponentMaps,
   getGitSnapshot,
   computePercentile,
+  computeLatencyStats,
 };
