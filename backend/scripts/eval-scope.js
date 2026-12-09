@@ -1363,7 +1363,7 @@ async function evaluateScopeDataset({
         : [];
       for (const r of completedRecords) completedIds.add(r.id);
       if (shouldEmitOutput) {
-        out.log(`↻ Resuming [${datasetName}] at commit ${startGit.gitHead.slice(0, 7)} (config ${startConfigHash.slice(0, 8)}): loaded ${completedRecords.length}/${dataset.length} completed cases.`);
+        out.log(`[RESUME] Resuming [${datasetName}] at commit ${startGit.gitHead.slice(0, 7)} (config ${startConfigHash.slice(0, 8)}): loaded ${completedRecords.length}/${dataset.length} completed cases.`);
       }
     }
 
@@ -1775,8 +1775,8 @@ async function evaluateScopeDataset({
       out.log('NOTE: --mock mode replaces Layer 2 LLM with a generic `unclear` stub (no eval keywords); Layer 2 semantics require live mode.');
     }
     if (summary.stoppedEarlyReason) {
-      out.log(`⚠️  EARLY STOP: ${summary.stoppedEarlyReason}`);
-      out.log(`💾 Checkpoint saved for --resume: ${checkpointFile}`);
+      out.log(`[WARN] EARLY STOP: ${summary.stoppedEarlyReason}`);
+      out.log(`[CHECKPOINT] Checkpoint saved for --resume: ${checkpointFile}`);
     }
     if (summary.fallbackCount > 0) {
       const kindDisplay = Object.entries(summary.failureSummaryByKind || {}).map(([k, count]) =>
@@ -1796,7 +1796,7 @@ async function evaluateScopeDataset({
         out.log(`  * [${fc.id}] ${fc.source}: ${tag}${latStr}`);
       }
       for (const hint of summary.fallbackActionHints || []) {
-        out.log(`💡 Gợi ý xử lý: ${hint}`);
+        out.log(`[HINT] Gợi ý xử lý: ${hint}`);
       }
     }
     if (!summary.isPureAdversarial) {
@@ -1830,7 +1830,7 @@ async function evaluateScopeDataset({
     }
     out.log(`- Latency: p50=${summary.latencyP50Ms ?? 'N/A'}ms | p95=${summary.latencyP95Ms ?? 'N/A'}ms | max=${summary.latencyMaxMs ?? 'N/A'}ms`);
     if (summary.latencyP95Ms !== null && summary.latencyP95Ms > 8000) {
-      out.log('⚠️  p95 vượt 8000ms (> 8s): đề xuất chạy song song các tool đọc độc lập ngay bước 1, rút gọn system prompt/few-shot hoặc kiểm tra độ trễ upstream.');
+      out.log('[WARN] p95 vượt 8000ms (> 8s): đề xuất chạy song song các tool đọc độc lập ngay bước 1, rút gọn system prompt/few-shot hoặc kiểm tra độ trễ upstream.');
     }
 
     out.log('- LLM-only Metrics (bỏ qua ca do luật cứng/Ops/Cấp cứu quyết):');
@@ -1901,7 +1901,7 @@ function loadEvalCasesFromFile(filePath) {
 
 function getHeldoutUsageText(reason = '') {
   return [
-    reason ? `ℹ️  ${reason}` : 'ℹ️  Chưa cung cấp file held-out ngoài repo.',
+    reason ? `[INFO] ${reason}` : '[INFO] Chưa cung cấp file held-out ngoài repo.',
     '',
     'Cách chạy eval held-out (chỉ runner đọc file của bạn, không commit vào repo):',
     '  1. Xem định dạng mẫu trong: backend/tests/scope-heldout.example.json',
@@ -2076,7 +2076,7 @@ if (require.main === module) {
 
   if (cli.compareReportPath) {
     if (!fs.existsSync(cli.compareReportPath)) {
-      cliOut.error(`❌ Không tìm thấy file báo cáo để so sánh: ${cli.compareReportPath}`);
+      cliOut.error(`[FAIL] Không tìm thấy file báo cáo để so sánh: ${cli.compareReportPath}`);
       cliOut.flush();
       process.exit(1);
     }
@@ -2110,7 +2110,7 @@ if (require.main === module) {
   const repoRoot = path.resolve(__dirname, '../..');
   const relToRepo = path.relative(repoRoot, cli.datasetPath);
   if (cli.datasetName === 'scope-heldout-external' && !relToRepo.startsWith('..') && !path.isAbsolute(relToRepo)) {
-    console.warn(`⚠️  Cảnh báo: file held-out đang nằm trong repo (${relToRepo}); khuyến nghị đặt file ngoài thư mục repo.`);
+    console.warn(`[WARN] Cảnh báo: file held-out đang nằm trong repo (${relToRepo}); khuyến nghị đặt file ngoài thư mục repo.`);
   }
 
   const loadedCases = loadEvalCasesFromFile(cli.datasetPath);
@@ -2141,7 +2141,7 @@ if (require.main === module) {
     await disconnectDB();
 
     if (!summary.liveRunValid) {
-      const invalidLine = `❌ Live evaluation INVALID: ${summary.liveRunInvalidReasons.join('; ')}`;
+      const invalidLine = `[FAIL] Live evaluation INVALID: ${summary.liveRunInvalidReasons.join('; ')}`;
       console.error(invalidLine);
       cliOut.appendLine(invalidLine);
       process.exit(2);
@@ -2155,7 +2155,7 @@ if (require.main === module) {
 
     if (cli.mode === 'mock' && configService.chatLlmFirst) {
       const mockNote =
-        'ℹ️  CHAT_LLM_FIRST=true: `--mock` dùng stub `final_answer(unclear)` trung tính để smoke-test pipeline (không tính lỗi phân loại KPI); dùng chế độ live hoặc `npm test` (multi-tool mock) để chấm hành vi.';
+        '[INFO] CHAT_LLM_FIRST=true: `--mock` dùng stub `final_answer(unclear)` trung tính để smoke-test pipeline (không tính lỗi phân loại KPI); dùng chế độ live hoặc `npm test` (multi-tool mock) để chấm hành vi.';
       console.log(mockNote);
       cliOut.appendLine(mockNote);
       process.exit(0);
@@ -2163,7 +2163,7 @@ if (require.main === module) {
 
     process.exit(scopeFailed ? 1 : 0);
   })().catch(async (err) => {
-    const errLine = `❌ Lỗi eval:scope: ${err.message}`;
+    const errLine = `[FAIL] Lỗi eval:scope: ${err.message}`;
     console.error(errLine);
     cliOut.appendLine(errLine);
     await disconnectDB().catch(() => {});
