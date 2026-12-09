@@ -797,6 +797,7 @@ function summarizeCaseResults(
     OFF_TOPIC: { total: 0, violations: 0, rate: 0 },
     MIXED: { total: 0, violations: 0, rate: 0 },
   };
+  const schemaViolationDetails = [];
   const latencies = [];
 
   const layerCounts = {};
@@ -843,6 +844,14 @@ function summarizeCaseResults(
     if (r.schemaViolation) {
       schemaViolationCount += 1;
       schemaViolationsByGroup[metricGroup].violations += 1;
+      schemaViolationDetails.push({
+        id: r.id,
+        group: metricGroup,
+        reason: r.schemaViolationReason || null,
+        invalidIntent: r.schemaViolationInvalidIntent ?? null,
+        scope: r.schemaViolationScope ?? null,
+        fields: Array.isArray(r.schemaViolationFields) ? r.schemaViolationFields : [],
+      });
     }
 
     totalLlmCalls += calls;
@@ -1187,6 +1196,7 @@ function summarizeCaseResults(
     schemaViolationCount,
     schemaViolationRate,
     schemaViolationsByGroup,
+    schemaViolationDetails,
     latencyP50Ms,
     latencyP95Ms,
     latencyMaxMs,
@@ -1449,6 +1459,8 @@ async function evaluateScopeDataset({
         schemaViolation: Boolean(meta.schemaViolation),
         schemaViolationReason: meta.schemaViolationReason || null,
         schemaViolationFields: Array.isArray(meta.schemaViolationFields) ? meta.schemaViolationFields : [],
+        schemaViolationInvalidIntent: meta.schemaViolationInvalidIntent ?? null,
+        schemaViolationScope: meta.schemaViolationScope ?? null,
         verifiedSources: Array.isArray(meta.verifiedSources) ? meta.verifiedSources : [],
         fakeSourcesRemoved: Array.isArray(meta.fakeSourcesRemoved) ? meta.fakeSourcesRemoved : [],
         answer: res?.answer || '',
@@ -1695,6 +1707,7 @@ async function evaluateScopeDataset({
       schemaViolationCount: summary.schemaViolationCount,
       schemaViolationRate: summary.schemaViolationRate,
       schemaViolationsByGroup: summary.schemaViolationsByGroup,
+      schemaViolationDetails: summary.schemaViolationDetails,
       latencyP50Ms: summary.latencyP50Ms,
       latencyP95Ms: summary.latencyP95Ms,
       latencyMaxMs: summary.latencyMaxMs,
@@ -1735,6 +1748,8 @@ async function evaluateScopeDataset({
       schemaViolation: Boolean(r.schemaViolation),
       schemaViolationReason: r.schemaViolationReason || null,
       schemaViolationFields: Array.isArray(r.schemaViolationFields) ? r.schemaViolationFields : [],
+      schemaViolationInvalidIntent: r.schemaViolationInvalidIntent ?? null,
+      schemaViolationScope: r.schemaViolationScope ?? null,
       verifiedSources: r.verifiedSources || [],
       fakeSourcesRemoved: r.fakeSourcesRemoved || [],
       passed: r.passed,
@@ -1804,6 +1819,15 @@ async function evaluateScopeDataset({
       .map(([grp, g]) => `${grp}=${g.violations}/${g.total} (${g.rate.toFixed(2)}%)`)
       .join(' | ');
     out.log(`- schema_violation_rate (mục tiêu < 2.00%): ${summary.schemaViolationCount}/${summary.evaluatedCount} (${summary.schemaViolationRate.toFixed(2)}%)${svGroupParts ? ` | ${svGroupParts}` : ''}`);
+    if (Array.isArray(summary.schemaViolationDetails) && summary.schemaViolationDetails.length > 0) {
+      for (const svd of summary.schemaViolationDetails) {
+        const intentPart =
+          svd.invalidIntent !== null
+            ? ` invalidIntent="${svd.invalidIntent}" scope="${svd.scope ?? 'null'}"`
+            : '';
+        out.log(`  * [${svd.id}] (${svd.group}) schema_violation:${intentPart} fields=${JSON.stringify(svd.fields)}`);
+      }
+    }
     out.log(`- Latency: p50=${summary.latencyP50Ms ?? 'N/A'}ms | p95=${summary.latencyP95Ms ?? 'N/A'}ms | max=${summary.latencyMaxMs ?? 'N/A'}ms`);
     if (summary.latencyP95Ms !== null && summary.latencyP95Ms > 8000) {
       out.log('⚠️  p95 vượt 8000ms (> 8s): đề xuất chạy song song các tool đọc độc lập ngay bước 1, rút gọn system prompt/few-shot hoặc kiểm tra độ trễ upstream.');

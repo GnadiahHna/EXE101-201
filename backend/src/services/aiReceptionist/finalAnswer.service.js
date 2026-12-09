@@ -154,22 +154,59 @@ const FINAL_ANSWER_SCHEMA = z
     }
   });
 
+const SAFE_SCHEMA_TOKEN_REGEX = /^[a-z_]{1,40}$/;
+const UNSAFE_SCHEMA_VALUE_PLACEHOLDER = '<không an toàn>';
+
+/**
+ * Sanitize an invalid schema `intent` value for safe logging & eval reporting:
+ * truncate to <= 40 chars and allow ONLY `^[a-z_]{1,40}$`; otherwise return `<không an toàn>`.
+ */
+function sanitizeInvalidSchemaIntent(rawValue) {
+  if (typeof rawValue !== 'string') {
+    return UNSAFE_SCHEMA_VALUE_PLACEHOLDER;
+  }
+  const truncated = rawValue.slice(0, 40);
+  return SAFE_SCHEMA_TOKEN_REGEX.test(truncated) ? truncated : UNSAFE_SCHEMA_VALUE_PLACEHOLDER;
+}
+
+function sanitizeSchemaScopeValue(rawScope) {
+  if (rawScope === undefined || rawScope === null) {
+    return null;
+  }
+  return sanitizeInvalidSchemaIntent(rawScope);
+}
+
 /**
  * Extract structured field paths and reason codes from Zod errors without logging user text.
+ * When `intent` fails validation and `rawArgs` is provided, also captures sanitized `invalidIntent`
+ * (`^[a-z_]{1,40}$` after truncating to 40 chars, else `<không an toàn>`) and accompanying `schemaScope`.
  */
-function formatSchemaViolationIssues(zodError) {
+function formatSchemaViolationIssues(zodError, rawArgs = null) {
   const rawIssues = Array.isArray(zodError?.issues) ? zodError.issues : [];
+  let invalidIntent = null;
+  let schemaScope = null;
+  const hasRawArgsObj = Boolean(rawArgs && typeof rawArgs === 'object');
+
   const fields = rawIssues.map((issue) => {
     const pathStr = Array.isArray(issue.path) && issue.path.length > 0 ? issue.path.join('.') : '(root)';
     let reasonCode = issue.params?.reasonCode || issue.code || 'INVALID_VALUE';
     if (issue.code === 'unrecognized_keys') {
       reasonCode = 'UNRECOGNIZED_KEYS';
     }
-    return { path: pathStr, code: String(reasonCode) };
+    const entry = { path: pathStr, code: String(reasonCode) };
+    if (pathStr === 'intent' && hasRawArgsObj) {
+      invalidIntent = sanitizeInvalidSchemaIntent(rawArgs.intent);
+      schemaScope = sanitizeSchemaScopeValue(rawArgs.scope);
+      entry.received = invalidIntent;
+      entry.scope = schemaScope;
+    }
+    return entry;
   });
   return {
     reasonCode: fields[0]?.code || 'INVALID_FINAL_ANSWER_ARGS',
     fields,
+    invalidIntent,
+    schemaScope,
   };
 }
 
@@ -339,6 +376,10 @@ module.exports = {
   SERVER_MIXED_OFFTOPIC_SUFFIX,
   FINAL_ANSWER_SCHEMA,
   FINAL_ANSWER_FUNCTION_DECLARATION,
+  SAFE_SCHEMA_TOKEN_REGEX,
+  UNSAFE_SCHEMA_VALUE_PLACEHOLDER,
+  sanitizeInvalidSchemaIntent,
+  sanitizeSchemaScopeValue,
   formatSchemaViolationIssues,
   recordSchemaViolation,
   getOrchestratorMetrics,

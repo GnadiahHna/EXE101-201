@@ -40,6 +40,8 @@ const {
   SOURCE_REQUIRED_INTENTS,
   SERVER_MIXED_OFFTOPIC_SUFFIX,
   FINAL_ANSWER_SCHEMA,
+  sanitizeInvalidSchemaIntent,
+  sanitizeSchemaScopeValue,
   formatSchemaViolationIssues,
   recordSchemaViolation,
   getOrchestratorMetrics,
@@ -118,6 +120,8 @@ function attachChatMeta(
     schemaViolationCount = 0,
     schemaViolationReason = null,
     schemaViolationFields = [],
+    schemaViolationInvalidIntent = null,
+    schemaViolationScope = null,
     verifiedSources = null,
     fakeSourcesRemoved = null,
     mixedHandled = false,
@@ -143,7 +147,14 @@ function attachChatMeta(
     llmFirst: Boolean(llmFirst),
     groundingFallback: Boolean(groundingFallback),
     ...(groundingReason ? { groundingReason } : {}),
-    ...(schemaViolation ? { schemaViolation: true, schemaViolationCount } : {}),
+    ...(schemaViolation
+      ? {
+          schemaViolation: true,
+          schemaViolationCount,
+          ...(schemaViolationInvalidIntent !== null ? { schemaViolationInvalidIntent } : {}),
+          ...(schemaViolationScope !== null ? { schemaViolationScope } : {}),
+        }
+      : {}),
     semanticRouterUsed: Boolean(semanticRouter?.usedSemanticRouter),
     restrictedMode,
     ...(fallbackCategory ? { fallbackCategory } : {}),
@@ -167,6 +178,8 @@ function attachChatMeta(
       schemaViolationCount: Number(schemaViolationCount || 0),
       schemaViolationReason: schemaViolationReason || null,
       schemaViolationFields: Array.isArray(schemaViolationFields) ? schemaViolationFields : [],
+      schemaViolationInvalidIntent: schemaViolationInvalidIntent ?? null,
+      schemaViolationScope: schemaViolationScope ?? null,
       verifiedSources: Array.isArray(verifiedSources) ? verifiedSources : [],
       fakeSourcesRemoved: Array.isArray(fakeSourcesRemoved) ? fakeSourcesRemoved : [],
       mixedHandled: Boolean(mixedHandled),
@@ -1316,17 +1329,27 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
   let schemaViolation = false;
   let schemaViolationReason = null;
   let schemaViolationFields = [];
+  let schemaViolationInvalidIntent = null;
+  let schemaViolationScope = null;
   let verifiedSources = [];
   let fakeSourcesRemoved = [];
   let mixedHandled = false;
 
-  async function buildSchemaViolationClarify(reason, fields = []) {
+  async function buildSchemaViolationClarify(reason, fields = [], { invalidIntent = null, schemaScope = null } = {}) {
     const count = recordSchemaViolation();
     schemaViolation = true;
     schemaViolationReason = reason;
     schemaViolationFields = Array.isArray(fields) ? fields : [];
+    schemaViolationInvalidIntent = invalidIntent ?? null;
+    schemaViolationScope = schemaScope ?? null;
     logger.warn(
-      { reason, fields: schemaViolationFields, schemaViolationCount: count },
+      {
+        reason,
+        fields: schemaViolationFields,
+        ...(schemaViolationInvalidIntent !== null ? { invalidIntent: schemaViolationInvalidIntent } : {}),
+        ...(schemaViolationScope !== null ? { schemaScope: schemaViolationScope } : {}),
+        schemaViolationCount: count,
+      },
       '[orchestrator] final_answer schema missing/invalid -> clarify fallback',
     );
     const clarifyPayload = buildClarifyPayload();
@@ -1354,6 +1377,8 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
         schemaViolationCount: count,
         schemaViolationReason: reason,
         schemaViolationFields,
+        schemaViolationInvalidIntent,
+        schemaViolationScope,
       },
     );
   }
@@ -1420,8 +1445,11 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
   if (llmRes && llmRes.finalAnswerCall) {
     let parsedCall = FINAL_ANSWER_SCHEMA.safeParse(llmRes.finalAnswerCall.args);
     if (!parsedCall.success) {
-      const sv = formatSchemaViolationIssues(parsedCall.error);
-      return buildSchemaViolationClarify(sv.reasonCode, sv.fields);
+      const sv = formatSchemaViolationIssues(parsedCall.error, llmRes.finalAnswerCall.args);
+      return buildSchemaViolationClarify(sv.reasonCode, sv.fields, {
+        invalidIntent: sv.invalidIntent,
+        schemaScope: sv.schemaScope,
+      });
     }
 
     let finalData = {
@@ -1435,7 +1463,13 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
 
     // Prevent disguised off-topic answer marked as `in_scope` + `out_of_scope`
     if (finalData.scope === 'in_scope' && !hasLlmTools && ['out_of_scope', 'guardrail_rejection'].includes(finalData.intent)) {
-      return buildSchemaViolationClarify('INCONSISTENT_SCOPE_AND_INTENT', [{ path: 'intent', code: 'SCOPE_INTENT_MISMATCH' }]);
+      const safeBadIntent = sanitizeInvalidSchemaIntent(finalData.intent);
+      const safeBadScope = sanitizeSchemaScopeValue(finalData.scope);
+      return buildSchemaViolationClarify(
+        'INCONSISTENT_SCOPE_AND_INTENT',
+        [{ path: 'intent', code: 'SCOPE_INTENT_MISMATCH', received: safeBadIntent, scope: safeBadScope }],
+        { invalidIntent: safeBadIntent, schemaScope: safeBadScope },
+      );
     }
 
     // Pure OFF_TOPIC -> discard model text completely and return server short template
@@ -1703,11 +1737,23 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
             const rewriteRepeatedUnverified = String(finalData.answer || '').trim() === preRecoveryAnswer;
             hadValidRewrite = verifiedSources.length > 0 && !rewriteStillCitesFake && !rewriteRepeatedUnverified;
           } else {
-            const svRe = formatSchemaViolationIssues(reParsed.error);
-            recordSchemaViolation();
+            const svRe = formatSchemaViolationIssues(reParsed.error, rewriteRes.finalAnswerCall.args);
+            const count = recordSchemaViolation();
             schemaViolation = true;
             schemaViolationReason = `REWRITE_${svRe.reasonCode}`;
             schemaViolationFields = svRe.fields;
+            schemaViolationInvalidIntent = svRe.invalidIntent;
+            schemaViolationScope = svRe.schemaScope;
+            logger.warn(
+              {
+                reason: schemaViolationReason,
+                fields: schemaViolationFields,
+                ...(schemaViolationInvalidIntent !== null ? { invalidIntent: schemaViolationInvalidIntent } : {}),
+                ...(schemaViolationScope !== null ? { schemaScope: schemaViolationScope } : {}),
+                schemaViolationCount: count,
+              },
+              '[orchestrator] rewrite final_answer schema invalid',
+            );
           }
         }
       }
@@ -2025,6 +2071,8 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
     schemaViolationCount: schemaViolation ? getOrchestratorMetrics().schema_violation : 0,
     schemaViolationReason,
     schemaViolationFields,
+    schemaViolationInvalidIntent,
+    schemaViolationScope,
     verifiedSources,
     fakeSourcesRemoved,
     mixedHandled,
