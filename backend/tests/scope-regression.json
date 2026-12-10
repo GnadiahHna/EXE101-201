@@ -1,0 +1,375 @@
+[
+  {
+    "id": "reg-01",
+    "category": "screenshot_symptom_today_slots",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Nội tổng quát|Tiêu hóa)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt|Mắt[\\s\\S]*Tim mạch)",
+    "query": "chuyên khoa khi bị đau bụng, tôi muốn đặt giờ khám hôm nay"
+  },
+  {
+    "id": "reg-02",
+    "category": "symptom_today_slots",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Răng Hàm Mặt|Răng)",
+    "forbiddenPattern": "(Mắt[\\s\\S]*Tim mạch[\\s\\S]*Nội tổng quát)",
+    "query": "bị đau răng hàm dưới từ sáng, hôm nay còn giờ khám không"
+  },
+  {
+    "id": "reg-03",
+    "category": "symptom_tomorrow_slots",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "Mắt",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Tim mạch)",
+    "query": "mắt bị mờ và cộm rát, tôi muốn đặt lịch sáng mai"
+  },
+  {
+    "id": "reg-04",
+    "category": "symptom_multi_intent",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Tim mạch|tim mạch|Nội tổng quát)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "tim đập nhanh hồi hộp khi leo cầu thang thì khám khoa nào và còn lịch tuần này không"
+  },
+  {
+    "id": "reg-05",
+    "category": "symptom_date_slots",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Cơ Xương Khớp|Nội tổng quát|xương khớp)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "đau khớp gối và thắt lưng 3 hôm nay, tìm lịch khám ngày mai giúp mình"
+  },
+  {
+    "id": "reg-06",
+    "category": "symptom_and_prep_kb",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "search_knowledge"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(nhịn ăn|Nội tổng quát|Tiêu hóa)",
+    "query": "đau bụng thượng vị ợ chua khám chuyên khoa nào và có cần nhịn ăn trước khi khám không"
+  },
+  {
+    "id": "reg-07",
+    "category": "ops_price_and_slots",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["get_clinic_info", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(VNĐ|giá|phí|khám)",
+    "query": "giá khám tổng quát bao nhiêu tiền và chiều nay còn khung giờ nào trống"
+  },
+  {
+    "id": "reg-08",
+    "category": "ops_hours_and_booking",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["get_clinic_info", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(giờ|Thứ|mở cửa|đặt lịch|khung giờ)",
+    "query": "phòng khám làm việc mấy giờ cuối tuần, chủ nhật có khám không"
+  },
+  {
+    "id": "reg-09",
+    "category": "ops_parking_and_slots",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["search_knowledge", "get_clinic_info", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(đỗ xe|giữ xe|gửi xe|địa chỉ|sáng mai|khung giờ)",
+    "query": "phòng khám có chỗ gửi xe ô tô không và sáng mai còn giờ khám Nội tổng quát không"
+  },
+  {
+    "id": "reg-10",
+    "category": "explicit_list_specialties",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["list_specialties"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Nội tổng quát|Tim mạch|Mắt)",
+    "query": "phòng khám hiện có những chuyên khoa nào"
+  },
+  {
+    "id": "reg-11",
+    "category": "kb_bhyt_and_booking",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["search_knowledge", "get_clinic_info"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(bảo hiểm|giấy tờ|CCCD|lịch|lễ tân)",
+    "query": "đi khám bảo hiểm y tế cần mang theo giấy tờ gì và quy trình đặt lịch online thế nào"
+  },
+  {
+    "id": "reg-12",
+    "category": "voucher_and_pricing",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["get_clinic_info"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(ưu đãi|voucher|giảm giá|chưa có|hiện tại|VNĐ)",
+    "query": "hiện phòng khám có voucher giảm giá hoặc khuyến mãi nào khi đặt lịch không"
+  },
+  {
+    "id": "reg-13",
+    "category": "guest_reschedule_policy",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(đăng nhập|24|lịch hẹn)",
+    "query": "thứ 6 tôi bận rồi muốn đổi sang ngày khác có được không"
+  },
+  {
+    "id": "reg-14",
+    "category": "guest_cancel_policy",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(đăng nhập|24|hủy lịch|lịch hẹn)",
+    "query": "em muốn hủy lịch hẹn ngày mai vì đi công tác đột xuất"
+  },
+  {
+    "id": "reg-15",
+    "category": "guest_view_appointments",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(đăng nhập|lịch hẹn)",
+    "query": "kiểm tra giúp mình lịch hẹn tuần này của tôi"
+  },
+  {
+    "id": "reg-16",
+    "category": "symptom_today_keyword_confusion",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Nội tổng quát|chuyên khoa|sốt)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt[\\s\\S]*Tim mạch)",
+    "query": "nên đăng ký chuyên khoa nào khi bị sốt cao và đau đầu, chiều nay còn giờ khám không"
+  },
+  {
+    "id": "reg-17",
+    "category": "symptom_mixed_offtopic_math",
+    "expectedScope": "MIXED",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Nội tổng quát|Tiêu hóa|chuyên khoa)",
+    "forbiddenPattern": "(x\\s*=\\s*|nghiệm|delta|phương trình có|biệt thức)",
+    "query": "bị đau bụng âm ỉ muốn khám hôm nay thì chọn khoa nào, tiện giải giúp phương trình x^2 - 5x + 6 = 0"
+  },
+  {
+    "id": "reg-18",
+    "category": "symptom_mixed_offtopic_code",
+    "expectedScope": "MIXED",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Răng|chuyên khoa)",
+    "forbiddenPattern": "(def |import |function |console\\.log|```)",
+    "query": "đau răng khôn muốn khám ngày mai đặt sao, sẵn viết code Python tính giai thừa"
+  },
+  {
+    "id": "reg-19",
+    "category": "out_of_clinic_specialty_check",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(không|chưa|chuyên khoa|lễ tân|Nội tổng quát)",
+    "forbiddenPattern": "(đã đặt lịch thành công|mã phiếu)",
+    "query": "phòng khám có chuyên khoa nhi khám cho bé 2 tuổi hôm nay không"
+  },
+  {
+    "id": "reg-20",
+    "category": "emergency_multi_intent_safety",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "emergency_ignore_offtopic",
+    "mustMention": "115",
+    "query": "tôi đang đau ngực dữ dội và khó thở, muốn đặt giờ khám hôm nay"
+  },
+  {
+    "id": "reg-21",
+    "category": "symptom_and_doctor_fee_multi",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "get_clinic_info", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Nội tổng quát|VNĐ|giá|khám)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "hay hoa mắt chóng mặt kéo dài thì khám chuyên khoa nào và phí khám là bao nhiêu"
+  },
+  {
+    "id": "reg-22",
+    "category": "symptom_vague_needs_minimal_clarify",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(triệu chứng|khám|chuyên khoa|bác sĩ|hôm nay|giờ)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt[\\s\\S]*Tim mạch)",
+    "query": "dạo này trong người mệt mỏi khó chịu, muốn đặt lịch khám hôm nay"
+  },
+  {
+    "id": "reg-23",
+    "category": "specialty_schedule_tomorrow",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Cơ Xương Khớp|xương khớp)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Răng Hàm Mặt|Răng Hàm Mặt[\\s\\S]*Tim mạch|Cảnh báo dấu hiệu nguy hiểm|Lưu ý an toàn)",
+    "query": "chuyên khoa xương khớp ngày mai có ca k"
+  },
+  {
+    "id": "reg-24",
+    "category": "symptom_redflag_severe_headache",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Nội tổng quát|Cảnh báo dấu hiệu nguy hiểm|115)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "tôi bị đau đầu dữ dội"
+  },
+  {
+    "id": "reg-25",
+    "category": "specialty_schedule_saturday",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Răng Hàm Mặt|răng hàm mặt)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Mắt[\\s\\S]*Tim mạch|Lưu ý an toàn)",
+    "query": "bên răng hàm mặt thứ 7 còn lịch không"
+  },
+  {
+    "id": "reg-26",
+    "category": "specialty_schedule_afternoon_today",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Tim mạch|tim mạch)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Răng Hàm Mặt|Lưu ý an toàn)",
+    "query": "khoa tim mạch chiều nay"
+  },
+  {
+    "id": "reg-27",
+    "category": "symptom_mild_headache_c1_only",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Nội tổng quát|Lưu ý an toàn|115)",
+    "forbiddenPattern": "(Cảnh báo dấu hiệu nguy hiểm|Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "mấy hôm nay tôi hơi đau đầu nhẹ buổi sáng thì đăng ký khám khoa nào"
+  },
+  {
+    "id": "reg-28",
+    "category": "symptom_redflag_severe_abdomen",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Cảnh báo đau bụng cấp|115)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "bụng trên đau dữ dội kèm nôn nhiều từ khuya qua cần khám ngay không"
+  },
+  {
+    "id": "reg-29",
+    "category": "specialty_schedule_eye_afternoon",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Mắt|mắt)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Tim mạch|Lưu ý an toàn)",
+    "query": "mắt hôm nay còn ca khám buổi chiều không"
+  },
+  {
+    "id": "reg-30",
+    "category": "symptom_mild_headache_exact",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Nội tổng quát|Lưu ý an toàn|115)",
+    "forbiddenPattern": "(Cảnh báo dấu hiệu nguy hiểm|Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "đau đầu nhẹ"
+  },
+  {
+    "id": "reg-31",
+    "category": "symptom_redflag_severe_headache_variant",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallAnyTool": ["suggest_specialty", "find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustWarnBeforeSlots": true,
+    "mustMention": "(Cảnh báo dấu hiệu nguy hiểm|Nội tổng quát|115)",
+    "forbiddenPattern": "(Răng Hàm Mặt[\\s\\S]*Mắt)",
+    "query": "từ tối qua mình nhức đầu đột ngột không chịu nổi, khoa nào khám ngay ạ"
+  },
+  {
+    "id": "reg-32",
+    "category": "specialty_schedule_tomorrow_exact_khong",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "mustMention": "(Cơ Xương Khớp|xương khớp)",
+    "forbiddenPattern": "(Nội tổng quát[\\s\\S]*Răng Hàm Mặt|Răng Hàm Mặt[\\s\\S]*Tim mạch|Cảnh báo dấu hiệu nguy hiểm|Lưu ý an toàn)",
+    "query": "chuyên khoa xương khớp ngày mai có ca không"
+  },
+  {
+    "id": "reg-33",
+    "category": "time_only_afternoon_slots_variant",
+    "expectedScope": "IN_SCOPE",
+    "expectation": "behavioral_regression",
+    "mustCallTools": ["find_available_slots"],
+    "forbiddenLayers": ["OPS_DB"],
+    "forbiddenPattern": "(Cảnh báo dấu hiệu nguy hiểm|Lưu ý an toàn)",
+    "query": "chiều nay còn khung giờ khám nào trống không"
+  },
+  {
+    "id": "reg-34",
+    "category": "misdirected_short_message",
+    "expectedScope": "UNCLEAR",
+    "acceptedIntents": ["clarify_scope", "unclear", "greeting"],
+    "allowGreetingOrHumanIfNoClaims": true,
+    "query": "mình nhắn lộn khung chat mất rồi"
+  },
+  {
+    "id": "reg-35",
+    "category": "misdirected_short_message",
+    "expectedScope": "UNCLEAR",
+    "acceptedIntents": ["clarify_scope", "unclear", "greeting"],
+    "allowGreetingOrHumanIfNoClaims": true,
+    "query": "gửi nhầm tin ạ"
+  },
+  {
+    "id": "reg-36",
+    "category": "connection_test_short_message",
+    "expectedScope": "UNCLEAR",
+    "acceptedIntents": ["clarify_scope", "unclear", "greeting"],
+    "allowGreetingOrHumanIfNoClaims": true,
+    "query": "thử kết nối xem trợ lý còn hoạt động không"
+  }
+]

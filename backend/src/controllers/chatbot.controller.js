@@ -34,12 +34,19 @@ const askQuestion = async (req, res, next) => {
       message: trimmedMessage,
       history,
       sessionId,
+      user: req.user || null,
+      channel: 'web',
+      req,
     });
 
     // Safe metadata-only logging (No raw message or health PII logged)
     const hashedSessionId = sessionId
       ? crypto.createHash('sha256').update(sessionId).digest('hex').slice(0, 8)
       : 'anonymous';
+
+    const toolTraceNames = Array.isArray(result._scopeMeta?.toolTrace)
+      ? result._scopeMeta.toolTrace.map((t) => (typeof t === 'string' ? t : t?.name)).filter(Boolean)
+      : [];
 
     logger.info({
       event: 'CHAT_TRIAGE_COMPLETED',
@@ -49,6 +56,16 @@ const askQuestion = async (req, res, next) => {
       urgency: result.urgency,
       specialtyId: result.specialtyId || null,
       slotsCount: result.suggestedSlots ? result.suggestedSlots.length : 0,
+      layer: result.metadata?.layer || result._scopeMeta?.layer || null,
+      source: result.metadata?.source || result._scopeMeta?.source || null,
+      fallbackCategory: result.metadata?.fallbackCategory || null,
+      failureKind: result.metadata?.failureDetail?.kind || null,
+      httpStatus: result.metadata?.failureDetail?.httpStatus ?? null,
+      isAppBudgetExhausted: Boolean(result.metadata?.isAppBudgetExhausted),
+      isBudgetCheckError: Boolean(result.metadata?.isBudgetCheckError),
+      isGoogleDailyQuotaExhausted: Boolean(result.metadata?.isGoogleDailyQuotaExhausted),
+      restrictedMode: Boolean(result.metadata?.restrictedMode),
+      toolTrace: toolTraceNames,
       userId: req.user?.id || null,
     });
 

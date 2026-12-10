@@ -18,6 +18,7 @@ const voucherService = require('./voucher.service');
 const { clock } = require('./clock.service');
 const env = require('../config/env');
 const emailService = require('./email.service');
+const { formatDoctorDisplayName } = require('../utils/chatText');
 
 const getTodayString = () => {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -622,7 +623,7 @@ async function bookAppointment(user, query = {}, body = {}) {
   // 10.1 Gửi thông báo In-App Notification (nhảy chuông thông báo) và email xác nhận
   try {
     const { notificationService } = require('./notification.service');
-    const doctorName = doctor ? `${doctor.degree ? doctor.degree + ' ' : ''}${doctor.fullName}` : 'Bác sĩ';
+    const doctorName = formatDoctorDisplayName(doctor, 'Bác sĩ');
     const dateFormatted = appointment.appointmentDate;
     const timeFormatted = appointment.appointmentTime || firstSlotTime || '';
     await notificationService.notifyUser({
@@ -1008,10 +1009,14 @@ async function sendCancellationNotification(patient, appointment) {
  * Enforces ownership (BR-01), 24h limit (BR-02), lock threshold (BR-03),
  * status validation (BR-04), atomic slot release (BR-05), audit log (BR-06).
  */
-async function cancelPatientAppointment(user, appointmentId, body = {}, req = null) {
+async function cancelPatientAppointment(user, appointmentId, body = {}, req = null, options = {}) {
   if (!user || user.userType !== ROLES.PATIENT) {
     throw new ApiError(403, 'Chỉ bệnh nhân mới có quyền hủy lịch khám');
   }
+
+  const actionSource = options.actionSource || 'web';
+  const actorType = options.actorType || null;
+  const actorWithMeta = actorType ? { ...(user.toObject ? user.toObject() : user), actorType } : user;
 
   const id = parsePositiveInt(appointmentId, 'id');
 
@@ -1107,6 +1112,7 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
         status: APPOINTMENT_STATUSES.CANCELLED,
         cancelReason,
         cancelledAt: now,
+        lastActionSource: actionSource,
       },
     },
     { returnDocument: 'after' },
@@ -1168,6 +1174,19 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
       );
       throw new ApiError(500, 'Không thể giải phóng khung giờ khám, thao tác hủy đã được hoàn tác');
     }
+
+    try {
+      const { processWaitlistForReleasedSlots } = require('./waitlist.service');
+      await processWaitlistForReleasedSlots({
+        shiftId: appointment.shiftId,
+        slotIds: slotIdsToRelease,
+        sourceAppointmentId: appointment.id,
+        releasedSource: actionSource === 'chatbot' ? 'chat_cancel' : 'patient_cancel',
+        excludePatientId: appointment.patientId,
+      });
+    } catch (waitlistErr) {
+      console.warn('[cancelPatientAppointment] Waitlist trigger warning:', waitlistErr.message);
+    }
   }
 
   // 7.1 Giải phóng voucher đang giữ cho lịch hẹn (nếu có)
@@ -1223,8 +1242,8 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
   // 9. Record AuditLog (BR-06)
   try {
     await recordAudit({
-      actor: user,
-      action: AUDIT_ACTIONS.APPOINTMENT_CANCEL,
+      actor: actorWithMeta,
+      action: actionSource === 'chatbot' ? AUDIT_ACTIONS.CHAT_CANCEL_APPOINTMENT : AUDIT_ACTIONS.APPOINTMENT_CANCEL,
       targetType: 'APPOINTMENT',
       targetId: appointment.id,
       reason: cancelReason,
@@ -1312,6 +1331,259 @@ async function sendAppointmentConfirmationEmail(user, appointmentNoOrId) {
   };
 }
 
+/**
+ * Check patient cancellation eligibility & lock threshold warnings before executing/proposing cancel.
+ */
+async function validatePatientCancelPolicy(user, appointmentId) {
+  if (!user || user.userType !== ROLES.PATIENT) {
+    throw new ApiError(403, 'Chỉ bệnh nhân mới có quyền hủy lịch khám', 'FORBIDDEN_ROLE');
+  }
+  const id = parsePositiveInt(appointmentId, 'id');
+  const appointment = await Appointment.findOne({ id, patientId: Number(user.id) }).lean();
+  if (!appointment) {
+    throw new ApiError(404, 'Không tìm thấy lịch hẹn hoặc không thuộc về bạn', 'APPOINTMENT_NOT_FOUND');
+  }
+
+  const cancellableStatuses = [
+    APPOINTMENT_STATUSES.PENDING_CONFIRMATION,
+    APPOINTMENT_STATUSES.CONFIRMED,
+    APPOINTMENT_STATUSES.PENDING_PAYMENT,
+  ];
+  if (!cancellableStatuses.includes(appointment.status)) {
+    throw new ApiError(409, `Lịch hẹn ở trạng thái ${appointment.status} không thể hủy trực tuyến`, 'INVALID_STATE');
+  }
+
+  const now = clock.now();
+  const startDateTime = getAppointmentStartDateTime(
+    appointment.appointmentDate,
+    appointment.appointmentTime,
+    env.clinicTimeZone,
+  );
+  const diffMs = startDateTime.getTime() - now.getTime();
+  const diffHours = diffMs / (3600 * 1000);
+  const minHours = env.cancelMinHours || 24;
+
+  if (diffMs <= 0 || diffHours < minHours) {
+    throw new ApiError(
+      400,
+      `Không thể tự hủy lịch trong vòng ${minHours} giờ trước giờ khám. Vui lòng liên hệ lễ tân để được xem xét hỗ trợ.`,
+      'CANCEL_TOO_LATE',
+    );
+  }
+
+  const currentCancelledCount = await Appointment.countDocuments({
+    patientId: Number(user.id),
+    status: APPOINTMENT_STATUSES.CANCELLED,
+    $or: [{ cancelledBy: null }, { cancelledBy: Number(user.id) }, { cancelledBy: String(user.id) }],
+  });
+  const lockThreshold = env.cancelLockThreshold || 3;
+
+  return {
+    appointment,
+    currentCancelledCount,
+    projectedCancelledCount: currentCancelledCount + 1,
+    lockThreshold,
+    willLockAfterCancel: currentCancelledCount + 1 >= lockThreshold,
+    diffHours,
+  };
+}
+
+/**
+ * Check patient reschedule eligibility (ownership, state, CANCEL_MIN_HOURS, MAX_PATIENT_RESCHEDULES, payment rules).
+ */
+async function validatePatientReschedulePolicy(user, appointmentId, newShiftId, newSlotId = null) {
+  if (!user || user.userType !== ROLES.PATIENT) {
+    throw new ApiError(403, 'Chỉ bệnh nhân mới có quyền đổi lịch hẹn', 'FORBIDDEN_ROLE');
+  }
+
+  const id = parsePositiveInt(appointmentId, 'id');
+  const oldAppointment = await Appointment.findOne({ id, patientId: Number(user.id) }).lean();
+  if (!oldAppointment) {
+    throw new ApiError(404, 'Không tìm thấy lịch hẹn hoặc không thuộc về bạn', 'APPOINTMENT_NOT_FOUND');
+  }
+
+  const reschedulableStatuses = [
+    APPOINTMENT_STATUSES.PENDING_CONFIRMATION,
+    APPOINTMENT_STATUSES.CONFIRMED,
+    APPOINTMENT_STATUSES.PENDING_PAYMENT,
+  ];
+  if (!reschedulableStatuses.includes(oldAppointment.status)) {
+    throw new ApiError(409, `Lịch hẹn ở trạng thái ${oldAppointment.status} không thể tự đổi lịch`, 'INVALID_STATE');
+  }
+
+  const now = clock.now();
+  const startDateTime = getAppointmentStartDateTime(
+    oldAppointment.appointmentDate,
+    oldAppointment.appointmentTime,
+    env.clinicTimeZone,
+  );
+  const diffMs = startDateTime.getTime() - now.getTime();
+  const diffHours = diffMs / (3600 * 1000);
+  const minHours = env.cancelMinHours || 24;
+
+  if (diffMs <= 0 || diffHours < minHours) {
+    throw new ApiError(
+      400,
+      `Chỉ có thể tự đổi lịch trước giờ khám tối thiểu ${minHours} giờ. Vui lòng liên hệ lễ tân để được hỗ trợ.`,
+      'RESCHEDULE_TOO_LATE',
+    );
+  }
+
+  const maxReschedules = env.maxPatientReschedules || 2;
+  const currentRescheduleCount = oldAppointment.rescheduleCount || 0;
+  if (currentRescheduleCount >= maxReschedules) {
+    throw new ApiError(
+      409,
+      `Lịch hẹn đã đạt giới hạn đổi lịch trực tuyến (${currentRescheduleCount}/${maxReschedules} lần). Vui lòng liên hệ lễ tân để được hỗ trợ.`,
+      'RESCHEDULE_LIMIT_EXCEEDED',
+    );
+  }
+
+  const targetShiftId = parsePositiveInt(newShiftId, 'newShiftId');
+  const newShift = await DoctorShift.findOne({ id: targetShiftId });
+  if (!newShift || newShift.status !== 'ACTIVE') {
+    throw new ApiError(409, 'Ca trực mới không tồn tại hoặc không còn hoạt động', 'SHIFT_NOT_ACTIVE');
+  }
+
+  // Validate new doctor specialty & payment fee equivalence
+  const [oldDoctor, newDoctor] = await Promise.all([
+    User.findOne({ id: oldAppointment.doctorId }).select('id fullName specialtyId consultationFee').lean(),
+    User.findOne({ id: newShift.doctorId }).select('id fullName specialtyId consultationFee').lean(),
+  ]);
+
+  if (!newDoctor) {
+    throw new ApiError(404, 'Không tìm thấy bác sĩ cho ca trực mới', 'DOCTOR_NOT_FOUND');
+  }
+
+  if (Number(newDoctor.specialtyId) !== Number(oldAppointment.specialtyId)) {
+    throw new ApiError(
+      409,
+      'Đổi sang chuyên khoa khác cần lễ tân kiểm tra và hỗ trợ trực tiếp.',
+      'SPECIALTY_MISMATCH',
+    );
+  }
+
+  const oldFee = Number(oldDoctor?.consultationFee || 0);
+  const newFee = Number(newDoctor?.consultationFee || 0);
+  if (oldFee !== newFee) {
+    throw new ApiError(
+      409,
+      'Khung giờ mới có mức phí khám khác, cần lễ tân hỗ trợ đối soát thanh toán trực tiếp cho bạn.',
+      'PAYMENT_DIFFERENCE_REQUIRES_STAFF',
+    );
+  }
+
+  if (Number(newShift.doctorId) !== Number(oldAppointment.doctorId)) {
+    throw new ApiError(
+      409,
+      'Đổi sang bác sĩ khác cần lễ tân kiểm tra lịch và đối soát chi phí trực tiếp cho bạn.',
+      'DOCTOR_CHANGE_REQUIRES_STAFF',
+    );
+  }
+
+  const { PaymentTransaction } = require('../models');
+  const paidTx = await PaymentTransaction.findOne({
+    appointmentId: oldAppointment.id,
+    $or: [{ status: 'SUCCESS' }, { responseCode: '00' }, { transactionStatus: '00' }],
+  }).lean();
+  const hasPaidFlow = Boolean(paidTx) || oldAppointment.paymentStatus === 'SUCCESS';
+
+  if (hasPaidFlow) {
+    throw new ApiError(
+      409,
+      'Lịch hẹn đã thanh toán cần lễ tân kiểm tra đối soát trước khi đổi lịch.',
+      'PAID_APPOINTMENT_RESCHEDULE_REQUIRES_STAFF',
+    );
+  }
+
+  const neededSlotCount = Math.max(
+    1,
+    Array.isArray(oldAppointment.patients) && oldAppointment.patients.length > 0
+      ? oldAppointment.patients.length
+      : Array.isArray(oldAppointment.slotIds)
+      ? oldAppointment.slotIds.length
+      : 1,
+  );
+  const slots = Array.isArray(newShift.slots) ? newShift.slots : [];
+  let targetSlot = null;
+  if (newSlotId !== undefined && newSlotId !== null && String(newSlotId).trim() !== '') {
+    const startIdx = slots.findIndex((s) => s.id === Number(newSlotId));
+    const windowSlots = startIdx === -1 ? [] : slots.slice(startIdx, startIdx + neededSlotCount);
+    if (windowSlots.length < neededSlotCount || windowSlots.some((s) => s.status !== 'AVAILABLE')) {
+      throw new ApiError(409, 'Khung giờ bạn chọn không còn đủ chỗ trống liên tiếp, vui lòng chọn giờ khác.', 'SLOT_ALREADY_BOOKED');
+    }
+    targetSlot = windowSlots[0];
+  } else {
+    for (let i = 0; i <= slots.length - neededSlotCount; i += 1) {
+      const w = slots.slice(i, i + neededSlotCount);
+      if (w.every((s) => s.status === 'AVAILABLE')) {
+        targetSlot = w[0];
+        break;
+      }
+    }
+    if (!targetSlot) {
+      throw new ApiError(409, 'Ca trực mới không còn đủ slot trống liên tiếp.', 'NO_AVAILABLE_SLOTS');
+    }
+  }
+
+  // Ensure new slot is in the future
+  const newStart = getAppointmentStartDateTime(newShift.date, targetSlot.startTime, env.clinicTimeZone);
+  if (newStart.getTime() <= now.getTime()) {
+    throw new ApiError(400, 'Khung giờ mới đã qua, vui lòng chọn khung giờ khác trong tương lai.', 'PAST_SLOT');
+  }
+
+  return {
+    oldAppointment,
+    newShift,
+    targetSlot,
+    newDoctor,
+    currentRescheduleCount,
+    maxReschedules,
+  };
+}
+
+/**
+ * Reschedule an appointment on behalf of an authenticated Patient.
+ */
+async function rescheduleAppointmentByPatient(
+  user,
+  appointmentId,
+  { newShiftId, newSlotId = null, reason = 'Bệnh nhân yêu cầu đổi lịch', actorType = null, source = 'web' } = {},
+) {
+  const { oldAppointment, newShift } = await validatePatientReschedulePolicy(
+    user,
+    appointmentId,
+    newShiftId,
+    newSlotId,
+  );
+
+  const { executeRescheduleCore } = require('./receptionistAppointment.service');
+  const actorObj = {
+    id: Number(user.id),
+    userId: String(user.id),
+    email: user.email,
+    role: user.userType || ROLES.PATIENT,
+    userType: user.userType || ROLES.PATIENT,
+    fullName: user.fullName,
+    ...(actorType ? { actorType } : {}),
+  };
+
+  return executeRescheduleCore({
+    oldAppointment,
+    newShift,
+    newSlotId,
+    cleanReason: String(reason || 'Bệnh nhân yêu cầu đổi lịch').trim().slice(0, 500),
+    actor: actorObj,
+    auditAction: source === 'chatbot' ? AUDIT_ACTIONS.CHAT_RESCHEDULE_APPOINTMENT : AUDIT_ACTIONS.RESCHEDULE_APPOINTMENT,
+    outboxEventType: source === 'chatbot' ? 'APPOINTMENT_RESCHEDULED_BY_CHATBOT' : 'APPOINTMENT_RESCHEDULED_BY_PATIENT',
+    preserveOriginalReason: true,
+    incrementRescheduleCount: true,
+    actionSource: source,
+    releasedWaitlistSource: source === 'chatbot' ? 'chat_reschedule' : 'patient_reschedule',
+    notifyStaffOnReschedule: true,
+  });
+}
+
 module.exports = {
   bookAppointment,
   reconcileOrphanSlots,
@@ -1320,6 +1592,9 @@ module.exports = {
   getMyCompletedAppointments,
   getPatientAppointmentDetail,
   serializePatientAppointment,
+  validatePatientCancelPolicy,
+  validatePatientReschedulePolicy,
+  rescheduleAppointmentByPatient,
   cancelPatientAppointment,
   getAppointmentStartDateTime,
   sendAppointmentConfirmationEmail,

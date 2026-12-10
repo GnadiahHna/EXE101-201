@@ -2,17 +2,29 @@ import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Markdown from 'react-markdown';
 import rehypeSanitize from 'rehype-sanitize';
-import { askChatbot, type ChatMessage, type SuggestedSlot } from '../../api/chatbot';
+import {
+  askChatbot,
+  type ChatMessage,
+  type ListedChatAppointment,
+  type SuggestedSlot,
+} from '../../api/chatbot';
 import { useAppt } from '../../contexts/AppointmentContext';
+import ChatActionCards from '../../components/chatbot/ChatActionCards';
+import {
+  getEffectiveRescheduleIndex,
+  inferRescheduleContextForReply,
+  resolveAppointmentIndexFromText,
+} from '../../components/chatbot/chatSlotContext';
 import '../../styles/chatbot.css';
 import '../../styles/chatbot-page.css';
 
+const CHAT_SESSION_STORAGE_KEY = 'clinic_chatbot_session_id';
+
 const TOPIC_QUESTIONS = [
-  { icon: '📅', text: 'Hướng dẫn quy trình đặt lịch khám bệnh' },
-  { icon: '👨‍⚕️', text: 'Phòng khám có những chuyên khoa nào?' },
-  { icon: '⏰', text: 'Thời gian làm việc của phòng khám' },
-  { icon: '💳', text: 'Bảng giá và chi phí khám bệnh' },
-  { icon: '🎟️', text: 'Ưu đãi và voucher giảm giá hiện có' },
+  { icon: '📅', label: 'Đặt lịch khám', text: 'Tôi muốn đặt lịch khám' },
+  { icon: '🔄', label: 'Đổi/hủy lịch hẹn', text: 'Tôi muốn đổi hoặc hủy lịch hẹn' },
+  { icon: '💳', label: 'Giá khám & giờ làm việc', text: 'Giá khám và giờ làm việc thế nào?' },
+  { icon: '🩺', label: 'Mô tả triệu chứng', text: 'Tôi muốn mô tả triệu chứng để tìm chuyên khoa' },
 ];
 
 export default function ChatbotPage() {
@@ -28,6 +40,9 @@ export default function ChatbotPage() {
   ]);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [sessionId, setSessionId] = useState<string>(() => sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY) || '');
+  const [listedAppointments, setListedAppointments] = useState<ListedChatAppointment[]>([]);
+  const [selectedAppointmentIndex, setSelectedAppointmentIndex] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -40,35 +55,62 @@ export default function ChatbotPage() {
   }, [messages, isLoading]);
 
   const handleSelectSlot = (slot: SuggestedSlot, specialtyId?: number | null, userSymptoms?: string) => {
-    // Populate AppointmentContext
-    if (specialtyId) {
-      dispatch({ type: 'SET_SPECIALTY', id: specialtyId, name: slot.specialtyName });
+    const targetSpecId = specialtyId || slot.specialtyId;
+    if (targetSpecId) {
+      dispatch({ type: 'SET_SPECIALTY', id: targetSpecId, name: slot.specialtyName });
     }
-    dispatch({
-      type: 'SET_DOCTOR',
-      id: slot.doctorId,
-      fullName: slot.doctorName,
-    });
+    if (slot.doctorId) {
+      dispatch({
+        type: 'SET_DOCTOR',
+        id: slot.doctorId,
+        fullName: slot.doctorName,
+      });
+    }
     dispatch({ type: 'SET_DATE', value: slot.date });
-    dispatch({
-      type: 'SET_SHIFT',
-      id: slot.shiftId,
-      slotId: slot.slotId,
-      slotStartTime: slot.startTime,
-      slotEndTime: slot.endTime,
-      slotNumber: slot.slotNumber,
-    });
+    if (slot.shiftId && slot.slotId) {
+      dispatch({
+        type: 'SET_SHIFT',
+        id: slot.shiftId,
+        slotId: slot.slotId,
+        slotStartTime: slot.startTime,
+        slotEndTime: slot.endTime,
+        slotNumber: slot.slotNumber || 1,
+      });
+    }
     if (userSymptoms) {
       sessionStorage.setItem('appointment_intake_draft', JSON.stringify({
         symptoms: userSymptoms,
         source: 'chatbot',
       }));
     }
-    dispatch({ type: 'SET_STEP', step: 3 }); // Advance directly to patient info step
-    navigate('/booking');
+    dispatch({ type: 'SET_STEP', step: 3 });
+    navigate('/appointment');
   };
 
-  const sendMessage = async (textToSend: string) => {
+  const handleAppendBotMessage = (partial: Partial<ChatMessage> & { text: string }) => {
+    const botMsg: ChatMessage = {
+      id: (Date.now() + Math.random()).toString(),
+      isUser: false,
+      timestamp: new Date(),
+      ...partial,
+    };
+    setMessages((prev) => [...prev, botMsg]);
+  };
+
+  const handleActionSettled = (pendingActionId: string, nextStatus: 'EXECUTED' | 'CANCELLED') => {
+    if (nextStatus === 'EXECUTED') {
+      setSelectedAppointmentIndex(null);
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.pendingAction && m.pendingAction.pendingActionId === pendingActionId
+          ? { ...m, pendingAction: { ...m.pendingAction, status: nextStatus } }
+          : m,
+      ),
+    );
+  };
+
+  const sendMessage = async (textToSend: string, overrideAppointmentIndex?: number | null) => {
     if (!textToSend.trim() || isLoading) return;
 
     const userMessage: ChatMessage = {
@@ -83,20 +125,55 @@ export default function ChatbotPage() {
     setIsLoading(true);
 
     try {
-      // Build lightweight conversation history
       const history = messages.slice(-4).map((m) => ({
         role: m.isUser ? 'user' : 'model',
         text: m.text,
       }));
 
-      const res = await askChatbot(userMessage.text, history);
+      const res = await askChatbot(userMessage.text, history, sessionId || undefined);
+      if (res.sessionId && res.sessionId !== sessionId) {
+        setSessionId(res.sessionId);
+        sessionStorage.setItem(CHAT_SESSION_STORAGE_KEY, res.sessionId);
+      }
+
+      const nextAppointments =
+        res.appointments && res.appointments.length > 0 ? res.appointments : listedAppointments;
+      if (res.appointments && res.appointments.length > 0) {
+        setListedAppointments(res.appointments);
+      }
+
+      const inferredIdx =
+        overrideAppointmentIndex ?? resolveAppointmentIndexFromText(userMessage.text, nextAppointments);
+      if (inferredIdx !== null) {
+        setSelectedAppointmentIndex(inferredIdx);
+      }
+
+      const isRescheduleContext = inferRescheduleContextForReply({
+        userText: userMessage.text,
+        replyIntent: res.intent,
+        listedAppointments: nextAppointments,
+        overrideAppointmentIndex,
+      });
+
       const botMessage: ChatMessage = {
         id: (Date.now() + 1).toString(),
         text: res.answer,
         isUser: false,
         timestamp: new Date(),
+        intent: res.intent,
+        isRescheduleContext,
+        rescheduleAppointmentIndex: isRescheduleContext
+          ? getEffectiveRescheduleIndex(inferredIdx ?? selectedAppointmentIndex, nextAppointments)
+          : null,
         urgency: res.urgency,
+        specialtyId: res.specialtyId,
+        requiresLogin: res.requiresLogin,
+        appointments: res.appointments,
+        slotOptions: res.slotOptions,
         suggestedSlots: res.suggestedSlots,
+        pendingAction: res.pendingAction,
+        handoffTicket: res.handoffTicket,
+        quickReplies: res.quickReplies,
         actions: res.actions,
       };
       setMessages((prev) => [...prev, botMessage]);
@@ -141,7 +218,13 @@ export default function ChatbotPage() {
           <button
             type="button"
             className="cb-header-btn"
-            onClick={() => setMessages([messages[0]])}
+            onClick={() => {
+              sessionStorage.removeItem(CHAT_SESSION_STORAGE_KEY);
+              setSessionId('');
+              setListedAppointments([]);
+              setSelectedAppointmentIndex(null);
+              setMessages([messages[0]]);
+            }}
             title="Bắt đầu hội thoại mới"
           >
             Cuộc trò chuyện mới
@@ -193,29 +276,26 @@ export default function ChatbotPage() {
                   )}
                 </div>
 
-                {/* Suggested Slots */}
-                {message.suggestedSlots && message.suggestedSlots.length > 0 && (
-                  <div className="mt-2 p-2 bg-light rounded border">
-                    <div className="small fw-bold text-primary mb-2">
-                      📅 Lịch khám trống phù hợp với triệu chứng của bạn:
-                    </div>
-                    <div className="d-flex flex-wrap gap-2">
-                      {message.suggestedSlots.map((slot) => (
-                        <button
-                          key={`${slot.shiftId}-${slot.slotId}`}
-                          type="button"
-                          className="btn btn-outline-primary btn-sm text-start"
-                          onClick={() => {
-                            const lastUserMsg = [...messages].reverse().find((m) => m.isUser);
-                            handleSelectSlot(slot, message.suggestedSlots?.[0]?.shiftId, lastUserMsg?.text);
-                          }}
-                        >
-                          <div className="fw-bold">{slot.date} | {slot.startTime} - {slot.endTime}</div>
-                          <div className="small text-muted">{slot.doctorName}</div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                {/* Interactive AI Receptionist Action Cards & Slots */}
+                {!message.isUser && (
+                  <ChatActionCards
+                    message={message}
+                    sessionId={sessionId}
+                    listedAppointments={listedAppointments}
+                    selectedAppointmentIndex={selectedAppointmentIndex}
+                    onSelectAppointmentIndex={setSelectedAppointmentIndex}
+                    onChooseRescheduleAppointment={(idx, q) => {
+                      setSelectedAppointmentIndex(idx);
+                      void sendMessage(q, idx);
+                    }}
+                    onSelectBookingSlot={(slot) => {
+                      const lastUserMsg = [...messages].reverse().find((m) => m.isUser);
+                      handleSelectSlot(slot, message.specialtyId, lastUserMsg?.text);
+                    }}
+                    onQuickReply={(q) => void sendMessage(q)}
+                    onAppendBotMessage={handleAppendBotMessage}
+                    onActionSettled={handleActionSettled}
+                  />
                 )}
 
                 {message.isError && message.retryText && (
@@ -259,7 +339,7 @@ export default function ChatbotPage() {
               onClick={() => sendMessage(topic.text)}
               disabled={isLoading}
             >
-              <span>{topic.icon}</span> {topic.text}
+              <span>{topic.icon}</span> {topic.label}
             </button>
           ))}
         </div>
@@ -270,7 +350,7 @@ export default function ChatbotPage() {
             ref={inputRef}
             type="text"
             className="cb-input-field"
-            placeholder="Mô tả triệu chứng hoặc câu hỏi về phòng khám (tối đa 1000 ký tự)..."
+            placeholder="Hỏi về đặt/đổi lịch, giá khám, giờ làm việc hoặc triệu chứng…"
             value={inputValue}
             maxLength={1000}
             onChange={(e) => setInputValue(e.target.value)}

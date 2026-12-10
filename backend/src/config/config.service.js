@@ -320,21 +320,42 @@ class ConfigService {
     return this.getString('GEMINI_API_KEY', '');
   }
 
+  get geminiApiKeyEval() {
+    return this.getString('GEMINI_API_KEY_EVAL', '');
+  }
+
   get geminiModels() {
-    const raw = this.getString('GEMINI_MODELS', 'gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.8-flash,gemini-3-flash-preview,gemini-flash-latest,gemini-2.5-flash-lite');
+    const raw = this.getString('GEMINI_MODELS', 'gemini-3.5-flash-lite,gemini-3.5-flash');
     return raw.split(',').map((s) => s.trim()).filter(Boolean);
   }
 
   get chatDailyBudget() {
-    return this.getNumber('CHAT_DAILY_BUDGET', 500); // Max daily Gemini calls for chat
+    return this.getNumber('CHAT_DAILY_BUDGET', 200); // Max daily Gemini calls for chat
   }
 
   get intakeSummaryDailyBudget() {
-    return this.getNumber('INTAKE_SUMMARY_DAILY_BUDGET', 200); // Max daily Gemini calls for intake summary
+    return this.getNumber('INTAKE_SUMMARY_DAILY_BUDGET', 100); // Max daily Gemini calls for intake summary
+  }
+
+  get chatMaxLlmCallsPerMessage() {
+    const raw = this.getNumber('CHAT_MAX_LLM_CALLS_PER_MESSAGE', 2);
+    return Math.min(4, Math.max(1, Number.isFinite(raw) ? raw : 2));
+  }
+
+  get maxCustomScopeExamples() {
+    return Math.max(1, this.getNumber('MAX_CUSTOM_SCOPE_EXAMPLES', 100));
   }
 
   get chatMinConfidence() {
     return this.getNumber('CHAT_MIN_CONFIDENCE', 0.55);
+  }
+
+  get chatOfftopicMinConfidence() {
+    return this.getNumber('CHAT_OFFTOPIC_MIN_CONFIDENCE', 0.8);
+  }
+
+  get chatVetoMinConfidence() {
+    return this.getNumber('CHAT_VETO_MIN_CONFIDENCE', 0.9);
   }
 
   get clinicName() {
@@ -351,6 +372,133 @@ class ConfigService {
 
   get clinicOpenHours() {
     return this.getString('CLINIC_OPEN_HOURS', 'Thứ 2 - Thứ 7: 07:30 - 20:00, Chủ Nhật: 08:00 - 12:00');
+  }
+
+  get clinicParkingInfo() {
+    return this.getString('CLINIC_PARKING_INFO', '');
+  }
+
+  get clinicBookingSteps() {
+    const raw = this.getString('CLINIC_BOOKING_STEPS', '');
+    if (!raw) return [];
+    return raw
+      .split(/\s*\|\|\s*|\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  get clinicPaymentMethods() {
+    const raw = this.getString('CLINIC_PAYMENT_METHODS', '');
+    if (!raw) return [];
+    return raw
+      .split(/\s*\|\|\s*|\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  get clinicWebsiteDomain() {
+    return this.getString('CLINIC_WEBSITE_DOMAIN', 'nanoclinic.vn').toLowerCase();
+  }
+
+  get chatLlmFirst() {
+    return this.getBoolean('CHAT_LLM_FIRST', true);
+  }
+
+  get chatTotalTimeoutMs() {
+    const raw = this.getNumber('CHAT_TOTAL_TIMEOUT_MS', 15000);
+    return Math.max(50, Number.isFinite(raw) ? Math.floor(raw) : 15000);
+  }
+
+  get chatFinalAnswerMode() {
+    const raw = this.getString('CHAT_FINAL_ANSWER_MODE', 'any').toLowerCase();
+    return raw === 'two_step' ? 'two_step' : 'any';
+  }
+
+  get chatRateLimitGuestMax() {
+    const raw = this.getNumber('CHAT_RATE_LIMIT_GUEST_MAX', 8);
+    return Math.max(1, Number.isFinite(raw) ? raw : 8);
+  }
+
+  get chatRateLimitUserMax() {
+    const raw = this.getNumber('CHAT_RATE_LIMIT_USER_MAX', 10);
+    return Math.max(1, Number.isFinite(raw) ? raw : 10);
+  }
+
+  get chatSemanticRouter() {
+    return this.getBoolean('CHAT_SEMANTIC_ROUTER', false);
+  }
+
+  get embeddingDailyBudget() {
+    return this.getNumber('EMBEDDING_DAILY_BUDGET', 150);
+  }
+
+  get chatEmbeddingModel() {
+    return this.getString('CHAT_EMBEDDING_MODEL', '');
+  }
+
+  get chatSemanticTopK() {
+    const raw = this.getNumber('CHAT_SEMANTIC_TOP_K', 8);
+    return Math.min(20, Math.max(1, Number.isFinite(raw) ? raw : 8));
+  }
+
+  get featureAiReceptionist() {
+    return this.getBoolean('FEATURE_AI_RECEPTIONIST', false);
+  }
+
+  get aiReceptionistDailyBudget() {
+    return this.getNumber('AI_RECEPTIONIST_DAILY_BUDGET', 150);
+  }
+
+  get aiUsageNamespace() {
+    const raw = this.getString('AI_USAGE_NAMESPACE', 'app')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '');
+    return raw || 'app';
+  }
+
+  get aiEvalDailyBudget() {
+    return this.getNumber('AI_EVAL_DAILY_BUDGET', 10000);
+  }
+
+  get evalRequestTimeoutMs() {
+    const raw = this.getNumber('EVAL_REQUEST_TIMEOUT_MS', 30000);
+    return Math.max(50, Number.isFinite(raw) ? Math.floor(raw) : 30000);
+  }
+
+  get chatMaxActionsPerDay() {
+    return this.getNumber('CHAT_MAX_ACTIONS_PER_DAY', 5);
+  }
+
+  get maxPatientReschedules() {
+    return this.getNumber('MAX_PATIENT_RESCHEDULES', 2);
+  }
+
+  get chatSessionTtlMinutes() {
+    return this.getNumber('CHAT_SESSION_TTL_MINUTES', 30);
+  }
+
+  get pendingActionTtlMinutes() {
+    return this.getNumber('PENDING_ACTION_TTL_MINUTES', 10);
+  }
+
+  get handoffNotifyEmails() {
+    return this.getArray('HANDOFF_NOTIFY_EMAILS', []);
+  }
+
+  get slotSuggestMinLeadMinutes() {
+    // Booking flow (patientAppointment.bookAppointment / patientShift) currently enforces `slot.startTime > currentTime` (0 min lead);
+    // chatbot slot suggestion defaults to max(30, bookingRule) = 30 minutes minimum lead time.
+    const bookingRuleMinMinutes = 0;
+    const fallbackDefault = Math.max(30, bookingRuleMinMinutes);
+    const raw = this.getNumber('SLOT_SUGGEST_MIN_LEAD_MINUTES', fallbackDefault);
+    return Math.max(30, Number.isFinite(raw) ? Math.floor(raw) : fallbackDefault);
+  }
+
+  get emergencyGeneralNotice() {
+    return this.getString(
+      'EMERGENCY_GENERAL_NOTICE',
+      '⚠️ **Lưu ý an toàn:** Nếu xuất hiện dấu hiệu nặng hoặc bất thường đột ngột (đau dữ dội, khó thở, yếu liệt, nói khó, sốt cao không hạ, nôn nhiều, lú lẫn...), hãy gọi **115** hoặc đến cơ sở cấp cứu gần nhất ngay.',
+    );
   }
 
   /**
@@ -405,10 +553,41 @@ class ConfigService {
       geminiApiKey: this.geminiApiKey,
       geminiModels: this.geminiModels,
       chatDailyBudget: this.chatDailyBudget,
+      intakeSummaryDailyBudget: this.intakeSummaryDailyBudget,
+      chatMaxLlmCallsPerMessage: this.chatMaxLlmCallsPerMessage,
+      maxCustomScopeExamples: this.maxCustomScopeExamples,
+      chatMinConfidence: this.chatMinConfidence,
+      chatOfftopicMinConfidence: this.chatOfftopicMinConfidence,
+      chatVetoMinConfidence: this.chatVetoMinConfidence,
       clinicName: this.clinicName,
       clinicAddress: this.clinicAddress,
       clinicHotline: this.clinicHotline,
       clinicOpenHours: this.clinicOpenHours,
+      clinicParkingInfo: this.clinicParkingInfo,
+      clinicBookingSteps: this.clinicBookingSteps,
+      clinicPaymentMethods: this.clinicPaymentMethods,
+      clinicWebsiteDomain: this.clinicWebsiteDomain,
+      chatLlmFirst: this.chatLlmFirst,
+      chatTotalTimeoutMs: this.chatTotalTimeoutMs,
+      chatFinalAnswerMode: this.chatFinalAnswerMode,
+      chatRateLimitGuestMax: this.chatRateLimitGuestMax,
+      chatRateLimitUserMax: this.chatRateLimitUserMax,
+      chatSemanticRouter: this.chatSemanticRouter,
+      embeddingDailyBudget: this.embeddingDailyBudget,
+      chatEmbeddingModel: this.chatEmbeddingModel,
+      chatSemanticTopK: this.chatSemanticTopK,
+      featureAiReceptionist: this.featureAiReceptionist,
+      aiReceptionistDailyBudget: this.aiReceptionistDailyBudget,
+      aiUsageNamespace: this.aiUsageNamespace,
+      aiEvalDailyBudget: this.aiEvalDailyBudget,
+      evalRequestTimeoutMs: this.evalRequestTimeoutMs,
+      chatMaxActionsPerDay: this.chatMaxActionsPerDay,
+      maxPatientReschedules: this.maxPatientReschedules,
+      chatSessionTtlMinutes: this.chatSessionTtlMinutes,
+      pendingActionTtlMinutes: this.pendingActionTtlMinutes,
+      handoffNotifyEmails: this.handoffNotifyEmails,
+      slotSuggestMinLeadMinutes: this.slotSuggestMinLeadMinutes,
+      emergencyGeneralNotice: this.emergencyGeneralNotice,
     };
   }
 }

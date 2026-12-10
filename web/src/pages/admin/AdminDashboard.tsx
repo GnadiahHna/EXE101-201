@@ -23,6 +23,12 @@ import {
   type AdminUser,
 } from '../../api/admin';
 import { fetchDoctorsAll, type Doctor } from '../../api/doctor';
+import {
+  fetchAdminAiUsage,
+  fetchAiReceptionistAnalytics,
+  type AdminAiUsageData,
+  type AiReceptionistAnalyticsData,
+} from '../../api/aiReceptionist';
 import { useAuth } from '../../hooks/useAuth';
 
 type EnhancedUser = AdminUser & {
@@ -40,6 +46,8 @@ export default function AdminDashboard() {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [receptionists, setReceptionists] = useState<AdminUser[]>([]);
+  const [aiStats, setAiStats] = useState<AiReceptionistAnalyticsData | null>(null);
+  const [aiUsage, setAiUsage] = useState<AdminAiUsageData | null>(null);
 
   // Modal & filter state
   const [showAllUsersModal, setShowAllUsersModal] = useState(false);
@@ -59,30 +67,34 @@ export default function AdminDashboard() {
     variant: 'success',
   });
 
-  const loadDashboardData = async () => {
-    try {
-      const [allUsersData, doctorsData, receptionistsData] = await Promise.all([
-        fetchAllUsersIncludingDisabled(),
-        fetchDoctorsAll(),
-        fetchAdminReceptionists(),
-      ]);
-      setUsers(allUsersData ?? []);
-      setDoctors(doctorsData ?? []);
-      setReceptionists(receptionistsData ?? []);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Không thể tải dữ liệu tổng quan';
-      setError(message);
-    }
-  };
-
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    setError('');
 
-    loadDashboardData().finally(() => {
-      if (alive) setLoading(false);
-    });
+    const loadDashboardData = async () => {
+      try {
+        const [allUsersData, doctorsData, receptionistsData, aiAnalyticsData, aiUsageData] = await Promise.all([
+          fetchAllUsersIncludingDisabled(),
+          fetchDoctorsAll(),
+          fetchAdminReceptionists(),
+          fetchAiReceptionistAnalytics().catch(() => null),
+          fetchAdminAiUsage().catch(() => null),
+        ]);
+        if (!alive) return;
+        setUsers(allUsersData ?? []);
+        setDoctors(doctorsData ?? []);
+        setReceptionists(receptionistsData ?? []);
+        setAiStats(aiAnalyticsData);
+        setAiUsage(aiUsageData);
+      } catch (err: unknown) {
+        if (!alive) return;
+        const message = err instanceof Error ? err.message : 'Không thể tải dữ liệu tổng quan';
+        setError(message);
+      } finally {
+        if (alive) setLoading(false);
+      }
+    };
+
+    void loadDashboardData();
 
     return () => {
       alive = false;
@@ -447,6 +459,159 @@ export default function AdminDashboard() {
                 </Card.Body>
               </Card>
             </Col>
+
+            {/* Thống kê AI Usage & Quota hôm nay */}
+            {aiUsage && (
+              <Col xl={12}>
+                <Card className="shadow-sm border-0">
+                  <Card.Header className="d-flex justify-content-between align-items-center py-3">
+                    <div>
+                      <Card.Title as="h5" className="mb-0">
+                        Hạn mức AI hôm nay ({aiUsage.date})
+                      </Card.Title>
+                      <div className="small text-muted">
+                        Tối đa {aiUsage.maxCallsPerMessage} lệnh/tin • Tổng: {aiUsage.totals.count}/{aiUsage.totals.budget} lượt ({aiUsage.totals.usagePercent}%)
+                      </div>
+                    </div>
+                    <Button size="sm" variant="outline-secondary" onClick={() => navigate('/admin/scope-misses')}>
+                      Rà soát Scope Misses &amp; Few-Shot
+                    </Button>
+                  </Card.Header>
+                  <Card.Body>
+                    {Array.isArray(aiUsage.adminAlerts) &&
+                      aiUsage.adminAlerts.map((alert) => (
+                        <Alert key={alert.type} variant={alert.severity === 'danger' ? 'danger' : 'warning'} className="mb-3">
+                          <div className="fw-semibold">{alert.title}</div>
+                          <div className="small mt-1">{alert.message}</div>
+                          <div className="small mt-1 text-dark">{alert.recommendation}</div>
+                        </Alert>
+                      ))}
+                    <Row className="g-3">
+                      {aiUsage.purposes.map((item) => (
+                        <Col key={item.purpose} md={4} sm={12}>
+                          <div className="p-2 rounded border bg-light h-100">
+                            <div className="d-flex justify-content-between align-items-center mb-1">
+                              <span className="small fw-semibold">{item.label}</span>
+                              <Badge bg={item.exhausted ? 'danger' : item.usagePercent >= 80 ? 'warning' : 'success'}>
+                                {item.count}/{item.budget}
+                              </Badge>
+                            </div>
+                            <div className="small text-muted">
+                              Còn lại: <strong>{item.remaining}</strong> lượt • Tokens: {item.totalTokens.toLocaleString()}
+                            </div>
+                            {(Number(item.budgetRejectedCount || 0) > 0 || item.exhausted) && (
+                              <div className="small text-warning-emphasis mt-1">
+                                Ngân sách app chạm trần (<code>fallback_budget</code>):{' '}
+                                <strong>{Number(item.budgetRejectedCount || 0)}</strong> lượt từ chối
+                              </div>
+                            )}
+                            {Number(item.googleQuotaDailyCount || 0) > 0 && (
+                              <div className="small text-danger mt-1">
+                                Google API 429 hết RPD (<code>fallback_quota_daily</code>):{' '}
+                                <strong>{item.googleQuotaDailyCount}</strong> lượt
+                                {item.lastRetryAfterText ? ` (retry sau ${item.lastRetryAfterText})` : ''}
+                              </div>
+                            )}
+                            {Number(item.googleQuotaRpmCount || 0) > 0 && (
+                              <div className="small text-muted mt-1">
+                                Google API giới hạn RPM (<code>fallback_quota_rpm</code>):{' '}
+                                <strong>{item.googleQuotaRpmCount}</strong> lượt
+                              </div>
+                            )}
+                          </div>
+                        </Col>
+                      ))}
+                    </Row>
+                  </Card.Body>
+                </Card>
+              </Col>
+            )}
+
+            {/* Thống kê AI Lễ tân 24/7 */}
+            {aiStats && (
+              <Col xl={12}>
+                <Card className="shadow-sm border-0">
+                  <Card.Header className="d-flex justify-content-between align-items-center py-3">
+                    <Card.Title as="h5" className="mb-0">
+                      Thống kê AI Lễ tân 24/7
+                    </Card.Title>
+                    <Button size="sm" variant="outline-primary" onClick={() => navigate('/admin/knowledge')}>
+                      Quản lý KB & Câu chưa trả lời
+                    </Button>
+                  </Card.Header>
+                  <Card.Body>
+                    <Row className="g-3 mb-3">
+                      <Col md={3} sm={6}>
+                        <div className="p-2 rounded bg-light">
+                          <div className="small text-muted">Giải quyết tự động (không cần lễ tân)</div>
+                          <div className="fs-4 fw-bold text-primary">
+                            {aiStats.resolvedWithoutHandoffRatePercent}%
+                          </div>
+                          <div className="small text-muted">{aiStats.resolvedWithoutHandoffCount}/{aiStats.totalChatSessions} phiên</div>
+                        </div>
+                      </Col>
+                      <Col md={3} sm={6}>
+                        <div className="p-2 rounded bg-light">
+                          <div className="small text-muted">Đổi / Hủy lịch qua Chat</div>
+                          <div className="fs-4 fw-bold text-success">
+                            {aiStats.chatRescheduleCount} / {aiStats.chatCancelCount}
+                          </div>
+                          <div className="small text-muted">Đổi lịch / Hủy lịch</div>
+                        </div>
+                      </Col>
+                      <Col md={3} sm={6}>
+                        <div className="p-2 rounded bg-light">
+                          <div className="small text-muted">Thời gian xử lý phiếu TB</div>
+                          <div className="fs-4 fw-bold text-dark">
+                            {aiStats.avgHandoffResolutionMinutes} phút
+                          </div>
+                          <div className="small text-muted">{aiStats.resolvedHandoffsCount} phiếu đã xử lý</div>
+                        </div>
+                      </Col>
+                      <Col md={3} sm={6}>
+                        <div className="p-2 rounded bg-light">
+                          <div className="small text-muted">Slot lấp lại qua Waitlist (sau đổi chat)</div>
+                          <div className="fs-4 fw-bold text-info">
+                            {aiStats.waitlistSlotsFilledAfterChatReschedule}
+                          </div>
+                          <div className="small text-muted">{aiStats.waitlistBookedAfterChatReschedule} đã chốt đặt</div>
+                        </div>
+                      </Col>
+                    </Row>
+                    <Row className="g-3">
+                      <Col md={6}>
+                        <div className="small fw-semibold mb-1">Phiếu chuyển lễ tân theo lý do</div>
+                        {aiStats.handoffsByReason.length === 0 ? (
+                          <div className="small text-muted">Chưa có phiếu chuyển lễ tân.</div>
+                        ) : (
+                          <div className="d-flex flex-wrap gap-2">
+                            {aiStats.handoffsByReason.map((r) => (
+                              <Badge key={r.reason} bg="secondary">
+                                {r.reason}: {r.count}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </Col>
+                      <Col md={6}>
+                        <div className="small fw-semibold mb-1">Top câu hỏi chưa trả lời được</div>
+                        {aiStats.topUnansweredQuestions.length === 0 ? (
+                          <div className="small text-muted">Chưa có câu hỏi bị trượt KB.</div>
+                        ) : (
+                          <ul className="small mb-0 ps-3">
+                            {aiStats.topUnansweredQuestions.slice(0, 5).map((q) => (
+                              <li key={q.id}>
+                                {q.sampleQuestion} <Badge bg="warning" text="dark">{q.count}x</Badge>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </Col>
+                    </Row>
+                  </Card.Body>
+                </Card>
+              </Col>
+            )}
           </Row>
         </>
       )}

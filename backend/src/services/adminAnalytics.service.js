@@ -1,5 +1,5 @@
 const { User, Specialty, Appointment } = require('../models');
-const { ROLES, ROLE_VALUES, APPOINTMENT_STATUSES } = require('../constants/enums');
+const { ROLES, ROLE_VALUES, APPOINTMENT_STATUSES, AUDIT_ACTIONS } = require('../constants/enums');
 const ApiError = require('../utils/ApiError');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1009,7 +1009,7 @@ function getMetricCatalog() {
 }
 
 async function getOperationalKpiAnalytics() {
-  const { Waitlist, PaymentTransaction } = require('../models');
+  const { Waitlist } = require('../models');
 
   const [totalAppointments, noShowAppointments, waitlistEntries, waitlistBooked, revenueBySpecialtyAgg] = await Promise.all([
     Appointment.countDocuments({ status: { $in: [APPOINTMENT_STATUSES.COMPLETED, APPOINTMENT_STATUSES.NO_SHOW] } }),
@@ -1060,6 +1060,240 @@ async function getOperationalKpiAnalytics() {
   };
 }
 
+/**
+ * C10: AI Receptionist 24/7 KPI Analytics
+ * - Resolved without handoff rate
+ * - Chat reschedule & cancel counts
+ * - Handoff breakdown by reason + avg resolution time
+ * - Top unanswered questions
+ * - Waitlist slots filled after patient chat reschedule
+ */
+async function getAiReceptionistAnalytics() {
+  const {
+    ChatSession,
+    HandoffTicket,
+    UnansweredQuestion,
+    AuditLog,
+    Waitlist,
+  } = require('../models');
+
+  const [
+    totalSessions,
+    handedOffSessions,
+    chatRescheduleCount,
+    chatCancelCount,
+    handoffsByReasonAgg,
+    resolvedTickets,
+    topUnansweredQuestions,
+    waitlistOfferedAfterChatReschedule,
+    waitlistBookedAfterChatReschedule,
+  ] = await Promise.all([
+    ChatSession.countDocuments({}),
+    ChatSession.countDocuments({ handedOff: true }),
+    AuditLog.countDocuments({ action: AUDIT_ACTIONS.CHAT_RESCHEDULE_APPOINTMENT }),
+    AuditLog.countDocuments({ action: AUDIT_ACTIONS.CHAT_CANCEL_APPOINTMENT }),
+    HandoffTicket.aggregate([
+      { $group: { _id: '$reason', count: { $sum: 1 } } },
+      { $project: { _id: 0, reason: '$_id', count: 1 } },
+      { $sort: { count: -1 } },
+    ]),
+    HandoffTicket.find({ status: 'RESOLVED', resolvedAt: { $ne: null } })
+      .select('createdAt resolvedAt')
+      .lean(),
+    UnansweredQuestion.find({ status: 'OPEN' })
+      .sort({ count: -1, lastAskedAt: -1 })
+      .limit(10)
+      .select('id sampleQuestion count lastAskedAt status')
+      .lean(),
+    Waitlist.countDocuments({
+      releasedSource: 'chat_reschedule',
+      status: { $in: ['HOLDING', 'BOOKED'] },
+    }),
+    Waitlist.countDocuments({
+      releasedSource: 'chat_reschedule',
+      status: 'BOOKED',
+    }),
+  ]);
+
+  const resolvedWithoutHandoffCount = Math.max(0, totalSessions - handedOffSessions);
+  const resolvedWithoutHandoffRatePercent = roundPercent(resolvedWithoutHandoffCount, totalSessions);
+
+  let avgResolutionMinutes = 0;
+  if (resolvedTickets.length > 0) {
+    const totalMinutes = resolvedTickets.reduce((sum, t) => {
+      const diff = new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime();
+      return sum + Math.max(0, diff / 60000);
+    }, 0);
+    avgResolutionMinutes = Math.round((totalMinutes / resolvedTickets.length) * 100) / 100;
+  }
+
+  return {
+    privacy: buildPrivacyMeta(),
+    totalChatSessions: totalSessions,
+    resolvedWithoutHandoffCount,
+    resolvedWithoutHandoffRatePercent,
+    chatRescheduleCount,
+    chatCancelCount,
+    handoffsByReason: handoffsByReasonAgg,
+    resolvedHandoffsCount: resolvedTickets.length,
+    avgHandoffResolutionMinutes: avgResolutionMinutes,
+    topUnansweredQuestions,
+    waitlistSlotsFilledAfterChatReschedule: waitlistOfferedAfterChatReschedule,
+    waitlistBookedAfterChatReschedule,
+  };
+}
+
+async function getAiUsageSummary() {
+  const { AiUsage } = require('../models');
+  const { configService } = require('../config/config.service');
+  const { clock } = require('./clock.service');
+  const { toClinicDateString } = require('../utils/timezone');
+
+  const timeZone = configService.clinicTimeZone || 'Asia/Ho_Chi_Minh';
+  const todayStr = toClinicDateString(clock.now(), timeZone);
+  const docs = await AiUsage.find({
+    date: todayStr,
+    $or: [{ namespace: 'app' }, { namespace: { $exists: false } }],
+  }).lean();
+  const appDocs = docs.filter((d) => !String(d.purpose || '').startsWith('eval:'));
+  const byPurpose = new Map(appDocs.map((d) => [d.purpose, d]));
+
+  const tracked = [
+    { purpose: 'triage', label: 'Chatbot Phân luồng & Scope Gate', budget: configService.chatDailyBudget },
+    { purpose: 'receptionist', label: 'AI Lễ tân 24/7 (Tool Calling)', budget: configService.aiReceptionistDailyBudget },
+    { purpose: 'intake_summary', label: 'Tóm tắt Khám (Intake Summary)', budget: configService.intakeSummaryDailyBudget },
+  ];
+
+  const purposes = tracked.map((item) => {
+    const doc = byPurpose.get(item.purpose);
+    const count = Number(doc?.count || 0);
+    const totalTokens = Number(doc?.totalTokens || 0);
+    const budget = Number(item.budget || 0);
+    const remaining = Math.max(0, budget - count);
+    const usagePercent = budget > 0 ? Math.min(100, Math.round((count / budget) * 10000) / 100) : 0;
+    const budgetRejectedCount = Number(doc?.budgetRejectedCount || 0);
+    const googleQuotaDailyCount = Number(doc?.googleQuotaDailyCount || 0);
+    const googleQuotaRpmCount = Number(doc?.googleQuotaRpmCount || 0);
+    const exhausted = budget > 0 && count >= budget;
+    const googleDailyQuotaExhausted = googleQuotaDailyCount > 0;
+    return {
+      purpose: item.purpose,
+      label: item.label,
+      count,
+      budget,
+      remaining,
+      totalTokens,
+      usagePercent,
+      exhausted,
+      budgetExhausted: exhausted,
+      budgetRejectedCount,
+      googleQuotaDailyCount,
+      googleQuotaRpmCount,
+      googleDailyQuotaExhausted,
+      lastFailureSource: doc?.lastFailureSource || null,
+      lastFailureAt: doc?.lastFailureAt || null,
+      lastRetryAfterText: doc?.lastRetryAfterText || null,
+    };
+  });
+
+  const totals = purposes.reduce(
+    (acc, p) => {
+      acc.count += p.count;
+      acc.budget += p.budget;
+      acc.totalTokens += p.totalTokens;
+      acc.budgetRejectedCount += p.budgetRejectedCount;
+      acc.googleQuotaDailyCount += p.googleQuotaDailyCount;
+      acc.googleQuotaRpmCount += p.googleQuotaRpmCount;
+      return acc;
+    },
+    { count: 0, budget: 0, totalTokens: 0, budgetRejectedCount: 0, googleQuotaDailyCount: 0, googleQuotaRpmCount: 0 },
+  );
+  totals.remaining = Math.max(0, totals.budget - totals.count);
+  totals.usagePercent = totals.budget > 0 ? Math.min(100, Math.round((totals.count / totals.budget) * 10000) / 100) : 0;
+
+  const exhaustedAppPurposes = purposes
+    .filter((p) => p.exhausted || p.budgetRejectedCount > 0)
+    .map((p) => ({
+      purpose: p.purpose,
+      label: p.label,
+      count: p.count,
+      budget: p.budget,
+      budgetRejectedCount: p.budgetRejectedCount,
+    }));
+  const appBudgetExhausted = purposes.some((p) => p.exhausted) || totals.budgetRejectedCount > 0;
+
+  const exhaustedGooglePurposes = purposes
+    .filter((p) => p.googleDailyQuotaExhausted)
+    .map((p) => ({
+      purpose: p.purpose,
+      label: p.label,
+      googleQuotaDailyCount: p.googleQuotaDailyCount,
+      lastRetryAfterText: p.lastRetryAfterText,
+      lastFailureAt: p.lastFailureAt,
+    }));
+  const googleDailyQuotaExhausted = exhaustedGooglePurposes.length > 0;
+
+  const adminAlerts = [];
+  if (appBudgetExhausted) {
+    const detailList = exhaustedAppPurposes
+      .map(
+        (p) =>
+          `${p.label} (${p.purpose}: ${p.count}/${p.budget} lượt` +
+          `${p.budgetRejectedCount > 0 ? `, ${p.budgetRejectedCount} lượt fallback_budget` : ''})`,
+      )
+      .join('; ');
+    adminAlerts.push({
+      type: 'app_budget',
+      severity: 'warning',
+      title: 'Ngân sách AI nội bộ của ứng dụng đã hết hôm nay',
+      message: `Ngân sách app đã chạm giới hạn cho: ${detailList}. Lưu ý: đây là giới hạn do app cấu hình (fallback_budget), tách biệt với hạn mức từ Google API.`,
+      recommendation:
+        'Gợi ý xử lý cho Admin trong demo: tăng ngân sách AI_RECEPTIONIST_DAILY_BUDGET hoặc CHAT_DAILY_BUDGET rồi khởi động lại backend, chạy `npm run ai-usage:reset-today -- --yes` trên môi trường dev/demo, hoặc chờ sang ngày hôm sau (00:00 giờ phòng khám).',
+      purposes: exhaustedAppPurposes.map((p) => p.purpose),
+    });
+  }
+
+  if (googleDailyQuotaExhausted) {
+    const gList = exhaustedGooglePurposes
+      .map(
+        (p) =>
+          `${p.label} (${p.purpose}: ${p.googleQuotaDailyCount} lượt 429 PerDay` +
+          `${p.lastRetryAfterText ? `, retry sau ${p.lastRetryAfterText}` : ''})`,
+      )
+      .join('; ');
+    adminAlerts.push({
+      type: 'google_quota_daily',
+      severity: 'danger',
+      title: 'Hạn mức ngày (RPD) của Google Gemini API đã cạn (429 PerDay)',
+      message: `Google API báo hết hạn mức ngày (fallback_quota_daily) ở: ${gList}.`,
+      recommendation:
+        'Gợi ý xử lý: đổi/thêm GEMINI_API_KEY khác có hạn mức mới, nâng gói Google AI Studio, hoặc chờ Google API reset RPD trong ngày tiếp theo.',
+      purposes: exhaustedGooglePurposes.map((p) => p.purpose),
+    });
+  }
+
+  const friendlyNotice =
+    adminAlerts.length > 0 ? adminAlerts.map((a) => `${a.message} ${a.recommendation}`).join(' ') : null;
+
+  return {
+    date: todayStr,
+    clinicTimeZone: timeZone,
+    namespace: 'app',
+    aiProcessingEnabled: configService.aiProcessingEnabled,
+    featureAiReceptionist: configService.featureAiReceptionist,
+    maxCallsPerMessage: configService.chatMaxLlmCallsPerMessage,
+    modelsConfigured: configService.geminiModels,
+    purposes,
+    totals,
+    appBudgetExhausted,
+    exhaustedAppPurposes,
+    googleDailyQuotaExhausted,
+    exhaustedGooglePurposes,
+    adminAlerts,
+    friendlyNotice,
+  };
+}
+
 module.exports = {
   ANALYTICS_QUERY_LIMITS,
   METRIC_DEFINITIONS,
@@ -1067,6 +1301,8 @@ module.exports = {
   getUserGrowthAnalytics,
   getTopDoctorsAnalytics,
   getOperationalKpiAnalytics,
+  getAiReceptionistAnalytics,
+  getAiUsageSummary,
   getMetricCatalog,
 };
 

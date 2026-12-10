@@ -57,7 +57,7 @@ const SEED_USERS = [
   // Admins
   {
     id: 2,
-    email: 'admin@clinicbooking.com',
+    email: 'admin.demo@example.com',
     fullName: 'Admin System',
     gender: GENDERS.OTHER,
     phoneNumber: '0988888888',
@@ -65,7 +65,7 @@ const SEED_USERS = [
   },
   {
     id: 3,
-    email: 'testadmin@clinicbooking.com',
+    email: 'testadmin.demo@example.com',
     fullName: 'Test Admin',
     gender: GENDERS.OTHER,
     phoneNumber: '0912345678',
@@ -75,7 +75,7 @@ const SEED_USERS = [
   // Receptionist
   {
     id: 120012,
-    email: 'receptionist1@gmail.com',
+    email: 'receptionist.demo@example.com',
     fullName: 'Võ Mai Phương',
     gender: GENDERS.FEMALE,
     phoneNumber: '0901234567',
@@ -214,45 +214,45 @@ const SEED_USERS = [
     experience: '25 năm tại Bệnh viện Đại học Y khoa Phan Châu Trinh',
   },
 
-  // Clean Patients from Dump20261029.sql
+  // Synthetic demo Patients (@example.com)
   {
     id: 1,
-    email: 'miraisan2512@gmail.com',
-    fullName: 'Huy Quoc',
+    email: 'patient.demo01@example.com',
+    fullName: 'Bệnh nhân Mẫu 01',
     gender: GENDERS.MALE,
-    phoneNumber: '0396975611',
+    phoneNumber: '0900000101',
     userType: ROLES.PATIENT,
   },
   {
     id: 30001,
-    email: 'dovudn2015@gmail.com',
-    fullName: 'Đỗ Anh Vũ',
+    email: 'patient.demo02@example.com',
+    fullName: 'Bệnh nhân Mẫu 02',
     gender: GENDERS.OTHER,
-    phoneNumber: '0778622183',
+    phoneNumber: '0900000102',
     userType: ROLES.PATIENT,
   },
   {
     id: 60001,
-    email: 'nhiht6767@gmail.com',
-    fullName: 'Hoàng Thị Nhi',
+    email: 'patient.demo03@example.com',
+    fullName: 'Bệnh nhân Mẫu 03',
     gender: GENDERS.FEMALE,
-    phoneNumber: '0982765672',
+    phoneNumber: '0900000103',
     userType: ROLES.PATIENT,
   },
   {
     id: 240002,
-    email: 'vyh23306@gmail.com',
-    fullName: 'Phùng Thị Hoàng Vy',
+    email: 'patient.demo04@example.com',
+    fullName: 'Bệnh nhân Mẫu 04',
     gender: GENDERS.FEMALE,
-    phoneNumber: '0795176321',
+    phoneNumber: '0900000104',
     userType: ROLES.PATIENT,
   },
   {
     id: 240003,
-    email: 'll5127754@gmail.com',
-    fullName: 'Lê Nguyễn Trang Linh',
+    email: 'patient.demo05@example.com',
+    fullName: 'Bệnh nhân Mẫu 05',
     gender: GENDERS.FEMALE,
-    phoneNumber: '0982870950',
+    phoneNumber: '0900000105',
     userType: ROLES.PATIENT,
   },
 ];
@@ -382,6 +382,7 @@ async function runSeed() {
         code: 'WOMANDAY2026',
         name: 'Tri ân khách hàng - Giảm 20% phí khám',
         discountValue: 20,
+        discountType: 'PERCENT',
         type: VOUCHER_TYPES.DISCOUNT,
         enable: true,
         expiryDate: futureExpiry1,
@@ -391,6 +392,7 @@ async function runSeed() {
         code: 'HEALTHCARE50K',
         name: 'Phiếu ưu đãi dịch vụ khám sức khỏe 50.000đ',
         discountValue: 50000,
+        discountType: 'AMOUNT',
         type: VOUCHER_TYPES.SERVICE_TICKET,
         enable: true,
         expiryDate: futureExpiry2,
@@ -445,13 +447,17 @@ async function runSeed() {
     const maxEvent = await Event.findOne().sort({ id: -1 }).lean();
     await syncSequenceFloor('events', maxEvent ? maxEvent.id : 10);
 
+    console.log('Seeding AI Receptionist Knowledge Base demo FAQs...');
+    const { seedDemoKnowledge } = require('./seedKnowledge');
+    await seedDemoKnowledge();
+
     console.log('Seed completed successfully!');
     console.log(`Default dev password for newly seeded accounts: ${DEFAULT_DEV_PASSWORD}`);
     console.log('Sample logins:');
-    console.log(`  - Admin:        admin@clinicbooking.com / ${DEFAULT_DEV_PASSWORD}`);
-    console.log(`  - Receptionist: receptionist1@gmail.com / ${DEFAULT_DEV_PASSWORD}`);
+    console.log(`  - Admin:        admin.demo@example.com / ${DEFAULT_DEV_PASSWORD}`);
+    console.log(`  - Receptionist: receptionist.demo@example.com / ${DEFAULT_DEV_PASSWORD}`);
     console.log(`  - Doctor:       bacsi.demo01@example.com / ${DEFAULT_DEV_PASSWORD}`);
-    console.log(`  - Patient:      miraisan2512@gmail.com / ${DEFAULT_DEV_PASSWORD}`);
+    console.log(`  - Patient:      patient.demo01@example.com / ${DEFAULT_DEV_PASSWORD}`);
   } finally {
     await disconnectDB();
   }

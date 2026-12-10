@@ -127,7 +127,16 @@ export default function Login() {
       const role = (res?.user?.userType || res?.user?.userType?.[0] || "").toString();
 
       showSuccess('Đăng nhập thành công!');
-      if (role === "Admin") {
+      const rawReturnUrl = searchParams.get('returnUrl');
+      const isSafeInternalReturn =
+        rawReturnUrl &&
+        rawReturnUrl.startsWith('/') &&
+        !rawReturnUrl.startsWith('//') &&
+        !rawReturnUrl.startsWith('/\\');
+
+      if (isSafeInternalReturn) {
+        navigate(rawReturnUrl, { replace: true });
+      } else if (role === "Admin") {
         navigate("/admin/dashboard", { replace: true });
       } else if (role === "Patient") {
         navigate("/patient/profile", { replace: true });

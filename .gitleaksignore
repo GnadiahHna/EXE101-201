@@ -1,2 +1,4 @@
 # Ignore false positive dummy JWT_SECRET placeholder introduced in commit b7bb1a5 (test-only hermetic defaults)
 b7bb1a5a28e1723c7fb60bd7d9c9ea51459fe03e:backend/src/config/testHermetic.js:generic-api-key:13
+# giá trị giả cho CI test, commit sau rebase của feat/ai-receptionist (không phải bí mật thật)
+0f740cb4bbabb138d1d040ec5ae8ccf4b685d2db:.github/workflows/ci.yml:generic-api-key:73
