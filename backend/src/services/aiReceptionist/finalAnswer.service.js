@@ -156,6 +156,10 @@ const FINAL_ANSWER_SCHEMA = z
 
 const SAFE_SCHEMA_TOKEN_REGEX = /^[a-z_]{1,40}$/;
 const UNSAFE_SCHEMA_VALUE_PLACEHOLDER = '<không an toàn>';
+const FINAL_ANSWER_INTENT_SET = new Set(FINAL_ANSWER_INTENTS);
+const FINAL_ANSWER_REQUIRED_FIELDS = ['scope', 'intent', 'offTopicPartPresent'];
+const INVALID_INTENT_MAX_DIAGNOSTIC_LENGTH = 80;
+const VIETNAMESE_DIACRITIC_REGEX = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 
 /**
  * Sanitize an invalid schema `intent` value for safe logging & eval reporting:
@@ -177,15 +181,131 @@ function sanitizeSchemaScopeValue(rawScope) {
 }
 
 /**
- * Extract structured field paths and reason codes from Zod errors without logging user text.
- * When `intent` fails validation and `rawArgs` is provided, also captures sanitized `invalidIntent`
- * (`^[a-z_]{1,40}$` after truncating to 40 chars, else `<không an toàn>`) and accompanying `schemaScope`.
+ * Diagnostic-only normalization of a candidate intent string: lowercase, strip diacritics
+ * (including `đ` -> `d`), collapse whitespace and hyphens to `_`, and check against
+ * `FINAL_ANSWER_INTENTS`. Never returns raw input and never alters validation/routing.
  */
-function formatSchemaViolationIssues(zodError, rawArgs = null) {
+function normalizeIntentCandidateForDiagnostic(rawValue) {
+  if (typeof rawValue !== 'string') {
+    return null;
+  }
+  const normalized = rawValue
+    .slice(0, INVALID_INTENT_MAX_DIAGNOSTIC_LENGTH)
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[\s-]+/g, '_')
+    .replace(/_+/g, '_');
+  return FINAL_ANSWER_INTENT_SET.has(normalized) ? normalized : null;
+}
+
+/**
+ * Extract safe non-PII structural features for an invalid `intent` value.
+ * `length` is capped at 80 chars, and `hasNonLetter` detects digits, hyphens,
+ * punctuation, or symbols outside Unicode letters, `_`, and whitespace.
+ */
+function describeInvalidSchemaIntent(rawValue) {
+  if (rawValue === undefined) {
+    return {
+      type: 'undefined',
+      length: null,
+      hasUppercase: false,
+      hasWhitespace: false,
+      hasVietnameseDiacritics: false,
+      hasNonLetter: false,
+      normalizedMatch: null,
+      matchesAllowedAfterNormalize: false,
+    };
+  }
+  if (rawValue === null) {
+    return {
+      type: 'null',
+      length: null,
+      hasUppercase: false,
+      hasWhitespace: false,
+      hasVietnameseDiacritics: false,
+      hasNonLetter: false,
+      normalizedMatch: null,
+      matchesAllowedAfterNormalize: false,
+    };
+  }
+  if (typeof rawValue !== 'string') {
+    return {
+      type: Array.isArray(rawValue) ? 'array' : typeof rawValue,
+      length: null,
+      hasUppercase: false,
+      hasWhitespace: false,
+      hasVietnameseDiacritics: false,
+      hasNonLetter: false,
+      normalizedMatch: null,
+      matchesAllowedAfterNormalize: false,
+    };
+  }
+
+  const capped = rawValue.slice(0, INVALID_INTENT_MAX_DIAGNOSTIC_LENGTH);
+  const nfc = capped.normalize('NFC');
+  const normalizedMatch = normalizeIntentCandidateForDiagnostic(capped);
+  return {
+    type: 'string',
+    length: capped.length,
+    hasUppercase: /\p{Lu}/u.test(nfc),
+    hasWhitespace: /\s/.test(nfc),
+    hasVietnameseDiacritics: VIETNAMESE_DIACRITIC_REGEX.test(nfc),
+    hasNonLetter: /[^\p{L}_\s]/u.test(nfc),
+    normalizedMatch,
+    matchesAllowedAfterNormalize: normalizedMatch !== null,
+  };
+}
+
+/**
+ * Collect missing required/conditional field names in deterministic order without raw values.
+ */
+function extractMissingSchemaFields(rawArgs, formattedFields = []) {
+  const missing = [];
+  const addField = (field) => {
+    if (!missing.includes(field)) {
+      missing.push(field);
+    }
+  };
+
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    for (const field of FINAL_ANSWER_REQUIRED_FIELDS) {
+      addField(field);
+    }
+  } else {
+    for (const field of FINAL_ANSWER_REQUIRED_FIELDS) {
+      if (!Object.prototype.hasOwnProperty.call(rawArgs, field) || rawArgs[field] === undefined || rawArgs[field] === null) {
+        addField(field);
+      }
+    }
+  }
+
+  for (const entry of Array.isArray(formattedFields) ? formattedFields : []) {
+    if (entry?.code === 'ANSWER_REQUIRED_FOR_SCOPE') {
+      addField('answer');
+    }
+    if (entry?.code === 'SOURCES_FIELD_REQUIRED') {
+      addField('sources');
+    }
+  }
+
+  return missing;
+}
+
+/**
+ * Extract structured field paths and reason codes from Zod errors without logging user text.
+ * When `intent` fails validation and `rawArgs` is provided, captures sanitized `invalidIntent`
+ * (`^[a-z_]{1,40}$` after truncating to 40 chars, else `<không an toàn>`), non-PII `invalidIntentFeatures`,
+ * accompanying `schemaScope`, and deterministic `missingFields`.
+ */
+function formatSchemaViolationIssues(zodError, rawArgs = undefined) {
   const rawIssues = Array.isArray(zodError?.issues) ? zodError.issues : [];
   let invalidIntent = null;
+  let invalidIntentFeatures = null;
   let schemaScope = null;
-  const hasRawArgsObj = Boolean(rawArgs && typeof rawArgs === 'object');
+  const hasRawArgsObj = Boolean(rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs));
 
   const fields = rawIssues.map((issue) => {
     const pathStr = Array.isArray(issue.path) && issue.path.length > 0 ? issue.path.join('.') : '(root)';
@@ -197,16 +317,22 @@ function formatSchemaViolationIssues(zodError, rawArgs = null) {
     if (pathStr === 'intent' && hasRawArgsObj) {
       invalidIntent = sanitizeInvalidSchemaIntent(rawArgs.intent);
       schemaScope = sanitizeSchemaScopeValue(rawArgs.scope);
+      invalidIntentFeatures = describeInvalidSchemaIntent(rawArgs.intent);
       entry.received = invalidIntent;
       entry.scope = schemaScope;
+      entry.intentFeatures = invalidIntentFeatures;
     }
     return entry;
   });
+
+  const missingFields = extractMissingSchemaFields(rawArgs, fields);
   return {
     reasonCode: fields[0]?.code || 'INVALID_FINAL_ANSWER_ARGS',
     fields,
     invalidIntent,
+    invalidIntentFeatures,
     schemaScope,
+    missingFields,
   };
 }
 
@@ -378,8 +504,12 @@ module.exports = {
   FINAL_ANSWER_FUNCTION_DECLARATION,
   SAFE_SCHEMA_TOKEN_REGEX,
   UNSAFE_SCHEMA_VALUE_PLACEHOLDER,
+  INVALID_INTENT_MAX_DIAGNOSTIC_LENGTH,
   sanitizeInvalidSchemaIntent,
   sanitizeSchemaScopeValue,
+  normalizeIntentCandidateForDiagnostic,
+  describeInvalidSchemaIntent,
+  extractMissingSchemaFields,
   formatSchemaViolationIssues,
   recordSchemaViolation,
   getOrchestratorMetrics,

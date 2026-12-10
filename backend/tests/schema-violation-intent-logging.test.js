@@ -12,8 +12,12 @@ const { processChatMessage } = require('../src/services/chatbot.service');
 const logger = require('../src/utils/logger');
 const {
   UNSAFE_SCHEMA_VALUE_PLACEHOLDER,
+  INVALID_INTENT_MAX_DIAGNOSTIC_LENGTH,
   sanitizeInvalidSchemaIntent,
   sanitizeSchemaScopeValue,
+  normalizeIntentCandidateForDiagnostic,
+  describeInvalidSchemaIntent,
+  extractMissingSchemaFields,
   formatSchemaViolationIssues,
   FINAL_ANSWER_SCHEMA,
 } = require('../src/services/aiReceptionist/finalAnswer.service');
@@ -267,6 +271,233 @@ describe('Schema violation invalid intent & scope logging/reporting (offline moc
       assert.ok(logText.includes('invalidIntent="<không an toàn>" scope="unclear"'), logText);
       assert.ok(!logText.includes('Unsafe Intent!'));
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('4. describeInvalidSchemaIntent extracts length capped at 80, character flags, and normalized allowed-intent match without leaking raw input', () => {
+    assert.equal(INVALID_INTENT_MAX_DIAGNOSTIC_LENGTH, 80);
+
+    const longUpper = 'A'.repeat(120);
+    assert.deepEqual(describeInvalidSchemaIntent(longUpper), {
+      type: 'string',
+      length: 80,
+      hasUppercase: true,
+      hasWhitespace: false,
+      hasVietnameseDiacritics: false,
+      hasNonLetter: false,
+      normalizedMatch: null,
+      matchesAllowedAfterNormalize: false,
+    });
+
+    assert.deepEqual(describeInvalidSchemaIntent('OUT_OF_SCOPE'), {
+      type: 'string',
+      length: 12,
+      hasUppercase: true,
+      hasWhitespace: false,
+      hasVietnameseDiacritics: false,
+      hasNonLetter: false,
+      normalizedMatch: 'out_of_scope',
+      matchesAllowedAfterNormalize: true,
+    });
+
+    assert.deepEqual(describeInvalidSchemaIntent('Out-of-Scope'), {
+      type: 'string',
+      length: 12,
+      hasUppercase: true,
+      hasWhitespace: false,
+      hasVietnameseDiacritics: false,
+      hasNonLetter: true,
+      normalizedMatch: 'out_of_scope',
+      matchesAllowedAfterNormalize: true,
+    });
+
+    assert.deepEqual(describeInvalidSchemaIntent('Clínic Info'), {
+      type: 'string',
+      length: 11,
+      hasUppercase: true,
+      hasWhitespace: true,
+      hasVietnameseDiacritics: true,
+      hasNonLetter: false,
+      normalizedMatch: 'clinic_info',
+      matchesAllowedAfterNormalize: true,
+    });
+    assert.equal(normalizeIntentCandidateForDiagnostic('clinic-booking-guide'), 'clinic_booking_guide');
+
+    assert.deepEqual(describeInvalidSchemaIntent('Ngoài phạm vi'), {
+      type: 'string',
+      length: 13,
+      hasUppercase: true,
+      hasWhitespace: true,
+      hasVietnameseDiacritics: true,
+      hasNonLetter: false,
+      normalizedMatch: null,
+      matchesAllowedAfterNormalize: false,
+    });
+
+    assert.deepEqual(describeInvalidSchemaIntent('đặt-lịch'), {
+      type: 'string',
+      length: 8,
+      hasUppercase: false,
+      hasWhitespace: false,
+      hasVietnameseDiacritics: true,
+      hasNonLetter: true,
+      normalizedMatch: null,
+      matchesAllowedAfterNormalize: false,
+    });
+
+    assert.equal(describeInvalidSchemaIntent(undefined).type, 'undefined');
+    assert.equal(describeInvalidSchemaIntent(undefined).length, null);
+    assert.equal(describeInvalidSchemaIntent(null).type, 'null');
+    assert.equal(describeInvalidSchemaIntent(42).type, 'number');
+    assert.equal(describeInvalidSchemaIntent(['x']).type, 'array');
+  });
+
+  it('5. extractMissingSchemaFields and formatSchemaViolationIssues report missing required/conditional fields deterministically', () => {
+    const nullScopeParsed = FINAL_ANSWER_SCHEMA.safeParse({
+      scope: null,
+      intent: 'out_of_scope',
+      offTopicPartPresent: true,
+    });
+    assert.equal(nullScopeParsed.success, false);
+    const nullScopeFormatted = formatSchemaViolationIssues(nullScopeParsed.error, {
+      scope: null,
+      intent: 'out_of_scope',
+      offTopicPartPresent: true,
+    });
+    assert.deepEqual(nullScopeFormatted.missingFields, ['scope']);
+    assert.equal(nullScopeFormatted.invalidIntent, null);
+    assert.equal(nullScopeFormatted.invalidIntentFeatures, null);
+
+    const emptyParsed = FINAL_ANSWER_SCHEMA.safeParse({});
+    assert.equal(emptyParsed.success, false);
+    const emptyFormatted = formatSchemaViolationIssues(emptyParsed.error, {});
+    assert.deepEqual(emptyFormatted.missingFields, ['scope', 'intent', 'offTopicPartPresent']);
+    assert.equal(emptyFormatted.invalidIntentFeatures?.type, 'undefined');
+    assert.equal(emptyFormatted.invalidIntentFeatures?.length, null);
+
+    const conditionalParsed = FINAL_ANSWER_SCHEMA.safeParse({
+      scope: 'in_scope',
+      intent: 'clinic_info',
+      offTopicPartPresent: false,
+    });
+    assert.equal(conditionalParsed.success, false);
+    const conditionalFormatted = formatSchemaViolationIssues(conditionalParsed.error, {
+      scope: 'in_scope',
+      intent: 'clinic_info',
+      offTopicPartPresent: false,
+    });
+    assert.deepEqual(conditionalFormatted.missingFields, ['answer', 'sources']);
+    assert.deepEqual(extractMissingSchemaFields(null, []), ['scope', 'intent', 'offTopicPartPresent']);
+  });
+
+  it('6. Non-PII intent features & missingFields are logged/reported without normalizing or changing clarify fallback behavior', async () => {
+    const warnEvents = [];
+    const origWarn = logger.warn;
+    logger.warn = (obj, msg) => {
+      warnEvents.push({ obj, msg });
+    };
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-sv-diag-'));
+    const logPath = path.join(tmpDir, 'eval.log');
+
+    try {
+      // 6a. Normalized match exists ("Out-of-Scope" -> normalizedMatch: "out_of_scope"),
+      // yet behavior MUST remain clarify_scope fallback (NO auto-normalization).
+      global.fetch = buildMockFinalAnswerFetch({
+        scope: 'off_topic',
+        intent: 'Out-of-Scope',
+        offTopicPartPresent: true,
+      });
+      const resNormMatch = await processChatMessage({
+        message: 'tính tích phân giúp mình',
+        sessionId: 'sv-diag-no-normalize',
+      });
+      assert.equal(resNormMatch.intent, 'clarify_scope');
+      assert.equal(resNormMatch.scope, 'UNCLEAR');
+      assert.equal(resNormMatch._scopeMeta?.schemaViolation, true);
+      assert.equal(resNormMatch._scopeMeta?.schemaViolationInvalidIntent, '<không an toàn>');
+      assert.deepEqual(resNormMatch._scopeMeta?.schemaViolationInvalidIntentFeatures, {
+        type: 'string',
+        length: 12,
+        hasUppercase: true,
+        hasWhitespace: false,
+        hasVietnameseDiacritics: false,
+        hasNonLetter: true,
+        normalizedMatch: 'out_of_scope',
+        matchesAllowedAfterNormalize: true,
+      });
+      assert.deepEqual(resNormMatch._scopeMeta?.schemaViolationMissingFields, []);
+      assert.deepEqual(
+        resNormMatch.metadata?.schemaViolationInvalidIntentFeatures,
+        resNormMatch._scopeMeta?.schemaViolationInvalidIntentFeatures,
+      );
+      assert.ok(!JSON.stringify(resNormMatch).includes('Out-of-Scope'));
+      assert.ok(!JSON.stringify(warnEvents).includes('Out-of-Scope'));
+
+      // 6b. Eval runner records both Vietnamese unsafe PII features and missingFields without leaking raw PII
+      warnEvents.length = 0;
+      let callCount = 0;
+      global.fetch = async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return buildMockFinalAnswerFetch({
+            scope: 'off_topic',
+            intent: 'Nguyễn Văn A 0912345678',
+            offTopicPartPresent: true,
+          })();
+        }
+        return buildMockFinalAnswerFetch({
+          scope: null,
+          intent: 'clarify_scope',
+        })();
+      };
+
+      const summary = await evaluateScopeDataset({
+        mode: 'live',
+        datasetName: 'sv-diag-test',
+        silent: true,
+        allowDirty: true,
+        checkpointDir: tmpDir,
+        logFile: logPath,
+        cases: [
+          { id: 'sv-diag-1', category: 'off_topic', expectedScope: 'OFF_TOPIC', query: 'câu lạc đề 1' },
+          { id: 'sv-diag-2', category: 'unclear', expectedScope: 'UNCLEAR', query: 'rồi sao' },
+        ],
+      });
+
+      assert.equal(summary.schemaViolationCount, 2);
+      assert.equal(summary.schemaViolationDetails[0].invalidIntent, '<không an toàn>');
+      assert.deepEqual(summary.schemaViolationDetails[0].invalidIntentFeatures, {
+        type: 'string',
+        length: 23,
+        hasUppercase: true,
+        hasWhitespace: true,
+        hasVietnameseDiacritics: true,
+        hasNonLetter: true,
+        normalizedMatch: null,
+        matchesAllowedAfterNormalize: false,
+      });
+      assert.deepEqual(summary.schemaViolationDetails[0].missingFields, []);
+
+      assert.equal(summary.schemaViolationDetails[1].invalidIntent, null);
+      assert.equal(summary.schemaViolationDetails[1].scope, null);
+      assert.deepEqual(summary.schemaViolationDetails[1].missingFields, ['scope', 'offTopicPartPresent']);
+
+      const reportJson = JSON.parse(fs.readFileSync(summary.reportPath, 'utf8'));
+      const logText = fs.readFileSync(logPath, 'utf8');
+      assert.ok(!JSON.stringify(reportJson).includes('Nguyễn Văn A'));
+      assert.ok(!JSON.stringify(reportJson).includes('0912345678'));
+      assert.ok(!logText.includes('Nguyễn Văn A'));
+      assert.ok(!logText.includes('0912345678'));
+      assert.ok(logText.includes('intentFeatures='), logText);
+      assert.ok(logText.includes('missingFields=["scope","offTopicPartPresent"]'), logText);
+
+      const missingWarn = warnEvents.find(
+        (e) => Array.isArray(e.obj?.missingFields) && e.obj.missingFields.includes('scope'),
+      );
+      assert.ok(missingWarn, 'Expected missingFields in logger.warn');
+    } finally {
+      logger.warn = origWarn;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

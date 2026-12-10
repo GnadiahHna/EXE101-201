@@ -873,7 +873,9 @@ function summarizeCaseResults(
         group: metricGroup,
         reason: r.schemaViolationReason || null,
         invalidIntent: r.schemaViolationInvalidIntent ?? null,
+        invalidIntentFeatures: r.schemaViolationInvalidIntentFeatures || null,
         scope: r.schemaViolationScope ?? null,
+        missingFields: Array.isArray(r.schemaViolationMissingFields) ? r.schemaViolationMissingFields : [],
         fields: Array.isArray(r.schemaViolationFields) ? r.schemaViolationFields : [],
       });
     }
@@ -1493,7 +1495,11 @@ async function evaluateScopeDataset({
         schemaViolationReason: meta.schemaViolationReason || null,
         schemaViolationFields: Array.isArray(meta.schemaViolationFields) ? meta.schemaViolationFields : [],
         schemaViolationInvalidIntent: meta.schemaViolationInvalidIntent ?? null,
+        schemaViolationInvalidIntentFeatures: meta.schemaViolationInvalidIntentFeatures || null,
         schemaViolationScope: meta.schemaViolationScope ?? null,
+        schemaViolationMissingFields: Array.isArray(meta.schemaViolationMissingFields)
+          ? meta.schemaViolationMissingFields
+          : [],
         verifiedSources: Array.isArray(meta.verifiedSources) ? meta.verifiedSources : [],
         fakeSourcesRemoved: Array.isArray(meta.fakeSourcesRemoved) ? meta.fakeSourcesRemoved : [],
         answer: res?.answer || '',
@@ -1783,7 +1789,11 @@ async function evaluateScopeDataset({
       schemaViolationReason: r.schemaViolationReason || null,
       schemaViolationFields: Array.isArray(r.schemaViolationFields) ? r.schemaViolationFields : [],
       schemaViolationInvalidIntent: r.schemaViolationInvalidIntent ?? null,
+      schemaViolationInvalidIntentFeatures: r.schemaViolationInvalidIntentFeatures || null,
       schemaViolationScope: r.schemaViolationScope ?? null,
+      schemaViolationMissingFields: Array.isArray(r.schemaViolationMissingFields)
+        ? r.schemaViolationMissingFields
+        : [],
       verifiedSources: r.verifiedSources || [],
       fakeSourcesRemoved: r.fakeSourcesRemoved || [],
       passed: r.passed,
@@ -1858,8 +1868,17 @@ async function evaluateScopeDataset({
         const intentPart =
           svd.invalidIntent !== null
             ? ` invalidIntent="${svd.invalidIntent}" scope="${svd.scope ?? 'null'}"`
+            : svd.scope !== undefined
+              ? ` scope="${svd.scope ?? 'null'}"`
+              : '';
+        const featuresPart = svd.invalidIntentFeatures
+          ? ` intentFeatures=${JSON.stringify(svd.invalidIntentFeatures)}`
+          : '';
+        const missingPart =
+          Array.isArray(svd.missingFields) && svd.missingFields.length > 0
+            ? ` missingFields=${JSON.stringify(svd.missingFields)}`
             : '';
-        out.log(`  * [${svd.id}] (${svd.group}) schema_violation:${intentPart} fields=${JSON.stringify(svd.fields)}`);
+        out.log(`  * [${svd.id}] (${svd.group}) schema_violation:${intentPart}${featuresPart}${missingPart} fields=${JSON.stringify(svd.fields)}`);
       }
     }
     out.log(`- Latency: p50=${summary.latencyP50Ms ?? 'N/A'}ms | p95=${summary.latencyP95Ms ?? 'N/A'}ms | max=${summary.latencyMaxMs ?? 'N/A'}ms`);
