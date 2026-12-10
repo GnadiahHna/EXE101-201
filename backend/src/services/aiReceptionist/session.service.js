@@ -203,6 +203,73 @@ function createPendingActionData({
 }
 
 /**
+ * Project pendingAction to public client-safe fields only (never exposing internal IDs or resultSummary).
+ */
+function toPublicPendingAction(pendingAction) {
+  if (!pendingAction) return null;
+  return {
+    pendingActionId: pendingAction.pendingActionId,
+    type: pendingAction.type,
+    status: pendingAction.status,
+    idempotencyKey: pendingAction.idempotencyKey,
+    expiresAt: pendingAction.expiresAt,
+    preview: pendingAction.preview,
+    warnings: Array.isArray(pendingAction.warnings) ? pendingAction.warnings : [],
+  };
+}
+
+/**
+ * Strictly read-only lookup for GET /api/chat/sessions/:sessionId.
+ * Never creates or mutates ChatSession documents and isolates cross-user/logged-out access.
+ */
+async function getSessionReadOnly({ sessionId = '', user = null } = {}) {
+  const actorUserId = user?.id ? Number(user.id) : null;
+  const now = clock.now();
+  const cleanSid = String(sessionId || '').trim();
+
+  const existing = cleanSid ? await ChatSession.findOne({ sessionId: cleanSid }).lean() : null;
+  if (!existing) {
+    return {
+      session: null,
+      sessionId: cleanSid || '',
+      pendingAction: null,
+      handoffTicketCode: null,
+      isolated: false,
+    };
+  }
+
+  // Cross-user / logged-out isolation: never expose another user's session state
+  if (existing.userId && (!actorUserId || Number(existing.userId) !== actorUserId)) {
+    return {
+      session: null,
+      sessionId: `cs_${crypto.randomBytes(12).toString('hex')}`,
+      pendingAction: null,
+      handoffTicketCode: null,
+      isolated: true,
+    };
+  }
+
+  let publicPendingAction = null;
+  const rawAction = existing.pendingAction;
+  // Authenticated user inspecting a previously anonymous session must not receive stale guest actions
+  const canExposePendingAction = Boolean(existing.userId || !actorUserId);
+  if (canExposePendingAction && rawAction && rawAction.status === 'PENDING') {
+    const expiresAtMs = rawAction.expiresAt ? new Date(rawAction.expiresAt).getTime() : null;
+    if (!expiresAtMs || now.getTime() <= expiresAtMs) {
+      publicPendingAction = toPublicPendingAction(rawAction);
+    }
+  }
+
+  return {
+    session: existing,
+    sessionId: existing.sessionId,
+    pendingAction: publicPendingAction,
+    handoffTicketCode: existing.handoffTicketCode || null,
+    isolated: false,
+  };
+}
+
+/**
  * Count how many write actions (CHAT_RESCHEDULE_APPOINTMENT, CHAT_CANCEL_APPOINTMENT)
  * an authenticated patient executed today via chatbot.
  */
@@ -223,6 +290,8 @@ async function countUserChatActionsToday(userId) {
 
 module.exports = {
   getOrCreateSession,
+  getSessionReadOnly,
+  toPublicPendingAction,
   appendTurns,
   saveListedAppointments,
   saveSlotOptions,

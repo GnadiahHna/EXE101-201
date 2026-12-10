@@ -1137,29 +1137,33 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
     );
   }
 
+  async function createEmergencyHandoffIfEnabled(summaryPrefix) {
+    if (!featureAiReceptionist || mongoose.connection.readyState !== 1) {
+      return null;
+    }
+    const { ticket } = await handoffService.createHandoffTicket({
+      patientId: user?.id || null,
+      sessionId: session.sessionId,
+      reason: 'EMERGENCY',
+      urgency: 'emergency',
+      summary: `${summaryPrefix}: ${rawInput}`,
+      lastMessages: [...(session.turns || []), { role: 'user', text: redactPII(rawInput), createdAt: clock.now() }],
+      req,
+    });
+    session.handedOff = true;
+    session.handoffTicketCode = ticket.code;
+    return {
+      code: ticket.code,
+      reason: ticket.reason,
+      urgency: ticket.urgency,
+      status: ticket.status,
+    };
+  }
+
   // (1) Hard Emergency Check BEFORE any injection/scope/LLM step
   if (checkEmergencyTrigger(rawInput)) {
     const emergencyPayload = getEmergencyResponse();
-    let handoffMeta = null;
-    if (featureAiReceptionist && mongoose.connection.readyState === 1) {
-      const { ticket } = await handoffService.createHandoffTicket({
-        patientId: user?.id || null,
-        sessionId: session.sessionId,
-        reason: 'EMERGENCY',
-        urgency: 'emergency',
-        summary: `Cảnh báo khẩn cấp được kích hoạt: ${rawInput}`,
-        lastMessages: [...(session.turns || []), { role: 'user', text: redactPII(rawInput), createdAt: clock.now() }],
-        req,
-      });
-      session.handedOff = true;
-      session.handoffTicketCode = ticket.code;
-      handoffMeta = {
-        code: ticket.code,
-        reason: ticket.reason,
-        urgency: ticket.urgency,
-        status: ticket.status,
-      };
-    }
+    const handoffMeta = await createEmergencyHandoffIfEnabled('Cảnh báo khẩn cấp được kích hoạt');
     sessionService.appendTurns(session, rawInput, emergencyPayload.answer, 'emergency_triage');
     session.lastIntent = 'emergency_triage';
     await session.save();
@@ -1440,6 +1444,7 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
   // Always escalate emergency severity if `suggest_specialty` flagged it
   if (collector.suggestedSpecialty?.urgency === 'emergency') {
     const emergencyPayload = getEmergencyResponse();
+    const handoffMeta = await createEmergencyHandoffIfEnabled('Cảnh báo khẩn cấp từ phân luồng chuyên khoa');
     sessionService.appendTurns(session, rawInput, emergencyPayload.answer, 'emergency_triage');
     session.lastIntent = 'emergency_triage';
     await session.save();
@@ -1448,6 +1453,7 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
         ...emergencyPayload,
         scope: 'IN_SCOPE',
         sessionId: session.sessionId,
+        ...(handoffMeta ? { handoffTicket: handoffMeta } : {}),
         demoMode: configService.demoMode,
       },
       {
@@ -2073,17 +2079,7 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
     appointments: collector.appointments,
     slotOptions: collector.slotOptions,
     suggestedSlots: collector.slotOptions,
-    pendingAction: collector.pendingAction
-      ? {
-          pendingActionId: collector.pendingAction.pendingActionId,
-          type: collector.pendingAction.type,
-          status: collector.pendingAction.status,
-          idempotencyKey: collector.pendingAction.idempotencyKey,
-          expiresAt: collector.pendingAction.expiresAt,
-          preview: collector.pendingAction.preview,
-          warnings: collector.pendingAction.warnings,
-        }
-      : null,
+    pendingAction: sessionService.toPublicPendingAction(collector.pendingAction),
     handoffTicket: collector.handoffTicket
       ? {
           code: collector.handoffTicket.code,

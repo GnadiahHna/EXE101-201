@@ -59,17 +59,7 @@ async function proposeRescheduleFromSelection(req, res, next) {
       statusCode: 200,
       message: 'Tạo đề xuất đổi lịch thành công',
       data: {
-        pendingAction: collector.pendingAction
-          ? {
-              pendingActionId: collector.pendingAction.pendingActionId,
-              type: collector.pendingAction.type,
-              status: collector.pendingAction.status,
-              idempotencyKey: collector.pendingAction.idempotencyKey,
-              expiresAt: collector.pendingAction.expiresAt,
-              preview: collector.pendingAction.preview,
-              warnings: collector.pendingAction.warnings,
-            }
-          : null,
+        pendingAction: sessionService.toPublicPendingAction(collector.pendingAction),
         handoffTicket: collector.handoffTicket
           ? {
               code: collector.handoffTicket.code,
@@ -130,8 +120,8 @@ async function dismissAction(req, res, next) {
 }
 
 /**
- * GET /api/chat/session/:sessionId
- * Return current session state (demo banner, pendingAction, last handoff ticket) safely scoped.
+ * GET /api/chat/sessions/:sessionId
+ * Strictly read-only session state lookup (safe public pendingAction & scoped handoffTicket).
  */
 async function getSessionState(req, res, next) {
   try {
@@ -139,17 +129,17 @@ async function getSessionState(req, res, next) {
     if (!cleanSid) {
       throw new ApiError(400, 'Thiếu sessionId');
     }
-    const session = await sessionService.getOrCreateSession({
+    const state = await sessionService.getSessionReadOnly({
       sessionId: cleanSid,
       user: req.user || null,
     });
 
     let handoffTicket = null;
-    if (session.handoffTicketCode) {
+    if (state.handoffTicketCode) {
       handoffTicket = await handoffService
         .getScopedHandoffTicket({
-          ticketCode: session.handoffTicketCode,
-          sessionId: session.sessionId,
+          ticketCode: state.handoffTicketCode,
+          sessionId: state.sessionId,
           user: req.user || null,
         })
         .catch(() => null);
@@ -158,8 +148,8 @@ async function getSessionState(req, res, next) {
     return sendSuccess(res, {
       statusCode: 200,
       data: {
-        sessionId: session.sessionId,
-        pendingAction: session.pendingAction?.status === 'PENDING' ? session.pendingAction : null,
+        sessionId: state.sessionId,
+        pendingAction: state.pendingAction,
         handoffTicket,
         demoMode: configService.demoMode,
         featureAiReceptionist: configService.featureAiReceptionist,
