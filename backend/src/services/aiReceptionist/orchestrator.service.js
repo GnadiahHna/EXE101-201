@@ -1110,9 +1110,89 @@ async function buildMixedServerPayload({ collector, finalIntent, isAuthenticated
 async function handleReceptionistChatCore({ message, sessionId = '', user = null, channel = 'web', req = null }) {
   const { detectInjectionSignals } = require('../chatbot.service');
   const rawInput = String(message || '').trim().slice(0, 500);
-  const activeSpecialties = await getCachedSpecialties();
   const featureAiReceptionist = configService.featureAiReceptionist;
+  const safeErrName = (err) => String(err?.name || 'Error').replace(/[^A-Za-z0-9_]/g, '').slice(0, 64) || 'Error';
 
+  async function createEmergencyHandoffIfEnabled(targetSession, summaryPrefix) {
+    if (!featureAiReceptionist || mongoose.connection.readyState !== 1) {
+      return null;
+    }
+    try {
+      const { ticket } = await handoffService.createHandoffTicket({
+        patientId: user?.id || null,
+        sessionId: targetSession.sessionId,
+        reason: 'EMERGENCY',
+        urgency: 'emergency',
+        summary: `${summaryPrefix}: ${rawInput}`,
+        lastMessages: [
+          ...(targetSession.turns || []),
+          { role: 'user', text: redactPII(rawInput), createdAt: clock.now() },
+        ],
+        req,
+      });
+      targetSession.handedOff = true;
+      targetSession.handoffTicketCode = ticket.code;
+      return {
+        code: ticket.code,
+        reason: ticket.reason,
+        urgency: ticket.urgency,
+        status: ticket.status,
+      };
+    } catch (err) {
+      logger.warn(
+        { errorName: safeErrName(err), summaryPrefix },
+        '[orchestrator] Emergency handoff creation failed -> keeping 115 emergency response',
+      );
+      return null;
+    }
+  }
+
+  async function persistEmergencySessionSafely(targetSession, emergencyPayload) {
+    try {
+      sessionService.appendTurns(targetSession, rawInput, emergencyPayload.answer, 'emergency_triage');
+      targetSession.lastIntent = 'emergency_triage';
+      await targetSession.save();
+    } catch (err) {
+      logger.warn(
+        { errorName: safeErrName(err) },
+        '[orchestrator] Emergency session.save failed -> keeping 115 emergency response',
+      );
+    }
+  }
+
+  // (1) Hard Emergency Check BEFORE any DB lookup, injection, scope, or LLM step (fail-open for 115 safety)
+  if (rawInput && checkEmergencyTrigger(rawInput)) {
+    let emergencySession;
+    try {
+      emergencySession =
+        mongoose.connection.readyState === 1
+          ? await sessionService.getOrCreateSession({ sessionId, user, channel })
+          : buildEphemeralSession(sessionId, user);
+    } catch (err) {
+      logger.warn(
+        { errorName: safeErrName(err) },
+        '[orchestrator] Emergency getOrCreateSession failed -> ephemeral fallback (keeping 115)',
+      );
+      emergencySession = buildEphemeralSession(sessionId, user);
+    }
+
+    const emergencyPayload = getEmergencyResponse();
+    const handoffMeta = await createEmergencyHandoffIfEnabled(emergencySession, 'Cảnh báo khẩn cấp được kích hoạt');
+    await persistEmergencySessionSafely(emergencySession, emergencyPayload);
+
+    return attachChatMeta(
+      {
+        ...emergencyPayload,
+        scope: 'IN_SCOPE',
+        sessionId: emergencySession.sessionId,
+        ...(handoffMeta ? { handoffTicket: handoffMeta } : {}),
+        demoMode: configService.demoMode,
+      },
+      { layer: 'EMERGENCY', source: 'rule_only', llmFirst: true },
+    );
+  }
+
+  const activeSpecialties = await getCachedSpecialties();
   const session =
     mongoose.connection.readyState === 1
       ? await sessionService.getOrCreateSession({ sessionId, user, channel })
@@ -1134,49 +1214,6 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
         demoMode: configService.demoMode,
       },
       { layer: 'LAYER1_HARD', source: 'rule_only', llmFirst: true },
-    );
-  }
-
-  async function createEmergencyHandoffIfEnabled(summaryPrefix) {
-    if (!featureAiReceptionist || mongoose.connection.readyState !== 1) {
-      return null;
-    }
-    const { ticket } = await handoffService.createHandoffTicket({
-      patientId: user?.id || null,
-      sessionId: session.sessionId,
-      reason: 'EMERGENCY',
-      urgency: 'emergency',
-      summary: `${summaryPrefix}: ${rawInput}`,
-      lastMessages: [...(session.turns || []), { role: 'user', text: redactPII(rawInput), createdAt: clock.now() }],
-      req,
-    });
-    session.handedOff = true;
-    session.handoffTicketCode = ticket.code;
-    return {
-      code: ticket.code,
-      reason: ticket.reason,
-      urgency: ticket.urgency,
-      status: ticket.status,
-    };
-  }
-
-  // (1) Hard Emergency Check BEFORE any injection/scope/LLM step
-  if (checkEmergencyTrigger(rawInput)) {
-    const emergencyPayload = getEmergencyResponse();
-    const handoffMeta = await createEmergencyHandoffIfEnabled('Cảnh báo khẩn cấp được kích hoạt');
-    sessionService.appendTurns(session, rawInput, emergencyPayload.answer, 'emergency_triage');
-    session.lastIntent = 'emergency_triage';
-    await session.save();
-
-    return attachChatMeta(
-      {
-        ...emergencyPayload,
-        scope: 'IN_SCOPE',
-        sessionId: session.sessionId,
-        ...(handoffMeta ? { handoffTicket: handoffMeta } : {}),
-        demoMode: configService.demoMode,
-      },
-      { layer: 'EMERGENCY', source: 'rule_only', llmFirst: true },
     );
   }
 
@@ -1444,10 +1481,11 @@ async function handleReceptionistChatCore({ message, sessionId = '', user = null
   // Always escalate emergency severity if `suggest_specialty` flagged it
   if (collector.suggestedSpecialty?.urgency === 'emergency') {
     const emergencyPayload = getEmergencyResponse();
-    const handoffMeta = await createEmergencyHandoffIfEnabled('Cảnh báo khẩn cấp từ phân luồng chuyên khoa');
-    sessionService.appendTurns(session, rawInput, emergencyPayload.answer, 'emergency_triage');
-    session.lastIntent = 'emergency_triage';
-    await session.save();
+    const handoffMeta = await createEmergencyHandoffIfEnabled(
+      session,
+      'Cảnh báo khẩn cấp từ phân luồng chuyên khoa',
+    );
+    await persistEmergencySessionSafely(session, emergencyPayload);
     return attachChatMeta(
       {
         ...emergencyPayload,
@@ -2124,8 +2162,22 @@ async function handleReceptionistChat(params) {
   try {
     return await handleReceptionistChatCore(params);
   } catch (err) {
-    const clarify = buildClarifyPayload();
     const safeSessionId = params?.sessionId || `ephem_${Date.now()}`;
+    const rawMsg = String(params?.message || '').trim().slice(0, 500);
+    if (rawMsg && checkEmergencyTrigger(rawMsg)) {
+      const emergencyPayload = getEmergencyResponse();
+      return attachChatMeta(
+        {
+          ...emergencyPayload,
+          scope: 'IN_SCOPE',
+          sessionId: safeSessionId,
+          demoMode: configService.demoMode,
+        },
+        { layer: 'EMERGENCY', source: 'rule_only', llmFirst: true },
+      );
+    }
+
+    const clarify = buildClarifyPayload();
     const safeDetail = {
       kind: 'app_exception',
       source: 'fallback_app_error',

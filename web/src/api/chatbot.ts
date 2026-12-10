@@ -73,6 +73,9 @@ export interface ChatMessage {
   timestamp: Date;
   isError?: boolean;
   retryText?: string;
+  intent?: string;
+  isRescheduleContext?: boolean;
+  rescheduleAppointmentIndex?: number | null;
   urgency?: UrgencyLevel;
   specialtyId?: number | null;
   requiresLogin?: boolean;

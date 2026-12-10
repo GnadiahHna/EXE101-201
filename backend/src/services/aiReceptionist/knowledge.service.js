@@ -248,10 +248,15 @@ async function recordUnansweredQuestion(rawQuestion) {
   }
 }
 
+const VALID_UNANSWERED_STATUSES = new Set(['OPEN', 'RESOLVED', 'IGNORED']);
+
 async function listKnowledgeEntries({ search = '', specialtyId = null, isActive = null } = {}) {
   const filter = {};
   if (specialtyId !== null && specialtyId !== undefined && specialtyId !== '') {
-    filter.specialtyId = Number(specialtyId);
+    const parsedSpecialtyId = Number(specialtyId);
+    if (Number.isFinite(parsedSpecialtyId)) {
+      filter.specialtyId = parsedSpecialtyId;
+    }
   }
   if (isActive !== null && isActive !== undefined && isActive !== '') {
     filter.isActive = isActive === true || isActive === 'true';
@@ -259,7 +264,7 @@ async function listKnowledgeEntries({ search = '', specialtyId = null, isActive 
 
   let items = await KnowledgeEntry.find(filter).sort({ updatedAt: -1, id: -1 }).lean();
 
-  if (search && String(search).trim()) {
+  if (typeof search === 'string' && search.trim()) {
     const normSearch = normalizeQuestionForHash(search);
     items = items.filter((item) => {
       const hay = item.searchText || normalizeQuestionForHash(`${item.title} ${item.answer}`);
@@ -394,8 +399,9 @@ async function deleteKnowledgeEntry(actor, idParam, req = null) {
 
 async function listUnansweredQuestions({ status = 'OPEN', limit = 50 } = {}) {
   const filter = {};
-  if (status && status !== 'ALL') {
-    filter.status = status;
+  const statusStr = typeof status === 'string' ? status.trim().toUpperCase() : 'OPEN';
+  if (statusStr !== 'ALL') {
+    filter.status = VALID_UNANSWERED_STATUSES.has(statusStr) ? statusStr : 'OPEN';
   }
   return UnansweredQuestion.find(filter)
     .sort({ count: -1, lastAskedAt: -1 })

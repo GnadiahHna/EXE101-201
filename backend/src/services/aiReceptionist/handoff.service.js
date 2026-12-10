@@ -1,7 +1,10 @@
 const crypto = require('crypto');
 const { HandoffTicket } = require('../../models');
 const { configService } = require('../../config/config.service');
-const { HANDOFF_REASONS, AUDIT_ACTIONS, ROLES } = require('../../constants/enums');
+const { HANDOFF_REASONS, HANDOFF_STATUSES, AUDIT_ACTIONS, ROLES } = require('../../constants/enums');
+
+const VALID_HANDOFF_STATUSES = new Set(HANDOFF_STATUSES);
+const VALID_HANDOFF_REASONS = new Set(HANDOFF_REASONS);
 const { redactPII } = require('../../utils/chatText');
 const { toClinicDateString } = require('../../utils/timezone');
 const { normalizePhoneNumber } = require('../../utils/normalizers');
@@ -151,13 +154,15 @@ async function createHandoffTicket({
  */
 async function listHandoffTickets({ status = 'ALL', reason = 'ALL', limit = 50 } = {}) {
   const filter = {};
-  if (status === 'OPEN') {
+  const statusStr = typeof status === 'string' ? status.trim().toUpperCase() : '';
+  if (statusStr === 'OPEN') {
     filter.status = { $in: ['NEW', 'ACKED'] };
-  } else if (status && status !== 'ALL') {
-    filter.status = status;
+  } else if (VALID_HANDOFF_STATUSES.has(statusStr)) {
+    filter.status = statusStr;
   }
-  if (reason && reason !== 'ALL') {
-    filter.reason = reason;
+  const reasonStr = typeof reason === 'string' ? reason.trim().toUpperCase() : '';
+  if (VALID_HANDOFF_REASONS.has(reasonStr)) {
+    filter.reason = reasonStr;
   }
 
   const maxLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);

@@ -2,9 +2,19 @@ import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Markdown from 'react-markdown';
 import rehypeSanitize from 'rehype-sanitize';
-import { askChatbot, type ChatMessage, type SuggestedSlot } from '../../api/chatbot';
+import {
+  askChatbot,
+  type ChatMessage,
+  type ListedChatAppointment,
+  type SuggestedSlot,
+} from '../../api/chatbot';
 import { useAppt } from '../../contexts/AppointmentContext';
 import ChatActionCards from '../../components/chatbot/ChatActionCards';
+import {
+  getEffectiveRescheduleIndex,
+  inferRescheduleContextForReply,
+  resolveAppointmentIndexFromText,
+} from '../../components/chatbot/chatSlotContext';
 import '../../styles/chatbot.css';
 import '../../styles/chatbot-page.css';
 
@@ -31,7 +41,8 @@ export default function ChatbotPage() {
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [sessionId, setSessionId] = useState<string>(() => sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY) || '');
-  const [hasAppointmentsInSession, setHasAppointmentsInSession] = useState<boolean>(false);
+  const [listedAppointments, setListedAppointments] = useState<ListedChatAppointment[]>([]);
+  const [selectedAppointmentIndex, setSelectedAppointmentIndex] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -87,6 +98,9 @@ export default function ChatbotPage() {
   };
 
   const handleActionSettled = (pendingActionId: string, nextStatus: 'EXECUTED' | 'CANCELLED') => {
+    if (nextStatus === 'EXECUTED') {
+      setSelectedAppointmentIndex(null);
+    }
     setMessages((prev) =>
       prev.map((m) =>
         m.pendingAction && m.pendingAction.pendingActionId === pendingActionId
@@ -96,7 +110,7 @@ export default function ChatbotPage() {
     );
   };
 
-  const sendMessage = async (textToSend: string) => {
+  const sendMessage = async (textToSend: string, overrideAppointmentIndex?: number | null) => {
     if (!textToSend.trim() || isLoading) return;
 
     const userMessage: ChatMessage = {
@@ -121,15 +135,36 @@ export default function ChatbotPage() {
         setSessionId(res.sessionId);
         sessionStorage.setItem(CHAT_SESSION_STORAGE_KEY, res.sessionId);
       }
+
+      const nextAppointments =
+        res.appointments && res.appointments.length > 0 ? res.appointments : listedAppointments;
       if (res.appointments && res.appointments.length > 0) {
-        setHasAppointmentsInSession(true);
+        setListedAppointments(res.appointments);
       }
+
+      const inferredIdx =
+        overrideAppointmentIndex ?? resolveAppointmentIndexFromText(userMessage.text, nextAppointments);
+      if (inferredIdx !== null) {
+        setSelectedAppointmentIndex(inferredIdx);
+      }
+
+      const isRescheduleContext = inferRescheduleContextForReply({
+        userText: userMessage.text,
+        replyIntent: res.intent,
+        listedAppointments: nextAppointments,
+        overrideAppointmentIndex,
+      });
 
       const botMessage: ChatMessage = {
         id: (Date.now() + 1).toString(),
         text: res.answer,
         isUser: false,
         timestamp: new Date(),
+        intent: res.intent,
+        isRescheduleContext,
+        rescheduleAppointmentIndex: isRescheduleContext
+          ? getEffectiveRescheduleIndex(inferredIdx ?? selectedAppointmentIndex, nextAppointments)
+          : null,
         urgency: res.urgency,
         specialtyId: res.specialtyId,
         requiresLogin: res.requiresLogin,
@@ -186,7 +221,8 @@ export default function ChatbotPage() {
             onClick={() => {
               sessionStorage.removeItem(CHAT_SESSION_STORAGE_KEY);
               setSessionId('');
-              setHasAppointmentsInSession(false);
+              setListedAppointments([]);
+              setSelectedAppointmentIndex(null);
               setMessages([messages[0]]);
             }}
             title="Bắt đầu hội thoại mới"
@@ -245,7 +281,13 @@ export default function ChatbotPage() {
                   <ChatActionCards
                     message={message}
                     sessionId={sessionId}
-                    hasAppointmentsInSession={hasAppointmentsInSession}
+                    listedAppointments={listedAppointments}
+                    selectedAppointmentIndex={selectedAppointmentIndex}
+                    onSelectAppointmentIndex={setSelectedAppointmentIndex}
+                    onChooseRescheduleAppointment={(idx, q) => {
+                      setSelectedAppointmentIndex(idx);
+                      void sendMessage(q, idx);
+                    }}
                     onSelectBookingSlot={(slot) => {
                       const lastUserMsg = [...messages].reverse().find((m) => m.isUser);
                       handleSelectSlot(slot, message.specialtyId, lastUserMsg?.text);

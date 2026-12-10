@@ -28,7 +28,9 @@ const {
   setUsageNamespace,
 } = require('../src/services/gemini.client');
 const { processChatMessage } = require('../src/services/chatbot.service');
-const { createHandoffTicket, escapeHtml } = require('../src/services/aiReceptionist/handoff.service');
+const { createHandoffTicket, escapeHtml, listHandoffTickets } = require('../src/services/aiReceptionist/handoff.service');
+const { listUnansweredQuestions } = require('../src/services/aiReceptionist/knowledge.service');
+const sessionService = require('../src/services/aiReceptionist/session.service');
 
 const realFetch = global.fetch;
 
@@ -622,5 +624,133 @@ describe('PR #34 Host Review Fixes & Functional Coverage (offline)', () => {
     assert.equal(kpi.handoffsByReason[0].count, 2);
     assert.equal(kpi.topUnansweredQuestions.length, 2);
     assert.equal(kpi.topUnansweredQuestions[0].count, 5);
+  });
+
+  it('8. Safety Fail-open: DB/timeout errors in emergency handoff or session.save still return 115 emergency guidance (never fallback_app_error)', async () => {
+    const origGetOrCreateSession = sessionService.getOrCreateSession;
+    const origHandoffCreate = HandoffTicket.create;
+    const origSessionSave = ChatSession.prototype.save;
+
+    const dbErr = () => {
+      const e = new Error('Simulated MongoNetworkTimeoutError');
+      e.name = 'MongoNetworkTimeoutError';
+      return e;
+    };
+
+    try {
+      // 8a. Layer 1 emergency with FEATURE_AI_RECEPTIONIST=false and getOrCreateSession + save failing
+      process.env.FEATURE_AI_RECEPTIONIST = 'false';
+      sessionService.getOrCreateSession = async () => {
+        throw dbErr();
+      };
+      ChatSession.prototype.save = async () => {
+        throw dbErr();
+      };
+      const layer1ResFalse = await processChatMessage({
+        message: 'bố em đang đau ngực dữ dội và khó thở',
+        sessionId: 'emg_db_fail_1',
+        user: patientA,
+      });
+      assert.equal(layer1ResFalse._scopeMeta.layer, 'EMERGENCY');
+      assert.equal(layer1ResFalse.intent, 'emergency_triage');
+      assert.equal(layer1ResFalse.urgency, 'emergency');
+      assert.ok(layer1ResFalse.answer.includes('115'), layer1ResFalse.answer);
+
+      // 8b. Layer 1 emergency with FEATURE_AI_RECEPTIONIST=true and HandoffTicket.create + save failing
+      process.env.FEATURE_AI_RECEPTIONIST = 'true';
+      sessionService.getOrCreateSession = origGetOrCreateSession;
+      HandoffTicket.create = async () => {
+        throw dbErr();
+      };
+      const layer1ResTrue = await processChatMessage({
+        message: 'đau ngực dữ dội cấp cứu',
+        sessionId: 'emg_db_fail_2',
+        user: patientA,
+      });
+      assert.equal(layer1ResTrue._scopeMeta.layer, 'EMERGENCY');
+      assert.equal(layer1ResTrue.intent, 'emergency_triage');
+      assert.equal(layer1ResTrue.urgency, 'emergency');
+      assert.ok(layer1ResTrue.answer.includes('115'), layer1ResTrue.answer);
+      assert.equal(layer1ResTrue.handoffTicket, undefined);
+
+      // 8c. suggest_specialty emergency path with HandoffTicket.create + save failing -> still keeps 115
+      global.fetch = makeGeminiToolTurnFetch([
+        {
+          name: 'suggest_specialty',
+          args: { specialtyId: 1, urgency: 'emergency', reason: 'Nghi phản vệ', redFlags: ['sưng họng'] },
+        },
+      ]);
+      const toolEmgRes = await processChatMessage({
+        message: 'em mới uống thuốc bị sưng môi khắp người',
+        sessionId: 'emg_db_fail_3',
+        user: patientA,
+      });
+      assert.equal(toolEmgRes._scopeMeta.layer, 'EMERGENCY');
+      assert.equal(toolEmgRes.intent, 'emergency_triage');
+      assert.equal(toolEmgRes.urgency, 'emergency');
+      assert.ok(toolEmgRes.answer.includes('115'), toolEmgRes.answer);
+      assert.equal(toolEmgRes.handoffTicket, undefined);
+    } finally {
+      global.fetch = realFetch;
+      sessionService.getOrCreateSession = origGetOrCreateSession;
+      HandoffTicket.create = origHandoffCreate;
+      ChatSession.prototype.save = origSessionSave;
+    }
+  });
+
+  it('9. Defense-in-depth: handoff & unanswered list filters ignore NoSQL operator objects and enforce enum whitelists', async () => {
+    await HandoffTicket.create([
+      {
+        id: 7001,
+        code: 'HO-FLT-NEW',
+        sessionId: 's_flt_1',
+        reason: 'HUMAN_REQUEST',
+        urgency: 'routine',
+        summary: 'New ticket',
+        status: 'NEW',
+      },
+      {
+        id: 7002,
+        code: 'HO-FLT-RES',
+        sessionId: 's_flt_2',
+        reason: 'COMPLAINT',
+        urgency: 'urgent',
+        summary: 'Resolved ticket',
+        status: 'RESOLVED',
+      },
+    ]);
+
+    const injectedHandoffDirect = await listHandoffTickets({
+      status: { $ne: 'NEW' },
+      reason: { $gt: '' },
+    });
+    assert.equal(injectedHandoffDirect.tickets.length, 2);
+
+    const injectedHandoffHttp = await apiRequest(
+      'GET',
+      '/receptionist/handoffs?status[$ne]=NEW&reason[$gt]=',
+      { token: receptionistToken },
+    );
+    assert.equal(injectedHandoffHttp.status, 200);
+    assert.equal(injectedHandoffHttp.body.data.tickets.length, 2);
+
+    await UnansweredQuestion.create([
+      { id: 8001, normalizedQuestion: 'open q', questionHash: 'h_uq_open', sampleQuestion: 'Open?', status: 'OPEN' },
+      { id: 8002, normalizedQuestion: 'resolved q', questionHash: 'h_uq_res', sampleQuestion: 'Resolved?', status: 'RESOLVED' },
+      { id: 8003, normalizedQuestion: 'ignored q', questionHash: 'h_uq_ign', sampleQuestion: 'Ignored?', status: 'IGNORED' },
+    ]);
+
+    const injectedUqDirect = await listUnansweredQuestions({ status: { $ne: 'OPEN' } });
+    assert.equal(injectedUqDirect.length, 1);
+    assert.equal(injectedUqDirect[0].status, 'OPEN');
+
+    const injectedUqHttp = await apiRequest(
+      'GET',
+      '/admin/unanswered-questions?status[$ne]=OPEN',
+      { token: adminToken },
+    );
+    assert.equal(injectedUqHttp.status, 200);
+    assert.equal(injectedUqHttp.body.data.length, 1);
+    assert.equal(injectedUqHttp.body.data[0].status, 'OPEN');
   });
 });

@@ -1,17 +1,24 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { ChatMessage, SuggestedSlot, QuickReplyItem } from '../../api/chatbot';
+import type { ChatMessage, ListedChatAppointment, SuggestedSlot, QuickReplyItem } from '../../api/chatbot';
 import {
   confirmChatAction,
   dismissChatAction,
   proposeRescheduleSelection,
   submitHandoffContact,
 } from '../../api/aiReceptionist';
+import {
+  getEffectiveRescheduleIndex,
+  isRescheduleSlotMessage,
+} from './chatSlotContext';
 
 interface ChatActionCardsProps {
   message: ChatMessage;
   sessionId: string;
-  hasAppointmentsInSession: boolean;
+  listedAppointments: ListedChatAppointment[];
+  selectedAppointmentIndex: number | null;
+  onSelectAppointmentIndex: (index: number) => void;
+  onChooseRescheduleAppointment?: (appointmentIndex: number, query: string) => void;
   onSelectBookingSlot: (slot: SuggestedSlot) => void;
   onQuickReply: (query: string) => void;
   onAppendBotMessage: (msg: Partial<ChatMessage> & { text: string }) => void;
@@ -21,7 +28,10 @@ interface ChatActionCardsProps {
 export default function ChatActionCards({
   message,
   sessionId,
-  hasAppointmentsInSession,
+  listedAppointments,
+  selectedAppointmentIndex,
+  onSelectAppointmentIndex,
+  onChooseRescheduleAppointment,
   onSelectBookingSlot,
   onQuickReply,
   onAppendBotMessage,
@@ -38,18 +48,15 @@ export default function ChatActionCards({
     navigate(`/login?returnUrl=${encodeURIComponent(currentPath)}`);
   };
 
-  const handleChooseRescheduleOption = async (slot: SuggestedSlot) => {
-    if (!slot.optionId || !sessionId) {
-      onSelectBookingSlot(slot);
-      return;
-    }
+  const isRescheduleSlots = isRescheduleSlotMessage(message, listedAppointments.length);
+  const activeAppointmentIndex = getEffectiveRescheduleIndex(
+    message.rescheduleAppointmentIndex ?? selectedAppointmentIndex,
+    listedAppointments,
+  );
 
-    if (!hasAppointmentsInSession) {
-      if (slot.shiftId && slot.slotId) {
-        onSelectBookingSlot(slot);
-      } else {
-        onQuickReply(`Tôi muốn chọn khung giờ ${slot.date} lúc ${slot.startTime} (${slot.optionId})`);
-      }
+  const handleChooseRescheduleOption = async (slot: SuggestedSlot) => {
+    if (!isRescheduleSlots || !slot.optionId || !sessionId) {
+      onSelectBookingSlot(slot);
       return;
     }
 
@@ -57,7 +64,7 @@ export default function ChatActionCards({
       setBusyActionId(slot.optionId);
       const res = await proposeRescheduleSelection({
         sessionId,
-        appointmentIndex: 1,
+        appointmentIndex: activeAppointmentIndex,
         optionId: slot.optionId,
       });
 
@@ -179,7 +186,14 @@ export default function ChatActionCards({
                   <button
                     type="button"
                     className="btn btn-outline-primary btn-sm py-0 px-2"
-                    onClick={() => onQuickReply(`Tôi muốn đổi lịch số ${appt.index} (#${appt.appointmentNo})`)}
+                    onClick={() => {
+                      const query = `Tôi muốn đổi lịch số ${appt.index} (#${appt.appointmentNo})`;
+                      if (onChooseRescheduleAppointment) {
+                        onChooseRescheduleAppointment(appt.index, query);
+                      } else {
+                        onQuickReply(query);
+                      }
+                    }}
                   >
                     Đổi
                   </button>
@@ -201,8 +215,24 @@ export default function ChatActionCards({
       {displaySlots.length > 0 && (
         <div className="p-2 bg-light rounded border">
           <div className="small fw-bold text-primary mb-1">
-            {hasAppointmentsInSession ? '📅 Chọn khung giờ muốn đổi sang:' : '📅 Khung giờ khám gợi ý:'}
+            {isRescheduleSlots ? '📅 Chọn khung giờ muốn đổi sang:' : '📅 Khung giờ khám gợi ý:'}
           </div>
+          {isRescheduleSlots && listedAppointments.length >= 2 && (
+            <div className="mb-2">
+              <select
+                className="form-select form-select-sm"
+                aria-label="Chọn lịch hẹn cần đổi"
+                value={activeAppointmentIndex}
+                onChange={(e) => onSelectAppointmentIndex(Number(e.target.value))}
+              >
+                {listedAppointments.map((appt) => (
+                  <option key={appt.index} value={appt.index}>
+                    Đổi lịch số {appt.index} (#{appt.appointmentNo} • {appt.date} {appt.time})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="d-flex flex-column gap-1">
             {displaySlots.map((slot, idx) => {
               const shiftName =
