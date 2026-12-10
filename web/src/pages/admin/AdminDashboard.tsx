@@ -67,32 +67,34 @@ export default function AdminDashboard() {
     variant: 'success',
   });
 
-  const loadDashboardData = async () => {
-    try {
-      const [allUsersData, doctorsData, receptionistsData, aiAnalyticsData, aiUsageData] = await Promise.all([
-        fetchAllUsersIncludingDisabled(),
-        fetchDoctorsAll(),
-        fetchAdminReceptionists(),
-        fetchAiReceptionistAnalytics().catch(() => null),
-        fetchAdminAiUsage().catch(() => null),
-      ]);
-      setUsers(allUsersData ?? []);
-      setDoctors(doctorsData ?? []);
-      setReceptionists(receptionistsData ?? []);
-      setAiStats(aiAnalyticsData);
-      setAiUsage(aiUsageData);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Không thể tải dữ liệu tổng quan';
-      setError(message);
-    }
-  };
-
   useEffect(() => {
     let alive = true;
 
-    loadDashboardData().finally(() => {
-      if (alive) setLoading(false);
-    });
+    const loadDashboardData = async () => {
+      try {
+        const [allUsersData, doctorsData, receptionistsData, aiAnalyticsData, aiUsageData] = await Promise.all([
+          fetchAllUsersIncludingDisabled(),
+          fetchDoctorsAll(),
+          fetchAdminReceptionists(),
+          fetchAiReceptionistAnalytics().catch(() => null),
+          fetchAdminAiUsage().catch(() => null),
+        ]);
+        if (!alive) return;
+        setUsers(allUsersData ?? []);
+        setDoctors(doctorsData ?? []);
+        setReceptionists(receptionistsData ?? []);
+        setAiStats(aiAnalyticsData);
+        setAiUsage(aiUsageData);
+      } catch (err: unknown) {
+        if (!alive) return;
+        const message = err instanceof Error ? err.message : 'Không thể tải dữ liệu tổng quan';
+        setError(message);
+      } finally {
+        if (alive) setLoading(false);
+      }
+    };
+
+    void loadDashboardData();
 
     return () => {
       alive = false;
