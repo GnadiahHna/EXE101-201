@@ -11,6 +11,15 @@ const outboxService = require('../outbox.service');
 const { recordAudit } = require('../audit.service');
 const ApiError = require('../../utils/ApiError');
 
+function escapeHtml(value = '') {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function generateHandoffCode(now = clock.now()) {
   const datePart = toClinicDateString(now, configService.clinicTimeZone).replace(/-/g, '');
   const rand = crypto.randomBytes(2).toString('hex').toUpperCase();
@@ -112,6 +121,9 @@ async function createHandoffTicket({
   // Send email alert via Outbox for emergencies
   if (isEmergency) {
     const notifyEmails = configService.handoffNotifyEmails || [];
+    const safeCodeHtml = escapeHtml(ticket.code);
+    const safeReasonHtml = escapeHtml(safeReason);
+    const safeSummaryHtml = escapeHtml(safeSummary);
     for (const email of notifyEmails) {
       await outboxService
         .recordEvent({
@@ -120,9 +132,9 @@ async function createHandoffTicket({
           payload: {
             to: email,
             subject: `[KHẨN CẤP - ${configService.clinicName}] Phiếu chuyển lễ tân #${ticket.code}`,
-            html: `<h3>Cảnh báo ca khẩn cấp từ AI Lễ tân (#${ticket.code})</h3>
-<p><strong>Lý do:</strong> ${safeReason}</p>
-<p><strong>Tóm tắt đã ẩn danh PII:</strong> ${safeSummary}</p>
+            html: `<h3>Cảnh báo ca khẩn cấp từ AI Lễ tân (#${safeCodeHtml})</h3>
+<p><strong>Lý do:</strong> ${safeReasonHtml}</p>
+<p><strong>Tóm tắt đã ẩn danh PII:</strong> ${safeSummaryHtml}</p>
 <p>Vui lòng truy cập hàng đợi lễ tân <code>/receptionist/handoffs</code> để kiểm tra ngay.</p>`,
           },
         })
@@ -134,38 +146,58 @@ async function createHandoffTicket({
 }
 
 /**
- * List HandoffTickets for Receptionist/Admin queue: EMERGENCY first, then oldest first.
+ * List HandoffTickets for Receptionist/Admin queue:
+ * prioritize NEW -> ACKED -> RESOLVED and emergency -> urgent -> routine -> info in MongoDB before limit.
  */
 async function listHandoffTickets({ status = 'ALL', reason = 'ALL', limit = 50 } = {}) {
   const filter = {};
-  if (status && status !== 'ALL') {
+  if (status === 'OPEN') {
+    filter.status = { $in: ['NEW', 'ACKED'] };
+  } else if (status && status !== 'ALL') {
     filter.status = status;
   }
   if (reason && reason !== 'ALL') {
     filter.reason = reason;
   }
 
-  const tickets = await HandoffTicket.find(filter)
-    .sort({ createdAt: 1 })
-    .limit(Math.min(Number(limit) || 50, 200))
-    .lean();
+  const maxLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const tickets = await HandoffTicket.aggregate([
+    { $match: filter },
+    {
+      $addFields: {
+        _statusRank: {
+          $switch: {
+            branches: [
+              { case: { $eq: ['$status', 'NEW'] }, then: 0 },
+              { case: { $eq: ['$status', 'ACKED'] }, then: 1 },
+              { case: { $eq: ['$status', 'RESOLVED'] }, then: 2 },
+            ],
+            default: 9,
+          },
+        },
+        _urgencyRank: {
+          $switch: {
+            branches: [
+              { case: { $eq: ['$urgency', 'emergency'] }, then: 0 },
+              { case: { $eq: ['$urgency', 'urgent'] }, then: 1 },
+              { case: { $eq: ['$urgency', 'routine'] }, then: 2 },
+              { case: { $eq: ['$urgency', 'info'] }, then: 3 },
+            ],
+            default: 9,
+          },
+        },
+      },
+    },
+    { $sort: { _statusRank: 1, _urgencyRank: 1, createdAt: 1, id: 1 } },
+    { $limit: maxLimit },
+    { $project: { _statusRank: 0, _urgencyRank: 0 } },
+  ]);
 
-  const urgencyRank = { emergency: 0, urgent: 1, routine: 2, info: 3 };
-  const statusRank = { NEW: 0, ACKED: 1, RESOLVED: 2 };
   const nowMs = clock.now().getTime();
-
   const enriched = tickets.map((t) => ({
     ...t,
     waitingMinutes: Math.max(0, Math.round((nowMs - new Date(t.createdAt).getTime()) / 60000)),
   }));
-
-  enriched.sort((a, b) => {
-    const sr = (statusRank[a.status] ?? 9) - (statusRank[b.status] ?? 9);
-    if (sr !== 0) return sr;
-    const ur = (urgencyRank[a.urgency] ?? 9) - (urgencyRank[b.urgency] ?? 9);
-    if (ur !== 0) return ur;
-    return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-  });
 
   const newCount = await HandoffTicket.countDocuments({ status: 'NEW' });
   const emergencyNewCount = await HandoffTicket.countDocuments({ status: 'NEW', urgency: 'emergency' });
@@ -337,6 +369,7 @@ async function getScopedHandoffTicket({ ticketCode, sessionId, user = null }) {
 }
 
 module.exports = {
+  escapeHtml,
   createHandoffTicket,
   listHandoffTickets,
   ackHandoffTicket,

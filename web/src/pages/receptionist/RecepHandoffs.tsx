@@ -20,7 +20,7 @@ const REASON_LABELS: Record<string, string> = {
 export default function RecepHandoffs() {
   const { showSuccess, showError } = useToast();
   const [tickets, setTickets] = useState<HandoffTicketSummary[]>([]);
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>('OPEN');
   const [reasonFilter, setReasonFilter] = useState<string>('ALL');
   const [loading, setLoading] = useState<boolean>(true);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -100,6 +100,7 @@ export default function RecepHandoffs() {
             onChange={(e) => setStatusFilter(e.target.value)}
             aria-label="Lọc theo trạng thái"
           >
+            <option value="OPEN">Chưa hoàn tất (NEW &amp; ACKED)</option>
             <option value="ALL">Tất cả trạng thái</option>
             <option value="NEW">Mới (NEW)</option>
             <option value="ACKED">Đang xử lý (ACKED)</option>
