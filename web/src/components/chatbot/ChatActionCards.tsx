@@ -8,8 +8,8 @@ import {
   submitHandoffContact,
 } from '../../api/aiReceptionist';
 import {
-  getEffectiveRescheduleIndex,
   isRescheduleSlotMessage,
+  resolveActiveRescheduleIndex,
 } from './chatSlotContext';
 
 interface ChatActionCardsProps {
@@ -42,6 +42,7 @@ export default function ChatActionCards({
   const [contactPhone, setContactPhone] = useState('');
   const [contactSaved, setContactSaved] = useState(Boolean(message.handoffTicket?.hasContact));
   const [contactError, setContactError] = useState('');
+  const [manualAppointmentIndex, setManualAppointmentIndex] = useState<number | null>(null);
 
   const handleLoginRedirect = () => {
     const currentPath = `${window.location.pathname}${window.location.search}`;
@@ -49,8 +50,10 @@ export default function ChatActionCards({
   };
 
   const isRescheduleSlots = isRescheduleSlotMessage(message, listedAppointments.length);
-  const activeAppointmentIndex = getEffectiveRescheduleIndex(
-    message.rescheduleAppointmentIndex ?? selectedAppointmentIndex,
+  const activeAppointmentIndex = resolveActiveRescheduleIndex(
+    manualAppointmentIndex,
+    message.rescheduleAppointmentIndex,
+    selectedAppointmentIndex,
     listedAppointments,
   );
 
@@ -223,7 +226,11 @@ export default function ChatActionCards({
                 className="form-select form-select-sm"
                 aria-label="Chọn lịch hẹn cần đổi"
                 value={activeAppointmentIndex}
-                onChange={(e) => onSelectAppointmentIndex(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextIdx = Number(e.target.value);
+                  setManualAppointmentIndex(nextIdx);
+                  onSelectAppointmentIndex(nextIdx);
+                }}
               >
                 {listedAppointments.map((appt) => (
                   <option key={appt.index} value={appt.index}>

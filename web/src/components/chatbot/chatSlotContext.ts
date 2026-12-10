@@ -113,3 +113,24 @@ export function getEffectiveRescheduleIndex(
   }
   return listedAppointments[0].index;
 }
+
+export function resolveActiveRescheduleIndex(
+  manualAppointmentIndex: number | null | undefined,
+  messageAppointmentIndex: number | null | undefined,
+  selectedAppointmentIndex: number | null | undefined,
+  listedAppointments: ListedChatAppointment[],
+): number {
+  if (!Array.isArray(listedAppointments) || listedAppointments.length === 0) {
+    return 1;
+  }
+  for (const candidate of [
+    manualAppointmentIndex,
+    messageAppointmentIndex,
+    selectedAppointmentIndex,
+  ]) {
+    if (typeof candidate === 'number' && listedAppointments.some((a) => a.index === candidate)) {
+      return candidate;
+    }
+  }
+  return listedAppointments[0].index;
+}
