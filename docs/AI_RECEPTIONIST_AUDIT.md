@@ -225,7 +225,7 @@ Thang điểm từng hạng mục: `0` (chưa có / mới ở mức rời rạc 
 
 ---
 
-> **Trạng thái hiện tại:** Đã triển khai **AI Lễ tân 24/7** và cập nhật kiểm chứng **PART E** trên nhánh local `feat/ai-receptionist` (**CHƯA push, CHƯA merge**).
+> **Trạng thái hiện tại:** Đã triển khai **AI Lễ tân 24/7**, cập nhật kiểm chứng và mở PR #34 trên `exe` (xem chi tiết trạng thái mới nhất tại Mục 6.6, Mục 8 và Mục 9).
 
 ---
 
@@ -359,10 +359,10 @@ Quy tắc chấm: mỗi hạng mục gắn tên test hoặc dòng code làm bằ
 - `PENDING_ACTION_TTL_MINUTES=10`
 - `HANDOFF_NOTIFY_EMAILS=`
 
-### 6.6. Trạng thái Git
+### 6.6. Trạng thái Git *(đã đồng bộ sau mở PR #34)*
 
-- **Base trên `exe/main` (`a73e3fa`):** Đã merge PR #28 (`fix/stale-tests`), PR #32 (`fix/mongoose-advisories`: `mongoose ^9.12.2`, `dompurify ^3.5.0`) và PR #31 (gỡ `.github/dependabot.yml`).
-- **Nhánh hiện tại `feat/ai-receptionist` (local, CHƯA push, CHƯA mở PR):** Đã rebase sạch (0 xung đột) lên `exe/main` (`a73e3fa`), giữ nguyên bản vá `mongoose ^9.12.2` và `dompurify ^3.5.0`, bật full `npm test` hermetic với `--test-concurrency=4 --test-timeout=120000` (`ci.yml` `timeout-minutes: 10`).
+- **Base trên `exe/main` (`a73e3fa`):** Đã merge PR #28 (`fix/stale-tests`), PR #32 (`fix/mongoose-advisories`: `mongoose ^9.12.2`) và PR #31 (gỡ `.github/dependabot.yml`).
+- **Nhánh hiện tại `feat/ai-receptionist` (đã đẩy lên `exe`, mở PR #34 vào `main`):** Đã rebase sạch (0 xung đột) lên `exe/main` (`a73e3fa`), gỡ mã chết `web/src/utils/sanitize.ts` cùng `dompurify`/`@types/dompurify` (UI chat dùng `react-markdown` + `rehype-sanitize`), giữ `mongoose ^9.12.2`, bật full `npm test` hermetic với `--test-concurrency=4 --test-timeout=120000` (`ci.yml` `timeout-minutes: 10`), và cập nhật kết quả/giới hạn mới nhất ở Mục 8 và Mục 9.
 
 ---
 
@@ -429,4 +429,12 @@ Các số liệu dưới đây được chạy trực tiếp ở chế độ liv
    - Khi giá trị `intent` bị gắn `"<không an toàn>"` (hoặc bất kỳ vi phạm schema `final_answer` nào), logger/metadata/báo cáo eval ghi thêm đặc trưng cấu trúc không chứa nội dung gốc (`type`, `length` cắt ở `80`, `hasUppercase`, `hasWhitespace`, `hasVietnameseDiacritics`, `hasNonLetter`, `normalizedMatch` / `matchesAllowedAfterNormalize` — hạ chữ, bỏ dấu tiếng Việt, thay dấu cách/gạch nối bằng `_` rồi đối chiếu danh sách `FINAL_ANSWER_INTENTS`) và danh sách `missingFields` khi `scope=null` hoặc thiếu trường bắt buộc.
    - **Không đổi hành vi trả lời, không tự chuẩn hóa `intent`**. Do sửa `finalAnswer.service.js` (`finalAnswerFile`) và `orchestrator.service.js` (`orchestratorFile`), **`configHash` eval đã thay đổi**; các lượt eval live ở Mục 9.1 (`3690095`) cần chạy lại nếu muốn gắn trực tiếp với HEAD sau `a46fab9`.
 6. **Độ trễ `2-step` LLM & dữ liệu demo:** Việc tối ưu prompt / song song hóa tool nằm ở backlog `docs/DEMO_RUNBOOK.md` (chưa áp dụng); toàn bộ bác sĩ/lịch hẹn/giá seed là dữ liệu giả phục vụ demo.
+
+### 9.3. Khắc phục các phát hiện Host Review PR #34 (`40db017`, `24f220e`, `4eb23bb`)
+
+1. **Blocking 1 — Chống rớt phiếu `NEW`/`EMERGENCY` (`40db017`):** `handoff.service.js` (`listHandoffTickets`) chuyển việc tính hạng ưu tiên trạng thái (`NEW` -> `ACKED` -> `RESOLVED`) và mức độ (`emergency` -> `urgent` -> `routine` -> `info`) vào MongoDB aggregation (`$addFields` + `$switch` + `$sort`) *trước* `$limit`, đồng thời hỗ trợ lọc `status=OPEN` và mặc định `RecepHandoffs.tsx` mở ở `OPEN`.
+2. **Blocking 2 — Chống HTML Injection email khẩn cấp (`40db017`):** `handoff.service.js` (`createHandoffTicket`) escape HTML (`&`, `<`, `>`, `"`, `'`) qua `escapeHtml(...)` cho `ticket.code`, `safeReason`, `safeSummary` trước khi nội suy vào `HANDOFF_EMERGENCY_ALERT`.
+3. **Should-fix 1 — Đồng bộ Handoff ở nhánh Emergency từ `suggest_specialty` (`24f220e`):** `orchestrator.service.js` dùng chung helper `createEmergencyHandoffIfEnabled` cho cả Lớp 1 và nhánh `collector.suggestedSpecialty?.urgency === 'emergency'` khi `FEATURE_AI_RECEPTIONIST=true`. *(Thay đổi này cập nhật `orchestratorFile` nên **`configHash` eval thay đổi tại `24f220e`**; hành vi trả lời không khẩn cấp không đổi.)*
+4. **Should-fix 2 — API Hygiene `GET /api/chat/sessions/:sessionId` (`24f220e`):** `session.service.js` (`getSessionReadOnly` + `toPublicPendingAction`) đọc `ChatSession` ở chế độ strictly read-only (không tạo document/save trên `GET`, vẫn cô lập chéo người dùng) và lọc chỉ trả các trường public của `pendingAction`.
+5. **Bổ sung test chức năng & hồi quy (`4eb23bb`):** `backend/tests/ai-receptionist-review-fixes.test.js` bổ sung `7` test offline cho cả 4 sửa lỗi trên cùng CRUD `/api/admin/knowledge`, `PATCH /ack` & `PATCH /resolve` hàng đợi lễ tân, và độ chính xác KPI `/api/admin/analytics/ai-receptionist`.
 

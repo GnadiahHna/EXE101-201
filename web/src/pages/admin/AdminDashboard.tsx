@@ -89,8 +89,6 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    setError('');
 
     loadDashboardData().finally(() => {
       if (alive) setLoading(false);

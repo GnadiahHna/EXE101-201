@@ -1009,7 +1009,7 @@ function getMetricCatalog() {
 }
 
 async function getOperationalKpiAnalytics() {
-  const { Waitlist, PaymentTransaction } = require('../models');
+  const { Waitlist } = require('../models');
 
   const [totalAppointments, noShowAppointments, waitlistEntries, waitlistBooked, revenueBySpecialtyAgg] = await Promise.all([
     Appointment.countDocuments({ status: { $in: [APPOINTMENT_STATUSES.COMPLETED, APPOINTMENT_STATUSES.NO_SHOW] } }),
