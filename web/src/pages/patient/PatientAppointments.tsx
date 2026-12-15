@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Form, Modal, Spinner } from "react-bootstrap";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { statusLabel, type UiStatus } from "../../components/appointment/AppointmentStatus";
+import AppointmentFilters from "../../components/appointments/AppointmentFilters";
 import { fetchMyUpcomingAppointments, cancelAppointment, type Appointment } from "../../api/appointment";
+import {
+  applyAppointmentFilters,
+  buildFilterOptions,
+  EMPTY_APPOINTMENT_FILTERS,
+  sanitizeAppointmentFilters,
+  type AppointmentFilterValues,
+} from "../../utils/appointmentFilters";
 
 type GroupedAppointments = Record<UiStatus, Appointment[]>;
 type ChipTone = "blue" | "green" | "purple" | "red" | "gray";
@@ -131,14 +139,71 @@ export default function PatientAppointments() {
     }
   };
 
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const rawFilters = useMemo<AppointmentFilterValues>(
+    () => ({
+      date: searchParams.get("date") ?? "",
+      doctor: searchParams.get("doctor") ?? "",
+      specialty: searchParams.get("specialty") ?? "",
+    }),
+    [searchParams],
+  );
+
+  const filterOptions = useMemo(() => buildFilterOptions(appointments), [appointments]);
+
+  const activeFilters = useMemo(
+    () => sanitizeAppointmentFilters(rawFilters, filterOptions),
+    [rawFilters, filterOptions],
+  );
+
+  const updateFilters = useCallback(
+    (next: AppointmentFilterValues) => {
+      setSearchParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev);
+          if (next.date) updated.set("date", next.date);
+          else updated.delete("date");
+          if (next.doctor) updated.set("doctor", next.doctor);
+          else updated.delete("doctor");
+          if (next.specialty) updated.set("specialty", next.specialty);
+          else updated.delete("specialty");
+          return updated;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleResetFilters = useCallback(() => {
+    updateFilters(EMPTY_APPOINTMENT_FILTERS);
+  }, [updateFilters]);
+
+  useEffect(() => {
+    if (loading || error) return;
+    if (
+      rawFilters.date !== activeFilters.date ||
+      rawFilters.doctor !== activeFilters.doctor ||
+      rawFilters.specialty !== activeFilters.specialty
+    ) {
+      updateFilters(activeFilters);
+    }
+  }, [loading, error, rawFilters, activeFilters, updateFilters]);
+
+  const filteredAppointments = useMemo(
+    () => applyAppointmentFilters(appointments, activeFilters),
+    [appointments, activeFilters],
+  );
+
   const grouped: GroupedAppointments = useMemo(() => {
-    return appointments.reduce<GroupedAppointments>((acc, item) => {
+    return filteredAppointments.reduce<GroupedAppointments>((acc, item) => {
       const key = item.status;
       if (!acc[key]) acc[key] = [];
       acc[key].push(item);
       return acc;
     }, {} as GroupedAppointments);
-  }, [appointments]);
+  }, [filteredAppointments]);
 
   const formatStatusInfo = (status: UiStatus) => {
     const meta = STATUS_META[status];
@@ -202,6 +267,16 @@ export default function PatientAppointments() {
       </header>
 
       <section className="patient-body">
+        {!loading && appointments.length > 0 && (
+          <AppointmentFilters
+            options={filterOptions}
+            value={activeFilters}
+            totalCount={appointments.length}
+            filteredCount={filteredAppointments.length}
+            onChange={updateFilters}
+            onReset={handleResetFilters}
+          />
+        )}
         {loading ? (
           <div className="patient-card">
             <div className="patient-loading">
@@ -214,6 +289,18 @@ export default function PatientAppointments() {
             <div className="patient-placeholder">
               <strong>Chưa có lịch hẹn nào.</strong>
               Bạn có thể đặt lịch khám mới để bắt đầu quản lý lịch trình.
+            </div>
+          </div>
+        ) : filteredAppointments.length === 0 ? (
+          <div className="patient-card">
+            <div className="patient-placeholder">
+              <strong>Không có lịch hẹn phù hợp</strong>
+              Thử thay đổi hoặc xóa bộ lọc để xem các lịch hẹn khác.
+              <div className="mt-3">
+                <Button variant="outline-primary" size="sm" onClick={handleResetFilters}>
+                  Xóa bộ lọc
+                </Button>
+              </div>
             </div>
           </div>
         ) : (
