@@ -1,7 +1,9 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const path = require('node:path');
 const express = require('express');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
@@ -739,5 +741,43 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
       process.env.NODE_ENV = savedNodeEnv;
       logger.warn = origWarn;
     }
+  });
+
+  it('9. Test DB isolation: hermetic bootstrap assigns distinct MONGO_URI DB names per test file and never collides', () => {
+    const {
+      deriveIsolatedTestDbName,
+      applyIsolatedTestDbEnv,
+    } = require('../src/config/testHermetic');
+
+    // (a) Every test file in tests/*.test.js yields a unique <= 58 char DB name
+    const testFiles = fs.readdirSync(__dirname).filter((f) => f.endsWith('.test.js')).sort();
+    const derivedNames = testFiles.map((f) => deriveIsolatedTestDbName(path.join(__dirname, f)));
+    assert.equal(new Set(derivedNames).size, testFiles.length, 'Every test file must map to a unique DB name');
+    for (const dbName of derivedNames) {
+      assert.ok(dbName.length <= 63, `DB name exceeds MongoDB 63-byte limit: ${dbName}`);
+    }
+
+    // (b) Even with shared MONGO_URI / MONGO_TEST_URI from CI, two test files never share the same DB name
+    const envFileA = {
+      MONGO_URI: 'mongodb://127.0.0.1:27017/clinic_ci_test',
+      MONGO_TEST_URI: 'mongodb://127.0.0.1:27017/shared_test_db',
+    };
+    const envFileB = {
+      MONGO_URI: 'mongodb://127.0.0.1:27017/clinic_ci_test',
+      MONGO_TEST_URI: 'mongodb://127.0.0.1:27017/shared_test_db',
+    };
+    const resA = applyIsolatedTestDbEnv(path.join(__dirname, 'alpha-sample.test.js'), envFileA);
+    const resB = applyIsolatedTestDbEnv(path.join(__dirname, 'beta-sample.test.js'), envFileB);
+    assert.ok(resA && resB);
+    assert.notEqual(resA.dbName, resB.dbName);
+    assert.notEqual(envFileA.MONGO_URI, envFileB.MONGO_URI);
+    assert.notEqual(envFileA.MONGO_TEST_URI, envFileB.MONGO_TEST_URI);
+
+    // (c) Current test process preloaded by hermetic.setup.js got its own isolated MONGO_URI matching this file
+    const expectedSelfDb = deriveIsolatedTestDbName(__filename);
+    assert.ok(
+      String(process.env.MONGO_URI || '').endsWith(`/${expectedSelfDb}`),
+      `Expected process.env.MONGO_URI to end with /${expectedSelfDb}, got ${process.env.MONGO_URI}`,
+    );
   });
 });

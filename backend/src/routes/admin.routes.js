@@ -1,5 +1,6 @@
 const { Router } = require('express');
 const adminController = require('../controllers/admin.controller');
+const adminAnalyticsController = require('../controllers/adminAnalytics.controller');
 const specialtyController = require('../controllers/specialty.controller');
 const { authenticate, authorize, optionalAuthenticate } = require('../middlewares/auth.middleware');
 const { ROLES } = require('../constants/enums');
@@ -57,6 +58,11 @@ router.get(
   '/audit-logs',
   authorize(ROLES.ADMIN),
   adminController.listAuditLogs,
+);
+router.get(
+  '/ai-usage',
+  authorize(ROLES.ADMIN),
+  adminAnalyticsController.getAiUsageSummary,
 );
 router.get(
   '/users/:id',
