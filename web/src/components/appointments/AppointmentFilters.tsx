@@ -32,6 +32,7 @@ export default function AppointmentFilters({
   onReset,
 }: AppointmentFiltersProps) {
   const configs: FilterSelectConfig[] = [
+    { id: "appointment-filter-status", key: "status", label: "Trạng thái", items: options.statuses },
     { id: "appointment-filter-date", key: "date", label: "Ngày khám", items: options.dates },
     { id: "appointment-filter-doctor", key: "doctor", label: "Bác sĩ", items: options.doctors },
     { id: "appointment-filter-specialty", key: "specialty", label: "Chuyên khoa", items: options.specialties },

@@ -143,6 +143,7 @@ export default function PatientAppointments() {
 
   const rawFilters = useMemo<AppointmentFilterValues>(
     () => ({
+      status: searchParams.get("status") ?? "",
       date: searchParams.get("date") ?? "",
       doctor: searchParams.get("doctor") ?? "",
       specialty: searchParams.get("specialty") ?? "",
@@ -150,7 +151,10 @@ export default function PatientAppointments() {
     [searchParams],
   );
 
-  const filterOptions = useMemo(() => buildFilterOptions(appointments), [appointments]);
+  const filterOptions = useMemo(
+    () => buildFilterOptions(appointments, { statusLabels: statusLabel }),
+    [appointments],
+  );
 
   const activeFilters = useMemo(
     () => sanitizeAppointmentFilters(rawFilters, filterOptions),
@@ -162,6 +166,8 @@ export default function PatientAppointments() {
       setSearchParams(
         (prev) => {
           const updated = new URLSearchParams(prev);
+          if (next.status) updated.set("status", next.status);
+          else updated.delete("status");
           if (next.date) updated.set("date", next.date);
           else updated.delete("date");
           if (next.doctor) updated.set("doctor", next.doctor);
@@ -183,6 +189,7 @@ export default function PatientAppointments() {
   useEffect(() => {
     if (loading || error) return;
     if (
+      rawFilters.status !== activeFilters.status ||
       rawFilters.date !== activeFilters.date ||
       rawFilters.doctor !== activeFilters.doctor ||
       rawFilters.specialty !== activeFilters.specialty

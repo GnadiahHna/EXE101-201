@@ -1,4 +1,5 @@
 export interface FilterableAppointment {
+  status?: string | null;
   appointmentDate?: string;
   doctorId?: number | string | null;
   doctorName?: string;
@@ -13,21 +14,56 @@ export interface FilterOption {
 }
 
 export interface AppointmentFilterOptions {
+  statuses: FilterOption[];
   dates: FilterOption[];
   doctors: FilterOption[];
   specialties: FilterOption[];
 }
 
 export interface AppointmentFilterValues {
+  status: string;
   date: string;
   doctor: string;
   specialty: string;
 }
 
+export interface BuildFilterOptionsConfig {
+  statusLabels?: Readonly<Record<string, string>>;
+}
+
 export const EMPTY_APPOINTMENT_FILTERS: AppointmentFilterValues = {
+  status: "",
   date: "",
   doctor: "",
   specialty: "",
+};
+
+const STATUS_DISPLAY_ORDER = [
+  "PENDING_CONFIRM",
+  "CONFIRMED",
+  "CHECK_IN",
+  "IN_PROGRESS",
+  "EXPIRED",
+  "COMPLETED",
+  "CANCELLED",
+  "RESCHEDULED",
+  "NO_SHOW",
+] as const;
+
+const STATUS_ORDER_INDEX = new Map<string, number>(
+  STATUS_DISPLAY_ORDER.map((status, idx) => [status, idx]),
+);
+
+const DEFAULT_STATUS_LABELS: Readonly<Record<string, string>> = {
+  PENDING_CONFIRM: "Chờ xác nhận",
+  CONFIRMED: "Đã xác nhận",
+  CHECK_IN: "Đã có mặt",
+  IN_PROGRESS: "Đang khám",
+  COMPLETED: "Đã xong",
+  CANCELLED: "Đã hủy",
+  RESCHEDULED: "Đã đổi lịch",
+  EXPIRED: "Quá hạn",
+  NO_SHOW: "Không đến",
 };
 
 export interface ParsedAppointmentDate {
@@ -139,6 +175,30 @@ function extractSpecialtyKeyLabel(appointment: FilterableAppointment): { value: 
   };
 }
 
+function extractStatusKeyLabel(
+  appointment: FilterableAppointment,
+  statusLabels?: Readonly<Record<string, string>>,
+): { value: string; label: string } | null {
+  const key = typeof appointment.status === "string" ? appointment.status.trim() : "";
+  if (!key) return null;
+  const label = statusLabels?.[key] ?? DEFAULT_STATUS_LABELS[key] ?? key;
+  return {
+    value: key,
+    label,
+  };
+}
+
+function compareStatusOptions(a: FilterOption, b: FilterOption): number {
+  const idxA = STATUS_ORDER_INDEX.get(a.value);
+  const idxB = STATUS_ORDER_INDEX.get(b.value);
+  if (idxA !== undefined && idxB !== undefined) {
+    return idxA - idxB;
+  }
+  if (idxA !== undefined) return -1;
+  if (idxB !== undefined) return 1;
+  return a.label.localeCompare(b.label, "vi") || a.value.localeCompare(b.value);
+}
+
 function collectOptions(
   appointments: readonly FilterableAppointment[],
   extractor: (item: FilterableAppointment) => { value: string; label: string } | null,
@@ -163,12 +223,18 @@ function collectOptions(
  */
 export function buildFilterOptions(
   appointments: readonly FilterableAppointment[],
+  config?: BuildFilterOptionsConfig,
 ): AppointmentFilterOptions {
   if (!Array.isArray(appointments) || appointments.length === 0) {
-    return { dates: [], doctors: [], specialties: [] };
+    return { statuses: [], dates: [], doctors: [], specialties: [] };
   }
 
   return {
+    statuses: collectOptions(
+      appointments,
+      (item) => extractStatusKeyLabel(item, config?.statusLabels),
+      compareStatusOptions,
+    ),
     dates: collectOptions(appointments, extractDateKeyLabel, (a, b) => a.value.localeCompare(b.value)),
     doctors: collectOptions(
       appointments,
@@ -196,6 +262,7 @@ export function sanitizeAppointmentFilters(
   options: AppointmentFilterOptions,
 ): AppointmentFilterValues {
   return {
+    status: isSelectableValue(filters.status, options.statuses) ? filters.status : "",
     date: isSelectableValue(filters.date, options.dates) ? filters.date : "",
     doctor: isSelectableValue(filters.doctor, options.doctors) ? filters.doctor : "",
     specialty: isSelectableValue(filters.specialty, options.specialties) ? filters.specialty : "",
@@ -203,11 +270,11 @@ export function sanitizeAppointmentFilters(
 }
 
 export function hasActiveAppointmentFilters(filters: AppointmentFilterValues): boolean {
-  return Boolean(filters.date || filters.doctor || filters.specialty);
+  return Boolean(filters.status || filters.date || filters.doctor || filters.specialty);
 }
 
 /**
- * Filter appointments with AND logic across selected date, doctor, and specialty.
+ * Filter appointments with AND logic across selected status, date, doctor, and specialty.
  */
 export function applyAppointmentFilters<T extends FilterableAppointment>(
   appointments: readonly T[],
@@ -217,12 +284,16 @@ export function applyAppointmentFilters<T extends FilterableAppointment>(
     return [];
   }
 
-  const { date, doctor, specialty } = filters;
-  if (!date && !doctor && !specialty) {
+  const { status, date, doctor, specialty } = filters;
+  if (!status && !date && !doctor && !specialty) {
     return [...appointments];
   }
 
   return appointments.filter((item) => {
+    if (status) {
+      const entry = extractStatusKeyLabel(item);
+      if (!entry || entry.value !== status) return false;
+    }
     if (date) {
       const entry = extractDateKeyLabel(item);
       if (!entry || entry.value !== date) return false;
