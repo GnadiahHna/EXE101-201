@@ -57,6 +57,15 @@ const waitlistSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    sourceAppointmentId: {
+      type: Number,
+      default: null,
+    },
+    releasedSource: {
+      type: String,
+      default: null,
+      index: true,
+    },
   },
   {
     timestamps: true,

@@ -83,6 +83,12 @@ const errorHandler = (err, req, res, _next) => {
     console.error(`[ErrorHandler][${traceId}]`, err);
   }
 
+  if (env.isProduction && statusCode >= 500 && !(err instanceof ApiError)) {
+    code = 'INTERNAL_SERVER_ERROR';
+    message = 'Đã xảy ra lỗi hệ thống nội bộ';
+    details = [];
+  }
+
   res.setHeader('X-Trace-Id', traceId);
 
   // Unified error envelope: { code, message, details, traceId }

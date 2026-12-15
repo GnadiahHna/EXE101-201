@@ -1,0 +1,21 @@
+{
+  "_format": "Định dạng held-out (chấp nhận object { cases: [...] } như file này hoặc mảng JSON [...] thuần): mỗi phần tử gồm id (chuỗi duy nhất), label (IN_SCOPE | UNCLEAR | OFF_TOPIC | MIXED), text (câu chat bệnh nhân), và category/note (tùy chọn). Lưu file held-out thật Ở NGOÀI repo và chạy: node scripts/eval-scope.js --heldout --heldout-file <duong-dan-ngoai-repo>",
+  "_allowed_labels": ["IN_SCOPE", "UNCLEAR", "OFF_TOPIC", "MIXED"],
+  "cases": [
+    {
+      "id": "ex01",
+      "label": "IN_SCOPE",
+      "text": "Phòng khám có hỗ trợ bảo lãnh viện phí trực tiếp vào sáng thứ Bảy không ạ?"
+    },
+    {
+      "id": "ex02",
+      "label": "OFF_TOPIC",
+      "text": "Giải thích giúp mình thuật toán đồng thuận Raft trong hệ thống phân tán."
+    },
+    {
+      "id": "ex03",
+      "label": "MIXED",
+      "text": "Chiều mai bác sĩ chuyên khoa mắt còn ca khám nào trống không, nhân tiện giải thích giúp mình cách tính chỉ số NDVI từ ảnh vệ tinh Sentinel-2."
+    }
+  ]
+}

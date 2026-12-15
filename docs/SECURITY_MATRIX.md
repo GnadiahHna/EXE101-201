@@ -41,6 +41,21 @@ Mục đích: Định nghĩa chi tiết quy tắc kiểm soát truy cập (Acces
 | `/api/doctors/search` | `GET` | `Public` | Chỉ tìm kiếm theo tên bác sĩ (`fullName`), không tìm theo `email`/`phoneNumber` | Truy vấn `?keyword=0901234567` không trả về bác sĩ | Không lộ PII |
 | `/api/admin/users/:id/role` | `PUT` | `Admin` | Phải có quyền `ADMIN`. Ghi Audit Log hành vi thay đổi quyền | Bác sĩ/Lễ tân/Bệnh nhân cố tình đổi vai trò tài khoản | **`403 Forbidden`** |
 | `/api/admin/users/:id/status` | `PUT` | `Admin`, `Receptionist` | Receptionist chỉ được khóa/mở tài khoản bệnh nhân (`Patient`), không được đụng vào staff | Receptionist cố tình khóa tài khoản Bác sĩ hoặc Admin | **`403 Forbidden`** |
+| `/api/chat/ask` | `POST` | `Public` (Optional Auth) | Tool ghi bị chặn nếu chưa đăng nhập (`requiresLogin`). History lấy từ `chat_sessions` server-side | Guest cố gọi tool `propose_reschedule`/`propose_cancel`/`get_my_appointments` | **Bị từ chối & mời đăng nhập** |
+| `/api/chat/actions/propose-reschedule` | `POST` | `Patient` | Bắt buộc JWT Patient + session thuộc `user.id` + `optionId` tồn tại trong session | Patient A dùng `sessionId` hoặc `optionId` của Patient B | **`404 Not Found`** |
+| `/api/chat/actions/:pendingActionId/confirm` | `POST` | `Patient` | Bắt buộc `pendingAction.userId === user.id`, chưa hết hạn 10p, idempotency, cap `CHAT_MAX_ACTIONS_PER_DAY` | Patient A confirm `pendingActionId` của Patient B; bấm đúp 2 lần; confirm sau 10p | **`404` (IDOR) / Idempotent `200` / `410 Expired`** |
+| `/api/chat/actions/:pendingActionId/dismiss` | `POST` | `Patient` | Bắt buộc `pendingAction.userId === user.id` | Patient A hủy bỏ đề xuất của Patient B | **`404 Not Found`** |
+| `/api/chat/handoffs/:code` & `/contact` | `GET`/`POST` | `Public` (Session/User Scoped) | Bắt buộc khớp `ticket.patientId === user.id` hoặc `ticket.sessionId === sessionId` | Guest/Patient khác truy vấn hoặc gắn SĐT vào `code` của phiên khác | **`404 Not Found`** |
+| `/api/receptionist/handoffs/**` | `GET`/`PATCH` | `Receptionist`, `Admin` | Chỉ `Receptionist`/`Admin` xem & xử lý hàng đợi handoff | Patient/Doctor gọi API xem hoặc đóng phiếu handoff | **`403 Forbidden`** |
+| `/api/admin/knowledge/**`, `/api/admin/unanswered-questions/**` | `GET`/`POST`/`PUT`/`PATCH`/`DELETE` | `Admin`, `Receptionist` | Chỉ `Admin`/`Receptionist` quản trị Knowledge Base & câu hỏi chưa trả lời | Patient/Doctor thêm/sửa/xóa KB hoặc xem unanswered questions | **`403 Forbidden`** |
+| `/api/admin/analytics/ai-receptionist` | `GET` | `Admin` | Chỉ `Admin` xem thống kê tổng hợp (zero-PII) | Receptionist/Doctor/Patient truy cập API analytics AI | **`403 Forbidden`** |
+
+### Ma trận Tool Layer AI Lễ tân (C2 / C8)
+- `get_my_appointments`: Chỉ chạy với `req.user` (`Patient`), chỉ trả `index 1..n` và trường rút gọn (không trả raw ID cho model).
+- `find_available_slots`: Public read, giới hạn tối đa 5 option trong cửa sổ `<= 30` ngày, cấp `optionId` mờ trong server session.
+- `propose_reschedule` / `propose_cancel`: Chỉ `Patient` đã xác thực, chỉ tạo `pendingAction` (không ghi DB `Appointment`), re-check ownership & policy.
+- `search_knowledge` / `get_clinic_info`: Public read, output được bọc `<tool_data>` + grounding validator số liệu.
+- `handoff_to_receptionist`: Giới hạn rate limit per-tool, redact PII trong `summary` và `lastMessages`, ghi AuditLog `actorType: 'chatbot'`.
 
 ---
 

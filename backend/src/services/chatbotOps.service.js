@@ -1,81 +1,441 @@
-const { Specialty, User, Voucher } = require('../models');
+const { Specialty, User, Voucher, KnowledgeEntry } = require('../models');
 const { configService } = require('../config/config.service');
-const { matchesWordBoundary } = require('../utils/chatText');
+const { clock } = require('./clock.service');
+const { matchesWordBoundary, hasPricingQuery, formatDoctorDisplayName } = require('../utils/chatText');
+const { normalizeScopeText } = require('./chatbotScope.service');
+const { renderTemplate } = require('./aiReceptionist/knowledge.service');
+const {
+  isGenuineListSpecialtiesQuestion,
+  matchActiveSpecialtyFromQuery,
+} = require('./aiReceptionist/specialtyResolver.service');
+
+function getClinicHoursData() {
+  return {
+    clinicName: configService.clinicName,
+    clinicOpenHours: configService.clinicOpenHours,
+    checkinEarlyMinutes: configService.checkinEarlyMinutes || 60,
+  };
+}
+
+function getClinicAddressData() {
+  return {
+    clinicName: configService.clinicName,
+    clinicAddress: configService.clinicAddress,
+    clinicHotline: configService.clinicHotline,
+    parkingInfo: configService.clinicParkingInfo || '',
+  };
+}
 
 /**
- * Handle operational questions about clinic location, hours, pricing, booking procedure, vouchers, and specialties.
- * Fetches dynamic data from MongoDB and environment configurations.
- *
- * @param {string} text - User message
- * @returns {Promise<object|null>} Response object or null if not an operations query
+ * Resolve parking info uniformly from runtime config (`CLINIC_PARKING_INFO`) or active DB FAQ entry.
+ * Returns empty string when neither exists so callers omit the line cleanly instead of showing placeholders.
  */
-async function answerClinicOperations(text) {
+async function resolveDynamicParkingInfo() {
+  if (configService.clinicParkingInfo) {
+    return configService.clinicParkingInfo;
+  }
+  const kbEntry = await KnowledgeEntry.findOne({
+    isActive: true,
+    requiresApproval: { $ne: true },
+    tags: { $in: ['dau xe', 'do xe', 'gui xe', 'bai xe', 'parking', 'đỗ xe', 'gửi xe'] },
+  })
+    .select('answer')
+    .sort({ id: 1 })
+    .lean();
+
+  if (kbEntry?.answer) {
+    return renderTemplate(kbEntry.answer);
+  }
+  return '';
+}
+
+async function getClinicPricingData({ limitDoctors = 20 } = {}) {
+  const [doctors, specialties] = await Promise.all([
+    User.find({
+      $or: [{ role: 'Doctor' }, { userType: 'Doctor' }],
+      isEnable: true,
+      isDeleted: { $ne: true },
+    })
+      .select('id fullName degree specialtyId consultationFee')
+      .sort({ id: 1 })
+      .lean(),
+    Specialty.find({ isEnable: true }).select('id name').sort({ id: 1 }).lean(),
+  ]);
+
+  const specNameMap = new Map(specialties.map((s) => [Number(s.id), s.name]));
+  const fees = doctors.map((d) => Number(d.consultationFee || 0)).filter((f) => Number.isFinite(f) && f > 0);
+  const minFee = fees.length ? Math.min(...fees) : 150000;
+  const maxFee = fees.length ? Math.max(...fees) : 500000;
+
+  const normalizedDoctors = doctors.map((d) => ({
+    id: d.id,
+    name: formatDoctorDisplayName(d, 'Bác sĩ chuyên khoa'),
+    specialtyId: d.specialtyId || null,
+    specialtyName: d.specialtyId ? specNameMap.get(Number(d.specialtyId)) || null : null,
+    consultationFee: Number(d.consultationFee || 0),
+  }));
+
+  const groupedBySpec = new Map();
+  for (const doc of normalizedDoctors) {
+    if (!doc.specialtyId || !doc.specialtyName) continue;
+    const sid = Number(doc.specialtyId);
+    if (!groupedBySpec.has(sid)) {
+      groupedBySpec.set(sid, {
+        specialtyId: sid,
+        specialtyName: doc.specialtyName,
+        doctors: [],
+      });
+    }
+    groupedBySpec.get(sid).doctors.push({
+      id: doc.id,
+      name: doc.name,
+      consultationFee: doc.consultationFee,
+    });
+  }
+
+  const bySpecialty = Array.from(groupedBySpec.values()).map((grp) => {
+    const specFees = grp.doctors.map((d) => Number(d.consultationFee || 0)).filter((f) => Number.isFinite(f) && f > 0);
+    return {
+      specialtyId: grp.specialtyId,
+      specialtyName: grp.specialtyName,
+      minFee: specFees.length ? Math.min(...specFees) : minFee,
+      maxFee: specFees.length ? Math.max(...specFees) : maxFee,
+      doctorCount: grp.doctors.length,
+      doctors: grp.doctors.slice(0, 6),
+    };
+  });
+
+  return {
+    clinicName: configService.clinicName,
+    minFee,
+    maxFee,
+    currency: 'VNĐ',
+    doctorCount: doctors.length,
+    doctors: normalizedDoctors.slice(0, limitDoctors),
+    bySpecialty,
+  };
+}
+
+function formatClinicPricingBlock(
+  clinicInfo,
+  { requestedSpecialtyId = null, requestedSpecialtyName = null } = {},
+) {
+  if (!clinicInfo || !clinicInfo.feeRange) return [];
+  const currency = clinicInfo.feeRange.currency || 'VNĐ';
+  const lines = [];
+  const bySpec = Array.isArray(clinicInfo.bySpecialty) ? clinicInfo.bySpecialty : [];
+
+  let matchedSpec = null;
+  if (requestedSpecialtyId) {
+    matchedSpec = bySpec.find((s) => Number(s.specialtyId) === Number(requestedSpecialtyId)) || null;
+  }
+  if (!matchedSpec && requestedSpecialtyName) {
+    const cleanReq = String(requestedSpecialtyName).toLowerCase().trim();
+    matchedSpec = bySpec.find((s) => String(s.specialtyName || '').toLowerCase().trim() === cleanReq) || null;
+  }
+
+  if (matchedSpec) {
+    const specFeeText =
+      matchedSpec.minFee === matchedSpec.maxFee
+        ? `${Number(matchedSpec.minFee).toLocaleString('vi-VN')} ${currency}`
+        : `${Number(matchedSpec.minFee).toLocaleString('vi-VN')} - ${Number(matchedSpec.maxFee).toLocaleString('vi-VN')} ${currency}`;
+    lines.push(`- Phí khám chuyên khoa **${matchedSpec.specialtyName}**: **${specFeeText}**`);
+    for (const d of (matchedSpec.doctors || []).slice(0, 3)) {
+      if (d?.consultationFee > 0) {
+        lines.push(`  • ${d.name}: ${Number(d.consultationFee).toLocaleString('vi-VN')} ${currency}`);
+      }
+    }
+    lines.push(
+      `- Khung giá khám toàn phòng khám: ${Number(clinicInfo.feeRange.minFee).toLocaleString('vi-VN')} - ${Number(clinicInfo.feeRange.maxFee).toLocaleString('vi-VN')} ${currency}`,
+    );
+    return lines;
+  }
+
+  lines.push(
+    `- Chi phí khám tham khảo: ${Number(clinicInfo.feeRange.minFee).toLocaleString('vi-VN')} - ${Number(clinicInfo.feeRange.maxFee).toLocaleString('vi-VN')} ${currency}`,
+  );
+  if (bySpec.length > 0) {
+    const specParts = bySpec.slice(0, 5).map((s) => {
+      const range =
+        s.minFee === s.maxFee
+          ? `${Number(s.minFee).toLocaleString('vi-VN')} ${currency}`
+          : `${Number(s.minFee).toLocaleString('vi-VN')} - ${Number(s.maxFee).toLocaleString('vi-VN')} ${currency}`;
+      return `${s.specialtyName}: ${range}`;
+    });
+    lines.push(`- Theo chuyên khoa: ${specParts.join('; ')}`);
+  }
+  return lines;
+}
+
+async function getActiveVouchersData({ limit = 5 } = {}) {
+  const now = clock.now();
+  const activeVouchers = await Voucher.find({
+    enable: true,
+    $or: [{ expiryDate: null }, { expiryDate: { $gt: now } }],
+  })
+    .select('id code name discountValue discountType expiryDate')
+    .limit(limit)
+    .lean();
+
+  return {
+    count: activeVouchers.length,
+    vouchers: activeVouchers.map((v) => ({
+      id: v.id,
+      code: v.code,
+      name: v.name || 'Ưu đãi khám bệnh',
+      discountType: v.discountType || 'FIXED',
+      discountValue: Number(v.discountValue || 0),
+      expiryDate: v.expiryDate ? new Date(v.expiryDate).toISOString().slice(0, 10) : null,
+    })),
+  };
+}
+
+async function getSpecialtiesData() {
+  const specialties = await Specialty.find({ isEnable: true })
+    .select('id name description triageHints')
+    .sort({ id: 1 })
+    .lean();
+
+  return specialties.map((s) => ({
+    id: s.id,
+    name: s.name,
+    description: s.description || 'Khám và điều trị chuyên sâu',
+    triageHints: Array.isArray(s.triageHints) ? s.triageHints : [],
+  }));
+}
+
+const DEFAULT_BOOKING_STEPS = [
+  'Chọn chuyên khoa hoặc bác sĩ theo triệu chứng hay nhu cầu khám.',
+  'Chọn ngày và khung giờ còn trống phù hợp.',
+  'Điền thông tin bệnh nhân, lý do khám và mã ưu đãi (nếu có).',
+  'Thanh toán qua cổng VNPay (QR Pay, thẻ nội địa/quốc tế) khi đặt khám Online hoặc tại quầy lễ tân khi khám Offline.',
+];
+
+const DEFAULT_PAYMENT_METHODS = [
+  'VNPay (QR Pay, ATM nội địa, thẻ quốc tế)',
+  'Tiền mặt / QR tại quầy lễ tân',
+];
+
+function extractBookingStepsFromText(renderedText = '') {
+  const lines = String(renderedText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const numbered = [];
+  for (const line of lines) {
+    const match = /^\d+[.)]\s*(.+)$/.exec(line);
+    if (match && match[1]) {
+      numbered.push(match[1].trim());
+    }
+  }
+  if (numbered.length > 0) return numbered;
+  return lines.slice(0, 6);
+}
+
+function getBookingGuideData() {
+  const cfgSteps = configService.clinicBookingSteps;
+  const cfgPayments = configService.clinicPaymentMethods;
+  return {
+    steps: cfgSteps.length > 0 ? cfgSteps : [...DEFAULT_BOOKING_STEPS],
+    paymentMethods: cfgPayments.length > 0 ? cfgPayments : [...DEFAULT_PAYMENT_METHODS],
+    policy: {
+      cancelMinHours: configService.cancelMinHours || 24,
+      maxPatientReschedules: configService.maxPatientReschedules || 2,
+      cancelLockThreshold: configService.cancelLockThreshold || 3,
+      bookingLockDurationHours: configService.bookingLockDurationHours || 24,
+      maxPatientsPerAppointment: configService.maxPatientsPerAppointment || 4,
+      paymentPendingTtlMinutes: configService.paymentPendingTtlMinutes || 15,
+    },
+  };
+}
+
+/**
+ * Resolve booking steps & payment info dynamically from runtime config (`CLINIC_BOOKING_STEPS`,
+ * `CLINIC_PAYMENT_METHODS`) or active DB KB entries before falling back to defaults.
+ */
+async function resolveDynamicBookingGuide() {
+  const base = getBookingGuideData();
+  let steps = base.steps;
+  let paymentMethods = base.paymentMethods;
+  let stepsSource = configService.clinicBookingSteps.length > 0 ? 'config' : 'default';
+  let bookingGuideKbId = null;
+
+  if (configService.clinicBookingSteps.length === 0) {
+    const guideKb = await KnowledgeEntry.findOne({
+      isActive: true,
+      requiresApproval: { $ne: true },
+      tags: { $in: ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'cac buoc dat lich'] },
+    })
+      .select('id answer')
+      .sort({ id: 1 })
+      .lean();
+
+    if (guideKb?.answer) {
+      const renderedGuide = renderTemplate(guideKb.answer);
+      const parsedSteps = extractBookingStepsFromText(renderedGuide);
+      if (parsedSteps.length > 0) {
+        steps = parsedSteps;
+        stepsSource = 'kb';
+        bookingGuideKbId = guideKb.id;
+      }
+    }
+  }
+
+  if (configService.clinicPaymentMethods.length === 0) {
+    const payKb = await KnowledgeEntry.findOne({
+      isActive: true,
+      requiresApproval: { $ne: true },
+      tags: { $in: ['vnpay', 'hinh thuc thanh toan', 'thanh toan'] },
+    })
+      .select('id answer')
+      .sort({ id: 1 })
+      .lean();
+
+    if (payKb?.answer) {
+      paymentMethods = [renderTemplate(payKb.answer)];
+    }
+  }
+
+  return {
+    steps,
+    paymentMethods,
+    policy: base.policy,
+    stepsSource,
+    bookingGuideKbId,
+  };
+}
+
+/**
+ * Structured operational data provider shared across LLM tools and deterministic fallback.
+ */
+async function getClinicStructuredSnapshot({ topic = 'ALL' } = {}) {
+  const normalizedTopic = String(topic || 'ALL').toUpperCase();
+  const hours = getClinicHoursData();
+  const address = getClinicAddressData();
+
+  const [parkingInfo, guide, pricing, vouchersData, specialties] = await Promise.all([
+    resolveDynamicParkingInfo(),
+    resolveDynamicBookingGuide(),
+    ['ALL', 'PRICING', 'DOCTORS'].includes(normalizedTopic) ? getClinicPricingData() : null,
+    ['ALL', 'VOUCHERS'].includes(normalizedTopic) ? getActiveVouchersData() : null,
+    ['ALL', 'SPECIALTIES', 'DOCTORS'].includes(normalizedTopic) ? getSpecialtiesData() : null,
+  ]);
+
+  return {
+    topic: normalizedTopic,
+    clinicName: configService.clinicName,
+    clinicAddress: address.clinicAddress,
+    clinicHotline: address.clinicHotline,
+    clinicOpenHours: hours.clinicOpenHours,
+    checkinEarlyMinutes: hours.checkinEarlyMinutes,
+    parkingInfo,
+    cancelMinHours: guide.policy.cancelMinHours,
+    maxPatientReschedules: guide.policy.maxPatientReschedules,
+    cancelLockThreshold: guide.policy.cancelLockThreshold,
+    bookingLockDurationHours: guide.policy.bookingLockDurationHours,
+    paymentPendingTtlMinutes: guide.policy.paymentPendingTtlMinutes,
+    ...(pricing
+      ? {
+          feeRange: { minFee: pricing.minFee, maxFee: pricing.maxFee, currency: pricing.currency },
+          doctors: pricing.doctors,
+          bySpecialty: pricing.bySpecialty,
+        }
+      : {}),
+    ...(vouchersData ? { activeVouchers: vouchersData.vouchers } : {}),
+    ...(specialties ? { specialties } : {}),
+    bookingSteps: guide.steps,
+    paymentMethods: guide.paymentMethods,
+    bookingGuideSource: guide.stepsSource,
+    ...(bookingGuideKbIdField(guide)),
+  };
+}
+
+function bookingGuideKbIdField(guide) {
+  return guide?.bookingGuideKbId ? { bookingGuideKbId: guide.bookingGuideKbId } : {};
+}
+
+/**
+ * Handle operational questions with fixed templates ONLY for fallback / rollback (`CHAT_LLM_FIRST=false`).
+ * Uses the exact same structured getters as LLM tools (zero duplicate DB queries).
+ */
+async function answerClinicOperations(
+  text,
+  activeSpecialties = null,
+  { enforceGenuineCatalogOnly = configService.chatLlmFirst } = {},
+) {
   if (!text) return null;
+  const expandedText = normalizeScopeText(text).expandedClean || text;
 
   // 1. Giờ làm việc / Giờ mở cửa
-  if (matchesWordBoundary(text, ['gio lam viec', 'gio mo cua', 'mo cua luc may gio', 'may gio dong cua', 'kham chu nhat khong', 'lich lam viec phong kham'])) {
+  if (matchesWordBoundary(expandedText, ['gio lam viec', 'gio mo cua', 'mo cua luc may gio', 'mo cua may gio', 'may gio dong cua', 'kham chu nhat khong', 'lich lam viec phong kham', 'gio kham cua phong kham'])) {
+    const hours = getClinicHoursData();
     return {
       urgency: 'info',
       intent: 'clinic_hours',
       specialtyId: null,
       suggestedSlots: [],
       actions: [{ type: 'NAVIGATE', label: 'Xem lịch khám', value: '/doctors' }],
-      answer: `🕒 **Thời gian làm việc của ${configService.clinicName}:**\n\n- ${configService.clinicOpenHours}\n\nQuý khách có thể đặt hẹn trước qua website để được phục vụ chu đáo nhất và không phải chờ đợi.`
+      answer: `🕒 **Thời gian làm việc của ${hours.clinicName}:**\n\n- ${hours.clinicOpenHours}\n\nQuý khách có thể đặt hẹn trước qua website để được phục vụ chu đáo nhất và không phải chờ đợi.`,
     };
   }
 
-  // 2. Địa chỉ / Vị trí / Đường đi
-  if (matchesWordBoundary(text, ['dia chi', 'o dau', 'cho nao', 'vi tri phong kham', 'dia diem', 'duong di'])) {
+  // 2. Địa chỉ / Vị trí / Đậu xe
+  if (matchesWordBoundary(expandedText, ['dia chi', 'o dau', 'cho nao', 'vi tri phong kham', 'dia diem', 'duong di', 'dau xe', 'do xe', 'gui xe', 'bai xe', 'de xe'])) {
+    const addr = getClinicAddressData();
+    const parkingInfo = await resolveDynamicParkingInfo();
+    const parkingLine = parkingInfo
+      ? `- Khu vực đỗ xe: ${parkingInfo}`
+      : `- Khu vực đỗ xe: Vui lòng liên hệ bộ phận lễ tân qua hotline ${addr.clinicHotline} để được hướng dẫn trực tiếp.`;
     return {
       urgency: 'info',
       intent: 'clinic_address',
       specialtyId: null,
       suggestedSlots: [],
       actions: [
-        { type: 'CALL', label: `Hotline: ${configService.clinicHotline}`, value: `tel:${configService.clinicHotline}` }
+        { type: 'CALL', label: `Hotline: ${addr.clinicHotline}`, value: `tel:${addr.clinicHotline}` },
       ],
-      answer: `📍 **Địa chỉ phòng khám:**\n\n**${configService.clinicName}**\n- Địa chỉ: ${configService.clinicAddress}\n- Hotline hỗ trợ: ${configService.clinicHotline}\n\nPhòng khám có khu vực đỗ xe máy và ô tô thuận tiện cho người bệnh và thân nhân.`
+      answer: `📍 **Địa chỉ phòng khám:**\n\n**${addr.clinicName}**\n- Địa chỉ: ${addr.clinicAddress}\n- Hotline hỗ trợ: ${addr.clinicHotline}\n${parkingLine}`,
     };
   }
 
   // 3. Bảng giá khám / Chi phí khám bệnh
-  if (matchesWordBoundary(text, ['bang gia', 'gia kham', 'chi phi kham', 'phi kham', 'kham ton bao nhieu', 'gia tien'])) {
-    // Lấy thông tin phí khám từ danh sách bác sĩ trong hệ thống
-    const doctors = await User.find({ role: 'Doctor', isEnable: true, isDeleted: false })
-      .select('consultationFee')
-      .lean();
-
-    const fees = doctors.map((d) => d.consultationFee).filter((f) => typeof f === 'number' && f > 0);
-    const minFee = fees.length ? Math.min(...fees) : 150000;
-    const maxFee = fees.length ? Math.max(...fees) : 500000;
-
-    const formattedMin = minFee.toLocaleString('vi-VN');
-    const formattedMax = maxFee.toLocaleString('vi-VN');
+  if (hasPricingQuery(text)) {
+    const pricing = await getClinicPricingData();
+    const specialties =
+      Array.isArray(activeSpecialties) && activeSpecialties.length > 0
+        ? activeSpecialties
+        : await getSpecialtiesData();
+    const matchedSpec = matchActiveSpecialtyFromQuery(text, specialties, { allowOpsModifiers: true });
+    const pricingLines = formatClinicPricingBlock(
+      {
+        clinicName: pricing.clinicName,
+        feeRange: { minFee: pricing.minFee, maxFee: pricing.maxFee, currency: pricing.currency },
+        doctors: pricing.doctors,
+        bySpecialty: pricing.bySpecialty,
+      },
+      {
+        requestedSpecialtyId: matchedSpec?.id || null,
+        requestedSpecialtyName: matchedSpec?.name || null,
+      },
+    );
 
     return {
       urgency: 'info',
       intent: 'clinic_pricing',
-      specialtyId: null,
+      specialtyId: matchedSpec?.id || null,
       suggestedSlots: [],
       actions: [{ type: 'NAVIGATE', label: 'Xem danh sách bác sĩ & giá', value: '/doctors' }],
-      answer: `💰 **Chi phí khám bệnh tại ${configService.clinicName}:**\n\n- Giá khám chuyên khoa dao động từ **${formattedMin} VNĐ** đến **${formattedMax} VNĐ** (tùy theo học vị bác sĩ và hình thức khám trực tiếp hoặc trực tuyến).\n- Chi phí các dịch vụ xét nghiệm, chẩn đoán hình ảnh sẽ được bác sĩ tư vấn cụ thể theo chỉ định y khoa.\n\n*Thông tin mang tính tham khảo. Quý khách có thể xem giá chi tiết từng bác sĩ khi chọn lịch khám.*`
+      answer: `💰 **Chi phí khám bệnh tại ${pricing.clinicName}:**\n\n${pricingLines.join('\n')}\n- Chi phí các dịch vụ xét nghiệm, chẩn đoán hình ảnh sẽ được bác sĩ tư vấn cụ thể theo chỉ định y khoa.\n\n*Thông tin mang tính tham khảo. Quý khách có thể xem giá chi tiết từng bác sĩ khi chọn lịch khám.*`,
     };
   }
 
   // 4. Mã giảm giá / Voucher ưu đãi
-  if (matchesWordBoundary(text, ['voucher', 'ma giam gia', 'khuyen mai', 'uu dai', 'co giam gia khong'])) {
-    const now = new Date();
-    const activeVouchers = await Voucher.find({
-      enable: true,
-      $or: [{ expiryDate: null }, { expiryDate: { $gt: now } }]
-    })
-      .select('code name discountValue discountType expiryDate')
-      .limit(5)
-      .lean();
+  if (matchesWordBoundary(expandedText, ['voucher', 'ma giam gia', 'khuyen mai', 'uu dai', 'co giam gia khong'])) {
+    const { vouchers } = await getActiveVouchersData({ limit: 5 });
 
     let voucherText = 'Hiện tại phòng khám chưa có mã giảm giá công khai mới.';
-    if (activeVouchers.length > 0) {
-      const list = activeVouchers.map((v) => {
+    if (vouchers.length > 0) {
+      const list = vouchers.map((v) => {
         const valStr = v.discountType === 'PERCENT' ? `${v.discountValue}%` : `${(v.discountValue || 0).toLocaleString('vi-VN')} VNĐ`;
         const expStr = v.expiryDate ? ` (Hạn dùng: ${new Date(v.expiryDate).toLocaleDateString('vi-VN')})` : '';
         return `- **${v.code}**: ${v.name || 'Ưu đãi khám bệnh'} (Giảm ${valStr})${expStr}`;
@@ -89,13 +449,19 @@ async function answerClinicOperations(text) {
       specialtyId: null,
       suggestedSlots: [],
       actions: [{ type: 'NAVIGATE', label: 'Đặt lịch ngay', value: '/booking' }],
-      answer: `🎁 **Thông tin ưu đãi:**\n\n${voucherText}`
+      answer: `🎁 **Thông tin ưu đãi:**\n\n${voucherText}`,
     };
   }
 
-  // 5. Danh sách chuyên khoa
-  if (matchesWordBoundary(text, ['chuyen khoa', 'cac khoa', 'kham nhung khoa nao', 'co nhung chuyen khoa gi'])) {
-    const specialties = await Specialty.find({ isEnable: true }).select('id name description').lean();
+  // 5. Danh sách chuyên khoa (CHỈ trả lời khi thực sự hỏi danh sách chung, KHÔNG trả lời khi hỏi chuyên khoa/thời gian cụ thể)
+  if (matchesWordBoundary(expandedText, ['chuyen khoa', 'cac khoa', 'kham nhung khoa nao', 'co nhung chuyen khoa gi'])) {
+    const specialties =
+      Array.isArray(activeSpecialties) && activeSpecialties.length > 0
+        ? activeSpecialties
+        : await getSpecialtiesData();
+    if (enforceGenuineCatalogOnly && !isGenuineListSpecialtiesQuestion(text, specialties)) {
+      return null;
+    }
     let specList = 'Nội tổng quát, Ngoại khoa, Nhi khoa, Sản phụ khoa, Tai mũi họng, Răng hàm mặt, Da liễu, Mắt...';
     if (specialties.length > 0) {
       specList = specialties.map((s) => `- **${s.name}**: ${s.description || 'Khám và điều trị chuyên sâu'}`).join('\n');
@@ -107,19 +473,22 @@ async function answerClinicOperations(text) {
       specialtyId: null,
       suggestedSlots: [],
       actions: [{ type: 'NAVIGATE', label: 'Xem chi tiết chuyên khoa', value: '/specialties' }],
-      answer: `🏥 **Các chuyên khoa tại ${configService.clinicName}:**\n\n${specList}\n\nBạn có thể nhấn vào để xem thông tin bác sĩ phụ trách từng khoa.`
+      answer: `🏥 **Các chuyên khoa tại ${configService.clinicName}:**\n\n${specList}\n\nBạn có thể nhấn vào để xem thông tin bác sĩ phụ trách từng khoa.`,
     };
   }
 
   // 6. Quy trình đặt lịch và thanh toán
-  if (matchesWordBoundary(text, ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'thanh toan nhu the nao', 'hinh thuc thanh toan'])) {
+  if (matchesWordBoundary(expandedText, ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'thanh toan nhu the nao', 'hinh thuc thanh toan'])) {
+    const guide = await resolveDynamicBookingGuide();
+    const stepLines = guide.steps.map((s, idx) => `${idx + 1}. ${s}`).join('\n');
+    const paymentLine = guide.paymentMethods.join('; ');
     return {
       urgency: 'info',
       intent: 'clinic_booking_guide',
       specialtyId: null,
       suggestedSlots: [],
       actions: [{ type: 'NAVIGATE', label: 'Bắt đầu đặt lịch', value: '/booking' }],
-      answer: `📋 **Quy trình đặt lịch & thanh toán:**\n\n1. **Chọn chuyên khoa & bác sĩ**: Tìm kiếm theo triệu chứng hoặc bác sĩ mong muốn.\n2. **Chọn ngày & khung giờ**: Chọn slot khám còn trống phù hợp với thời gian của bạn.\n3. **Điền thông tin bệnh nhân**: Họ tên, ngày sinh, lý do khám và áp dụng mã giảm giá (nếu có).\n4. **Thanh toán linh hoạt**: Hỗ trợ thanh toán online qua cổng VNPay (QR Pay, thẻ ngân hàng, ví điện tử) hoặc thanh toán tại quầy lễ tân khi đến khám.`
+      answer: `📋 **Quy trình đặt lịch & thanh toán:**\n\n${stepLines}\n\n💳 **Hình thức thanh toán:** ${paymentLine}.`,
     };
   }
 
@@ -127,5 +496,15 @@ async function answerClinicOperations(text) {
 }
 
 module.exports = {
+  getClinicHoursData,
+  getClinicAddressData,
+  getClinicPricingData,
+  formatClinicPricingBlock,
+  getActiveVouchersData,
+  getSpecialtiesData,
+  getBookingGuideData,
+  resolveDynamicBookingGuide,
+  resolveDynamicParkingInfo,
+  getClinicStructuredSnapshot,
   answerClinicOperations,
 };

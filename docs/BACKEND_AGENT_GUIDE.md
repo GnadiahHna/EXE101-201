@@ -312,8 +312,8 @@ Ngoài Models và CRUD Controllers, một Backend hoàn chỉnh cho dự án nà
 Cần viết script `backend/src/seed/seed.js` (`"seed": "node src/seed/seed.js"` trong `backend/package.json`) thực hiện:
 1. Nạp **5 chuyên khoa gốc** từ `Dump20261029.sql` (`1: Nội tổng quát`, `2: Cơ Xương Khớp`, `3: Răng Hàm Mặt`, `4: Mắt`, `5: Tim mạch`).
 2. Nạp hệ thống tài khoản mẫu (cung cấp mật khẩu mặc định dễ test như `123456` cho môi trường dev, hoặc giữ tài khoản chuẩn):
-   - **Admin:** `admin@clinicbooking.com` (`Admin System`).
-   - **Receptionist:** `receptionist1@gmail.com` (`Võ Mai Phương`).
+   - **Admin:** `admin.demo@example.com` (`Admin System`).
+   - **Receptionist:** `receptionist.demo@example.com` (`Võ Mai Phương`).
    - **Doctors:** Nạp 10 bác sĩ chuyên khoa từ `Dump20261029.sql` (như BS CKII Tôn Thất Việt Hùng, Lâm Trọng Cơ, Đoàn Thành Nhân, Nguyễn Quang Hải, Doãn Bá Bình, Trần Văn Đà, Nguyễn Thị Thu, Hà Nguyễn Minh Quang, Huỳnh Thúc Bảo, Lê Xuân Túy) — có thể bổ sung thêm các bác sĩ trùng tên với bộ ảnh tĩnh có sẵn trong `web/public/images/` (`dovanthanh.jpg`, `nguyentienhung.jpg`, `phamhongphuc.jpg`...) để giao diện hiển thị đầy đủ chân dung bác sĩ ngay từ đầu!
    - **Patients:** Nạp các tài khoản bệnh nhân mẫu hợp lệ từ SQL dump (**LƯU Ý QUAN TRỌNG:** Bỏ qua dòng dữ liệu test phản cảm `id = 240001` trong `Dump20261029.sql`!).
 3. **Tự động sinh Ca trực động (`doctor_shifts` + `slots`) cho 14 ngày tới tính từ `new Date()`:**
