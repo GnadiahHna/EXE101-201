@@ -792,6 +792,8 @@ function serializePatientAppointment(
         appointmentTime: matchedSlot?.startTime || appointment.appointmentTime,
         slotStartTime: matchedSlot?.startTime || undefined,
         slotEndTime: matchedSlot?.endTime || undefined,
+        checkedInAt: p.checkedInAt ? new Date(p.checkedInAt).toISOString() : null,
+        checkInMethod: p.checkInMethod || null,
       };
     }),
     cancelReason: appointment.cancelReason || undefined,

@@ -20,6 +20,10 @@ const appointmentPatientSnapshotSchema = new mongoose.Schema(
       heightCm: { type: Number, default: null },
       notes: { type: String, default: null },
     },
+    checkedInAt: { type: Date, default: null },
+    checkedInBy: { type: Number, default: null },
+    checkInMethod: { type: String, enum: ['QR', 'MANUAL'], default: null },
+    verificationType: { type: String, enum: ['PHONE_LAST4', 'ID_CARD', 'OTHER'], default: null },
   },
   { _id: false },
 );
