@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const ApiError = require('../utils/ApiError');
-const { env } = require('../config/env');
+const env = require('../config/env');
 const { clock } = require('./clock.service');
 
 const TOKEN_VERSION = 'v1';
@@ -47,7 +47,10 @@ function signCheckinToken({
     throw ApiError.badRequest('Chỉ số người khám không hợp lệ', 'INVALID_PATIENT_INDEX');
   }
 
-  const currentMs = Number.isFinite(nowMs) ? nowMs : clock.now();
+  const rawNow = clock.now();
+  const currentMs = Number.isFinite(nowMs)
+    ? nowMs
+    : (rawNow instanceof Date ? rawNow.getTime() : Number(rawNow));
   const nowSec = Math.floor(currentMs / 1000);
   const rawExp = nowSec + Math.max(1, Math.floor(ttlSeconds));
   const exp =
@@ -152,7 +155,10 @@ function verifyCheckinToken(rawToken, options = {}) {
     throw ApiError.badRequest('Mã QR check-in chứa dữ liệu không hợp lệ', 'TOKEN_INVALID');
   }
 
-  const currentMs = Number.isFinite(options.nowMs) ? options.nowMs : clock.now();
+  const rawNow = clock.now();
+  const currentMs = Number.isFinite(options.nowMs)
+    ? options.nowMs
+    : (rawNow instanceof Date ? rawNow.getTime() : Number(rawNow));
   const nowSec = Math.floor(currentMs / 1000);
   if (parsed.e <= nowSec) {
     throw new ApiError(

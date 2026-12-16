@@ -3,7 +3,7 @@ const { ROLES, APPOINTMENT_STATUSES, AUDIT_ACTIONS } = require('../constants/enu
 const { appointmentStateService } = require('./appointmentState.service');
 const auditService = require('./audit.service');
 const { clock } = require('./clock.service');
-const { env } = require('../config/env');
+const env = require('../config/env');
 const ApiError = require('../utils/ApiError');
 const { parseClinicDateTimeToUtc } = require('../utils/timezone');
 const {
