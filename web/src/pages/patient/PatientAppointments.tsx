@@ -3,6 +3,7 @@ import { Alert, Button, Form, Modal, Spinner } from "react-bootstrap";
 import { Link, useSearchParams } from "react-router-dom";
 import { statusLabel, type UiStatus } from "../../components/appointment/AppointmentStatus";
 import AppointmentFilters from "../../components/appointments/AppointmentFilters";
+import CheckinQrModal from "../../components/appointments/CheckinQrModal";
 import { fetchMyUpcomingAppointments, cancelAppointment, type Appointment } from "../../api/appointment";
 import {
   applyAppointmentFilters,
@@ -14,6 +15,45 @@ import {
 
 type GroupedAppointments = Record<UiStatus, Appointment[]>;
 type ChipTone = "blue" | "green" | "purple" | "red" | "gray";
+type QrModalTarget = {
+  appointment: Appointment;
+  patientIndex: number;
+  patientName: string;
+  patientRelationship?: string;
+  slotLabel: string;
+};
+
+function getClinicTodayString(): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function formatDateDDMMYYYY(value?: string): string {
+  if (!value) return "—";
+  const parts = value.split("-");
+  if (parts.length !== 3) return value;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function formatClinicTime(iso?: string | null): string {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  return new Intl.DateTimeFormat("vi-VN", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(dt);
+}
 
 const statusOrder: UiStatus[] = ["PENDING_CONFIRM", "CONFIRMED", "CHECK_IN", "EXPIRED", "COMPLETED", "CANCELLED"];
 
@@ -85,10 +125,9 @@ export default function PatientAppointments() {
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
-  // Check-in QR Modal State
-  const [qrModalOpen, setQrModalOpen] = useState(false);
-  const [qrAppt, setQrAppt] = useState<Appointment | null>(null);
-  const [selectedPatientForQr, setSelectedPatientForQr] = useState<any | null>(null);
+  // Check-in QR Modal State (strictly per-patient)
+  const [qrTarget, setQrTarget] = useState<QrModalTarget | null>(null);
+  const [todayClinic] = useState<string>(() => getClinicTodayString());
 
   const loadAppointments = useCallback(async () => {
     try {
@@ -361,101 +400,110 @@ export default function PatientAppointments() {
                           <span className="patient-appointment-label">Chuyên khoa</span>
                           <span className="patient-appointment-value">{item.specialtyName || "—"}</span>
                         </div>
-                        <div className="patient-appointment-field">
-                          <span className="patient-appointment-label">Mã QR Check-in</span>
-                          <span className="patient-appointment-value">
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1 py-0 px-2"
-                              style={{ fontSize: "12px", height: "26px" }}
-                              onClick={() => {
-                                setQrAppt(item);
-                                setSelectedPatientForQr(null);
-                                setQrModalOpen(true);
-                              }}
-                            >
-                              <svg
-                                width="14"
-                                height="14"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              >
-                                <rect x="3" y="3" width="7" height="7"></rect>
-                                <rect x="14" y="3" width="7" height="7"></rect>
-                                <rect x="14" y="14" width="7" height="7"></rect>
-                                <rect x="3" y="14" width="7" height="7"></rect>
-                              </svg>
-                              Xem mã QR
-                            </button>
-                          </span>
-                        </div>
                       </div>
 
-                      {/* Nếu có từ 2 bệnh nhân trở lên, hiển thị chi tiết từng người với giờ khám riêng */}
-                      {Array.isArray(item.patients) && item.patients.length > 1 ? (
-                        <div className="mt-3 pt-2 border-top">
-                          <div className="text-muted small fw-semibold mb-2">
-                            Danh sách người khám & giờ khám theo slot:
-                          </div>
-                          <div className="d-flex flex-column gap-2">
-                            {item.patients.map((p, pIdx) => {
-                              const pTime = p.slotStartTime
-                                ? `${formatTime(p.slotStartTime)}${p.slotEndTime ? ` - ${formatTime(p.slotEndTime)}` : ""}`
-                                : formatTime(p.appointmentTime || item.appointmentTime);
-                              return (
-                                <div
-                                  key={p.id || pIdx}
-                                  className="d-flex justify-content-between align-items-center p-2 rounded bg-light border"
-                                >
-                                  <div>
-                                    <strong className="text-dark">{p.fullName}</strong>
-                                    {p.relationship && (
-                                      <span className="text-muted small ms-2">({p.relationship})</span>
-                                    )}
+                      {/* Danh sách người khám & check-in QR riêng từng người */}
+                      {(() => {
+                        const rowPatients =
+                          Array.isArray(item.patients) && item.patients.length > 0
+                            ? item.patients
+                            : [
+                                {
+                                  id: item.id,
+                                  fullName: getPatientsLabel(item),
+                                  appointmentTime: item.appointmentTime,
+                                  checkedInAt: null,
+                                },
+                              ];
+                        return (
+                          <div className="mt-3 pt-2 border-top">
+                            <div className="text-muted small fw-semibold mb-2">
+                              {rowPatients.length > 1
+                                ? "Danh sách người khám & mã QR check-in từng người:"
+                                : "Người khám & mã QR check-in:"}
+                            </div>
+                            <div className="d-flex flex-column gap-2">
+                              {rowPatients.map((p, pIdx) => {
+                                const pName = p.fullName || getPatientsLabel(item);
+                                const pTime = p.slotStartTime
+                                  ? `${formatTime(p.slotStartTime)}${p.slotEndTime ? ` - ${formatTime(p.slotEndTime)}` : ""}`
+                                  : formatTime(p.appointmentTime || item.appointmentTime);
+                                const checkedInTime = formatClinicTime(p.checkedInAt);
+                                const canHaveQrStatus = status === "CONFIRMED" || status === "CHECK_IN";
+                                const isToday = Boolean(item.appointmentDate && item.appointmentDate === todayClinic);
+                                const isFuture = Boolean(item.appointmentDate && item.appointmentDate > todayClinic);
+
+                                return (
+                                  <div
+                                    key={`${item.id}-pat-${p.id || pIdx}-${pIdx}`}
+                                    className="d-flex flex-wrap justify-content-between align-items-center gap-2 p-2 rounded bg-light border"
+                                  >
+                                    <div>
+                                      <strong className="text-dark">{pName}</strong>
+                                      {p.relationship && (
+                                        <span className="text-muted small ms-2">({p.relationship})</span>
+                                      )}
+                                    </div>
+                                    <div className="d-flex flex-wrap align-items-center gap-2">
+                                      <span className="text-muted small">Giờ khám:</span>
+                                      <span className="badge bg-primary px-2 py-1 fs-6">
+                                        {pTime}
+                                      </span>
+                                      {p.checkedInAt ? (
+                                        <span className="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">
+                                          Đã check-in{checkedInTime ? ` lúc ${checkedInTime}` : ""}
+                                        </span>
+                                      ) : canHaveQrStatus ? (
+                                        isToday ? (
+                                          <button
+                                            type="button"
+                                            className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1 py-0 px-2"
+                                            style={{ fontSize: "12px", height: "26px" }}
+                                            onClick={() =>
+                                              setQrTarget({
+                                                appointment: item,
+                                                patientIndex: pIdx,
+                                                patientName: pName,
+                                                patientRelationship: p.relationship,
+                                                slotLabel: pTime,
+                                              })
+                                            }
+                                          >
+                                            <svg
+                                              width="12"
+                                              height="12"
+                                              viewBox="0 0 24 24"
+                                              fill="none"
+                                              stroke="currentColor"
+                                              strokeWidth="2"
+                                              strokeLinecap="round"
+                                              strokeLinejoin="round"
+                                            >
+                                              <rect x="3" y="3" width="7" height="7" />
+                                              <rect x="14" y="3" width="7" height="7" />
+                                              <rect x="14" y="14" width="7" height="7" />
+                                              <rect x="3" y="14" width="7" height="7" />
+                                            </svg>
+                                            Mã QR
+                                          </button>
+                                        ) : isFuture ? (
+                                          <span className="text-muted small">
+                                            Mã QR mở vào ngày khám {formatDateDDMMYYYY(item.appointmentDate)}
+                                          </span>
+                                        ) : null
+                                      ) : status === "PENDING_CONFIRM" ? (
+                                        <span className="text-muted small">
+                                          Chờ phòng khám xác nhận để mở mã QR
+                                        </span>
+                                      ) : null}
+                                    </div>
                                   </div>
-                                  <div className="d-flex align-items-center gap-2">
-                                    <span className="text-muted small">Giờ khám:</span>
-                                    <span className="badge bg-primary px-2 py-1 fs-6">
-                                      {pTime}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      className="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1 py-0 px-2 ms-2"
-                                      style={{ fontSize: "11px", height: "24px" }}
-                                      onClick={() => {
-                                        setQrAppt(item);
-                                        setSelectedPatientForQr(p);
-                                        setQrModalOpen(true);
-                                      }}
-                                    >
-                                      <svg
-                                        width="12"
-                                        height="12"
-                                        viewBox="0 0 24 24"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        strokeWidth="2"
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                      >
-                                        <rect x="3" y="3" width="7" height="7"></rect>
-                                        <rect x="14" y="3" width="7" height="7"></rect>
-                                        <rect x="14" y="14" width="7" height="7"></rect>
-                                        <rect x="3" y="14" width="7" height="7"></rect>
-                                      </svg>
-                                      Mã QR
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      ) : null}
+                        );
+                      })()}
 
                       {/* Nút hủy lịch cho trạng thái PENDING_CONFIRM và CONFIRMED */}
                       {(status === "PENDING_CONFIRM" || status === "CONFIRMED") && (
@@ -540,95 +588,19 @@ export default function PatientAppointments() {
         </Modal.Footer>
       </Modal>
 
-      {/* Modal hiển thị mã QR Check-in */}
-      <Modal show={qrModalOpen} onHide={() => setQrModalOpen(false)} centered>
-        <Modal.Header closeButton>
-          <Modal.Title className="fs-5">
-            {selectedPatientForQr
-              ? `Mã QR Check-in: ${selectedPatientForQr.fullName}`
-              : "Mã QR Check-in Lịch Hẹn"}
-          </Modal.Title>
-        </Modal.Header>
-        <Modal.Body className="text-center py-4">
-          <div className="mb-3 d-flex flex-wrap justify-content-center gap-2">
-            <span className="badge bg-primary-subtle text-primary px-3 py-2 fs-6">
-              Mã lịch hẹn: #{qrAppt?.appointmentNo || qrAppt?.id}
-            </span>
-            {selectedPatientForQr?.slotStartTime && (
-              <span className="badge bg-success-subtle text-success px-3 py-2 fs-6">
-                Giờ khám: {formatTime(selectedPatientForQr.slotStartTime)}
-                {selectedPatientForQr.slotEndTime ? ` - ${formatTime(selectedPatientForQr.slotEndTime)}` : ""}
-              </span>
-            )}
-          </div>
-
-          {/* Nếu cuộc hẹn có nhiều người và đang xem mã chung, cho phép chọn nhanh từng bệnh nhân */}
-          {Array.isArray(qrAppt?.patients) && qrAppt.patients.length > 1 && (
-            <div className="d-flex justify-content-center gap-1 mb-3">
-              <button
-                type="button"
-                className={`btn btn-sm ${!selectedPatientForQr ? "btn-primary" : "btn-outline-secondary"}`}
-                onClick={() => setSelectedPatientForQr(null)}
-              >
-                Tất cả ({qrAppt.patients.length} người)
-              </button>
-              {qrAppt.patients.map((p, idx) => (
-                <button
-                  key={p.id || idx}
-                  type="button"
-                  className={`btn btn-sm ${selectedPatientForQr?.fullName === p.fullName ? "btn-primary" : "btn-outline-secondary"}`}
-                  onClick={() => setSelectedPatientForQr(p)}
-                >
-                  {p.fullName} ({formatTime(p.slotStartTime || p.appointmentTime || qrAppt.appointmentTime)})
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="d-flex justify-content-center my-3">
-            <div className="p-2 border rounded shadow-sm bg-white" style={{ display: "inline-block" }}>
-              <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(
-                  selectedPatientForQr
-                    ? `CLINIC_CHECKIN:${qrAppt?.appointmentNo || qrAppt?.id}:${qrAppt?.appointmentDate}:${selectedPatientForQr.fullName}:${selectedPatientForQr.slotStartTime || qrAppt?.appointmentTime}`
-                    : `CLINIC_CHECKIN:${qrAppt?.appointmentNo || qrAppt?.id}:${qrAppt?.appointmentDate}`
-                )}`}
-                alt="QR Code Check-in"
-                width="180"
-                height="180"
-                className="img-fluid"
-              />
-            </div>
-          </div>
-          <p className="text-muted small mb-2">
-            Vui lòng đưa mã QR này cho lễ tân hoặc quét tại kiosk để check-in nhanh khi đến phòng khám.
-          </p>
-          <div className="bg-light p-3 rounded small text-start mx-auto" style={{ maxWidth: "340px" }}>
-            <div>
-              <strong>Bệnh nhân:</strong>{" "}
-              {selectedPatientForQr ? selectedPatientForQr.fullName : (qrAppt ? getPatientsLabel(qrAppt) : "—")}
-              {selectedPatientForQr?.relationship && (
-                <span className="text-muted ms-1">({selectedPatientForQr.relationship})</span>
-              )}
-            </div>
-            <div><strong>Bác sĩ:</strong> {qrAppt?.doctorName || "—"}</div>
-            <div>
-              <strong>Giờ khám:</strong>{" "}
-              <span className="text-primary fw-bold">
-                {selectedPatientForQr
-                  ? `${formatTime(selectedPatientForQr.slotStartTime || selectedPatientForQr.appointmentTime || qrAppt?.appointmentTime)}${selectedPatientForQr.slotEndTime ? ` - ${formatTime(selectedPatientForQr.slotEndTime)}` : ""}`
-                  : formatTime(qrAppt?.appointmentTime)}
-              </span>
-              {" "}— Ngày {formatDate(qrAppt?.appointmentDate)}
-            </div>
-          </div>
-        </Modal.Body>
-        <Modal.Footer>
-          <Button variant="primary" onClick={() => setQrModalOpen(false)}>
-            Đóng
-          </Button>
-        </Modal.Footer>
-      </Modal>
+      {/* Modal hiển thị mã QR Check-in riêng từng người */}
+      <CheckinQrModal
+        show={Boolean(qrTarget)}
+        onHide={() => setQrTarget(null)}
+        appointment={qrTarget?.appointment ?? null}
+        patientIndex={qrTarget?.patientIndex ?? 0}
+        patientName={qrTarget?.patientName ?? ""}
+        patientRelationship={qrTarget?.patientRelationship}
+        slotLabel={qrTarget?.slotLabel ?? "—"}
+        onAlreadyCheckedIn={() => {
+          void loadAppointments();
+        }}
+      />
     </div>
   );
 }
