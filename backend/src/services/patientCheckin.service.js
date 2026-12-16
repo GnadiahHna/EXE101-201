@@ -1,4 +1,4 @@
-const { Appointment, DoctorShift, User, Doctor, Specialty } = require('../models');
+const { Appointment, DoctorShift, User, Specialty } = require('../models');
 const { ROLES, APPOINTMENT_STATUSES, AUDIT_ACTIONS } = require('../constants/enums');
 const { appointmentStateService } = require('./appointmentState.service');
 const auditService = require('./audit.service');
@@ -240,7 +240,7 @@ async function buildReceptionistResult({
 }) {
   const [doctor, specialty, patientName] = await Promise.all([
     appointment.doctorId
-      ? Doctor.findOne({ id: appointment.doctorId }).select('fullName title').lean()
+      ? User.findOne({ id: appointment.doctorId }).select('fullName title').lean()
       : null,
     appointment.specialtyId
       ? Specialty.findOne({ id: appointment.specialtyId }).select('name').lean()
@@ -275,16 +275,21 @@ async function buildReceptionistResult({
   };
 }
 
+function resolveActorId(actor) {
+  return actor?.userId ?? actor?.id ?? actor?.raw?.id ?? null;
+}
+
 /**
  * Issue short-lived signed QR token for one patient in an appointment.
  */
 async function issuePatientCheckinToken(actor, appointmentId, rawPatientIndex) {
-  if (!actor || !actor.id) {
+  const actorId = resolveActorId(actor);
+  if (!actor || !actorId) {
     throw ApiError.unauthorized('Không xác định được tài khoản người dùng', 'UNAUTHORIZED');
   }
 
   const appointment = await Appointment.findOne(buildAppointmentQuery(appointmentId)).lean();
-  if (!appointment || Number(appointment.patientId) !== Number(actor.id)) {
+  if (!appointment || Number(appointment.patientId) !== Number(actorId)) {
     // 404 prevents IDOR enumeration across patient accounts
     throw ApiError.notFound('Không tìm thấy lịch hẹn', 'APPOINTMENT_NOT_FOUND');
   }
@@ -413,7 +418,7 @@ async function atomicallyCheckinPatient({
   verificationType,
   nowDate,
 }) {
-  const actorId = Number(actor.id) || null;
+  const actorId = Number(resolveActorId(actor)) || null;
   const list = Array.isArray(appointment.patients) ? appointment.patients : [];
 
   if (list.length === 0) {
@@ -474,7 +479,7 @@ async function atomicallyCheckinPatient({
     {
       _id: appointment._id,
       status: { $in: allowedStatuses },
-      $or: [{ [checkedInAtField]: null }, { [checkedInAtField]: { $exists: false } }],
+      [checkedInAtField]: { $not: { $type: 'date' } },
     },
     { $set: setPayload },
     { returnDocument: 'after' },
@@ -544,15 +549,17 @@ async function performPatientCheckin({
     );
   }
 
+  const actorId = resolveActorId(actor);
+  const appointmentObjectId = postClaimDoc._id;
   let finalDoc = postClaimDoc;
   if (postClaimDoc.status === APPOINTMENT_STATUSES.CONFIRMED) {
     try {
       const transitionRes = await appointmentStateService.transition({
-        appointmentId: postClaimDoc._id,
+        appointmentId: appointmentObjectId,
         fromStatuses: APPOINTMENT_STATUSES.CONFIRMED,
         toStatus: APPOINTMENT_STATUSES.CHECKED_IN,
         actor: {
-          userId: actor.id,
+          userId: actorId,
           role: actor.role,
         },
         options: {
@@ -565,7 +572,7 @@ async function performPatientCheckin({
       }
     } catch (err) {
       // Another patient in the same appointment may have transitioned CONFIRMED -> CHECKED_IN concurrently
-      const reFetched = await Appointment.findById(postClaimDoc._id).lean();
+      const reFetched = await Appointment.findById(appointmentObjectId).lean();
       if (reFetched && reFetched.status === APPOINTMENT_STATUSES.CHECKED_IN) {
         finalDoc = reFetched;
       } else {
@@ -579,15 +586,15 @@ async function performPatientCheckin({
 
   await auditService.log({
     actor: {
-      userId: actor.id,
-      id: actor.id,
+      userId: actorId,
+      id: actorId,
       role: actor.role,
       email: actor.email || null,
     },
     action: AUDIT_ACTIONS.CHECKIN,
     resource: {
       type: 'Appointment',
-      id: String(finalDoc._id),
+      id: String(finalDoc.id || appointmentObjectId),
     },
     summary: `Check-in (${checkInMethod}) người khám #${patientIndex} cho lịch hẹn ${finalDoc.appointmentNo || finalDoc.id || finalDoc._id}`,
     changes: {
@@ -599,7 +606,7 @@ async function performPatientCheckin({
       after: {
         appointmentStatus: finalDoc.status,
         patientIndex,
-        checkedInAt: finalState.checkedInAt || nowDate,
+        checkedInAt: new Date(finalState.checkedInAt || nowDate).toISOString(),
         checkInMethod,
         ...(verificationType ? { verificationType } : {}),
         checkedInCount,
