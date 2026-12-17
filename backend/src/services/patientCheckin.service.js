@@ -348,16 +348,25 @@ async function resolveManualVerification(appointment, patientIndex, verification
     );
   }
 
+  const requiresPhoneLast4 = verificationType === 'PHONE_LAST4';
   const isDirectlyVerified =
-    identityVerified === true ||
-    identityVerified === 'true' ||
-    verificationType === 'ID_CARD' ||
-    verificationType === 'OTHER';
+    !requiresPhoneLast4 &&
+    (identityVerified === true ||
+      identityVerified === 'true' ||
+      verificationType === 'ID_CARD' ||
+      verificationType === 'OTHER');
 
   const hasPhoneLast4 =
     verifyPhoneLast4 !== undefined &&
     verifyPhoneLast4 !== null &&
     String(verifyPhoneLast4).trim() !== '';
+
+  if (requiresPhoneLast4 && !hasPhoneLast4) {
+    throw ApiError.badRequest(
+      'Phương thức xác minh PHONE_LAST4 bắt buộc phải cung cấp 4 số cuối số điện thoại',
+      'MISSING_VERIFICATION_INFO',
+    );
+  }
 
   if (!isDirectlyVerified && !hasPhoneLast4) {
     throw ApiError.badRequest(
@@ -366,7 +375,7 @@ async function resolveManualVerification(appointment, patientIndex, verification
     );
   }
 
-  if (hasPhoneLast4 && !isDirectlyVerified) {
+  if (requiresPhoneLast4 || (hasPhoneLast4 && !isDirectlyVerified)) {
     const inputLast4 = String(verifyPhoneLast4).trim();
     if (!/^\d{4}$/.test(inputLast4)) {
       throw ApiError.badRequest(

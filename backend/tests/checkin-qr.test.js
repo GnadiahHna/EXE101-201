@@ -672,12 +672,51 @@ describe('Signed Per-Patient Check-in QR (Unit + Integration + Concurrency)', ()
     const issue0 = await apiRequest('GET', `/appointments/${appt2.id}/patients/0/checkin-token`, {
       token: patient1Token,
     });
+    // PHONE_LAST4 must not be bypassed when identityVerified=true
+    const bypassAttempt = await apiRequest('PUT', `/appointments/checkin/${appt2.id}`, {
+      token: receptionist1Token,
+      body: { patientIndex: 0, verificationType: 'PHONE_LAST4', identityVerified: true },
+    });
+    assert.equal(bypassAttempt.status, 400);
+    assert.equal(bypassAttempt.body.error.code, 'MISSING_VERIFICATION_INFO');
+
+    const wrongDigitsWithIdentity = await apiRequest('PUT', `/appointments/checkin/${appt2.id}`, {
+      token: receptionist1Token,
+      body: {
+        patientIndex: 0,
+        verificationType: 'PHONE_LAST4',
+        identityVerified: true,
+        verifyPhoneLast4: '9999',
+      },
+    });
+    assert.equal(wrongDigitsWithIdentity.status, 409);
+    assert.equal(wrongDigitsWithIdentity.body.error.code, 'IDENTITY_VERIFICATION_FAILED');
+
     const manual0 = await apiRequest('PUT', `/appointments/checkin/${appt2.id}`, {
       token: receptionist1Token,
       body: { patientIndex: 0, verifyPhoneLast4: '2233', verificationType: 'PHONE_LAST4' },
     });
     assert.equal(manual0.status, 200);
     assert.equal(manual0.body.data.alreadyCheckedIn, false);
+
+    // Legacy empty patients[] appointment checked in via legacy endpoint must expose checkedIn & checkedInAt on /my-upcoming
+    const legacyCheckedAppt = await createSampleAppointment({
+      patients: [],
+      slotIds: [1],
+      status: APPOINTMENT_STATUSES.CHECKED_IN,
+      checkedIn: true,
+      checkedInAt: new Date('2026-12-16T01:20:00.000Z'),
+    });
+    const myUpcomingRes = await apiRequest('GET', '/appointments/my-upcoming', {
+      token: patient1Token,
+    });
+    assert.equal(myUpcomingRes.status, 200);
+    const serializedLegacy = (myUpcomingRes.body.data || []).find(
+      (item) => item.id === legacyCheckedAppt.id,
+    );
+    assert.ok(serializedLegacy);
+    assert.equal(serializedLegacy.checkedIn, true);
+    assert.equal(serializedLegacy.checkedInAt, '2026-12-16T01:20:00.000Z');
 
     const postManualQr = await apiRequest('POST', '/appointments/checkin/scan', {
       token: receptionist1Token,

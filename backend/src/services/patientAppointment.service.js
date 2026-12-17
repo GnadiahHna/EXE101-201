@@ -762,6 +762,8 @@ function serializePatientAppointment(
     appointmentDate: appointment.appointmentDate,
     appointmentTime: appointment.appointmentTime,
     status: appointment.status,
+    checkedIn: Boolean(appointment.checkedIn),
+    checkedInAt: appointment.checkedInAt ? new Date(appointment.checkedInAt).toISOString() : null,
     patientName: primaryPatientName,
     doctorId: appointment.doctorId,
     doctorName,

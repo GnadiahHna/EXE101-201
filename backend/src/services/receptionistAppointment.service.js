@@ -733,7 +733,16 @@ async function executeRescheduleCore({
       type: oldAppointment.type || 'OFFLINE',
       status: newStatus,
       reason: preserveOriginalReason ? (oldAppointment.reason || cleanReason) : cleanReason,
-      patients: oldAppointment.patients || [],
+      patients: (oldAppointment.patients || []).map((p) => {
+        const plain = typeof p?.toObject === 'function' ? p.toObject() : { ...p };
+        return {
+          ...plain,
+          checkedInAt: null,
+          checkedInBy: null,
+          checkInMethod: null,
+          verificationType: null,
+        };
+      }),
       intake: oldAppointment.intake || undefined,
       rescheduledFromId: oldAppointment.id,
       rescheduleCount: (oldAppointment.rescheduleCount || 0) + (incrementRescheduleCount ? 1 : 0),
