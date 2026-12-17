@@ -404,15 +404,16 @@ export default function PatientAppointments() {
 
                       {/* Danh sách người khám & check-in QR riêng từng người */}
                       {(() => {
+                        const isLegacyEmpty = !Array.isArray(item.patients) || item.patients.length === 0;
                         const rowPatients =
-                          Array.isArray(item.patients) && item.patients.length > 0
-                            ? item.patients
+                          !isLegacyEmpty
+                            ? item.patients!
                             : [
                                 {
                                   id: item.id,
                                   fullName: getPatientsLabel(item),
                                   appointmentTime: item.appointmentTime,
-                                  checkedInAt: null,
+                                  checkedInAt: item.checkedInAt ?? null,
                                 },
                               ];
                         return (
@@ -428,7 +429,13 @@ export default function PatientAppointments() {
                                 const pTime = p.slotStartTime
                                   ? `${formatTime(p.slotStartTime)}${p.slotEndTime ? ` - ${formatTime(p.slotEndTime)}` : ""}`
                                   : formatTime(p.appointmentTime || item.appointmentTime);
-                                const checkedInTime = formatClinicTime(p.checkedInAt);
+                                const effectiveCheckedInAt =
+                                  p.checkedInAt ?? (isLegacyEmpty ? (item.checkedInAt ?? null) : null);
+                                const isPatientCheckedIn = Boolean(
+                                  effectiveCheckedInAt ||
+                                    (isLegacyEmpty && (item.checkedIn || status === "CHECK_IN")),
+                                );
+                                const checkedInTime = formatClinicTime(effectiveCheckedInAt);
                                 const canHaveQrStatus = status === "CONFIRMED" || status === "CHECK_IN";
                                 const isToday = Boolean(item.appointmentDate && item.appointmentDate === todayClinic);
                                 const isFuture = Boolean(item.appointmentDate && item.appointmentDate > todayClinic);
@@ -449,7 +456,7 @@ export default function PatientAppointments() {
                                       <span className="badge bg-primary px-2 py-1 fs-6">
                                         {pTime}
                                       </span>
-                                      {p.checkedInAt ? (
+                                      {isPatientCheckedIn ? (
                                         <span className="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">
                                           Đã check-in{checkedInTime ? ` lúc ${checkedInTime}` : ""}
                                         </span>
@@ -597,9 +604,7 @@ export default function PatientAppointments() {
         patientName={qrTarget?.patientName ?? ""}
         patientRelationship={qrTarget?.patientRelationship}
         slotLabel={qrTarget?.slotLabel ?? "—"}
-        onAlreadyCheckedIn={() => {
-          void loadAppointments();
-        }}
+        onAlreadyCheckedIn={loadAppointments}
       />
     </div>
   );

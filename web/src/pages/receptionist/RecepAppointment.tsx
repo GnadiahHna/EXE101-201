@@ -91,8 +91,14 @@ export default function RecepAppointment() {
     loadAppointments(status, date);
   }, [status, date]);
 
-  async function loadAppointments(st: UiStatus | "ALL", d: string) {
-    setLoading(true);
+  async function loadAppointments(
+    st: UiStatus | "ALL",
+    d: string,
+    opts: { silent?: boolean } = {},
+  ) {
+    if (!opts.silent) {
+      setLoading(true);
+    }
     setError("");
     const res = st === "ALL" 
       ? await fetchAllByDate(d)
@@ -100,12 +106,16 @@ export default function RecepAppointment() {
     if (res.ok && res.data) {
       setAppointments(res.data);
       setSpecialties(deriveSpecialties(res.data));
-      setPage(1);
+      if (!opts.silent) {
+        setPage(1);
+      }
     } else {
       setAppointments([]);
       setError(res.error || "Failed to load data");
     }
-    setLoading(false);
+    if (!opts.silent) {
+      setLoading(false);
+    }
   }
 
   /* ----- ACTIONS ----- */
@@ -150,7 +160,7 @@ export default function RecepAppointment() {
               }
             : prev,
         );
-        await loadAppointments(status, date);
+        await loadAppointments(status, date, { silent: true });
       } else {
         setManualCheckinError(res.error || "Check-in thủ công thất bại");
       }
@@ -169,7 +179,7 @@ export default function RecepAppointment() {
           }
         : prev,
     );
-    await loadAppointments(status, date);
+    await loadAppointments(status, date, { silent: true });
   };
 
   const handleOpenCancelModal = (id: number) => {
@@ -516,21 +526,28 @@ export default function RecepAppointment() {
                 </div>
               </Detail>
               {(() => {
-                const effectivePatients =
-                  viewItem.patients && viewItem.patients.length > 0
-                    ? viewItem.patients
-                    : [
-                        {
-                          id: viewItem.id,
-                          fullName: viewItem.patientName || "Bệnh nhân",
-                          gender: undefined,
-                          phoneNumber: undefined,
-                          relationship: undefined,
-                          checkedInAt: null,
-                          checkInMethod: null,
-                        },
-                      ];
-                const checkedCount = effectivePatients.filter((p) => Boolean(p.checkedInAt)).length;
+                const isLegacyEmpty = !viewItem.patients || viewItem.patients.length === 0;
+                const effectivePatients = !isLegacyEmpty
+                  ? viewItem.patients!
+                  : [
+                      {
+                        id: viewItem.id,
+                        fullName: viewItem.patientName || "Bệnh nhân",
+                        gender: undefined,
+                        phoneNumber: undefined,
+                        relationship: undefined,
+                        checkedInAt: viewItem.checkedInAt ?? null,
+                        checkInMethod: null,
+                      },
+                    ];
+                const isPatientCheckedIn = (pCheckedAt?: string | null) =>
+                  Boolean(
+                    pCheckedAt ||
+                      (isLegacyEmpty && (viewItem.checkedIn || viewItem.status === "CHECK_IN")),
+                  );
+                const checkedCount = effectivePatients.filter((p) =>
+                  isPatientCheckedIn(p.checkedInAt),
+                ).length;
                 const canManualCheckin =
                   viewItem.status === "CONFIRMED" ||
                   viewItem.status === "CHECK_IN" ||
@@ -562,14 +579,21 @@ export default function RecepAppointment() {
                       {effectivePatients.map((p, idx) => {
                         const vType = verificationTypes[idx] ?? "OTHER";
                         const last4Val = phoneLast4Map[idx] ?? "";
-                        const checkedTime = p.checkedInAt
-                          ? new Intl.DateTimeFormat("vi-VN", {
+                        const effectiveCheckedAt =
+                          p.checkedInAt ?? (isLegacyEmpty ? (viewItem.checkedInAt ?? null) : null);
+                        const checked = isPatientCheckedIn(p.checkedInAt);
+                        let checkedTime = "";
+                        if (effectiveCheckedAt) {
+                          const dt = new Date(effectiveCheckedAt);
+                          if (!Number.isNaN(dt.getTime())) {
+                            checkedTime = new Intl.DateTimeFormat("vi-VN", {
                               timeZone: "Asia/Ho_Chi_Minh",
                               hour: "2-digit",
                               minute: "2-digit",
                               hour12: false,
-                            }).format(new Date(p.checkedInAt))
-                          : "";
+                            }).format(dt);
+                          }
+                        }
                         return (
                           <div
                             key={`${viewItem.id}-recep-p-${idx}`}
@@ -592,7 +616,7 @@ export default function RecepAppointment() {
                               )}
                             </div>
 
-                            {p.checkedInAt ? (
+                            {checked ? (
                               <span className="badge bg-success-subtle text-success border border-success-subtle">
                                 Đã check-in{checkedTime ? ` lúc ${checkedTime}` : ""} (
                                 {p.checkInMethod === "QR" ? "QR" : "Thủ công"})

@@ -35,9 +35,11 @@ export type CheckinApiResponse<T> = {
   error?: string;
   code?: string;
   status?: number;
+  aborted?: boolean;
 };
 
 type AxiosLikeError = {
+  code?: string;
   response?: {
     status?: number;
     data?: {
@@ -50,6 +52,12 @@ type AxiosLikeError = {
   };
   message?: string;
 };
+
+function isCanceledError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  const errObj = error as AxiosLikeError;
+  return errObj?.code === "ERR_CANCELED";
+}
 
 function parseApiError(error: unknown, fallbackMessage: string): {
   error: string;
@@ -73,10 +81,12 @@ function parseApiError(error: unknown, fallbackMessage: string): {
 export async function fetchPatientCheckinToken(
   appointmentId: number,
   patientIndex: number,
+  signal?: AbortSignal,
 ): Promise<CheckinApiResponse<CheckinQrTokenPayload>> {
   try {
     const res = await http.get(
       `/appointments/${appointmentId}/patients/${patientIndex}/checkin-token`,
+      signal ? { signal } : undefined,
     );
     const data = res.data?.data as CheckinQrTokenPayload | undefined;
     if (!data?.token) {
@@ -84,6 +94,9 @@ export async function fetchPatientCheckinToken(
     }
     return { ok: true, data };
   } catch (error) {
+    if (isCanceledError(error, signal)) {
+      return { ok: false, aborted: true };
+    }
     return { ok: false, ...parseApiError(error, "Không thể tạo mã QR check-in") };
   }
 }

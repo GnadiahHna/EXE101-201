@@ -32,6 +32,11 @@ function formatCountdown(seconds: number): string {
   return `${mins}:${secs}`;
 }
 
+type TokenState = {
+  payload: CheckinQrTokenPayload;
+  deadlineMs: number;
+};
+
 export default function CheckinQrModal({
   show,
   onHide,
@@ -42,57 +47,102 @@ export default function CheckinQrModal({
   slotLabel,
   onAlreadyCheckedIn,
 }: Props) {
-  const [tokenData, setTokenData] = useState<CheckinQrTokenPayload | null>(null);
+  const [tokenState, setTokenState] = useState<TokenState | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
 
-  const refreshedForExpRef = useRef<string | null>(null);
+  const refreshedForTokenRef = useRef<string | null>(null);
   const isMountedRef = useRef(true);
+  const showRef = useRef(show);
+  const onAlreadyCheckedInRef = useRef(onAlreadyCheckedIn);
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const tokenData = tokenState?.payload ?? null;
+  const appointmentId = appointment?.id ?? null;
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
     };
   }, []);
 
+  useEffect(() => {
+    showRef.current = show;
+  }, [show]);
+
+  useEffect(() => {
+    onAlreadyCheckedInRef.current = onAlreadyCheckedIn;
+  }, [onAlreadyCheckedIn]);
+
+  const invalidateInFlight = useCallback(() => {
+    requestSeqRef.current += 1;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+  }, []);
+
   const clearTokenState = useCallback(() => {
-    setTokenData(null);
+    setTokenState(null);
     setErrorMsg(null);
     setErrorCode(null);
     setRemainingSeconds(0);
-    refreshedForExpRef.current = null;
+    setLoading(false);
+    refreshedForTokenRef.current = null;
   }, []);
 
   const handleClose = useCallback(() => {
+    invalidateInFlight();
     clearTokenState();
     onHide();
-  }, [clearTokenState, onHide]);
+  }, [clearTokenState, invalidateInFlight, onHide]);
 
   const requestToken = useCallback(
     async (apptId: number, idx: number, silent = false) => {
+      invalidateInFlight();
+      const seq = requestSeqRef.current;
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       if (!silent) {
         setLoading(true);
       }
       setErrorMsg(null);
       setErrorCode(null);
 
-      const res = await fetchPatientCheckinToken(apptId, idx);
-      if (!isMountedRef.current) return;
+      const res = await fetchPatientCheckinToken(apptId, idx, controller.signal);
+
+      if (
+        !isMountedRef.current ||
+        !showRef.current ||
+        seq !== requestSeqRef.current ||
+        controller.signal.aborted ||
+        res.aborted
+      ) {
+        return;
+      }
+
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
 
       if (res.ok && res.data) {
-        setTokenData(res.data);
-        setRemainingSeconds(Math.max(0, Math.floor(res.data.expiresInSeconds)));
+        const ttlSec = Math.max(0, Math.floor(res.data.expiresInSeconds));
+        const deadlineMs = Date.now() + ttlSec * 1000;
+        setTokenState({ payload: res.data, deadlineMs });
+        setRemainingSeconds(ttlSec);
       } else {
         // Clear stale token immediately when backend returns 409 or any blocking error
-        setTokenData(null);
+        setTokenState(null);
         setRemainingSeconds(0);
         setErrorMsg(res.error || "Không thể lấy mã QR check-in");
         setErrorCode(res.code || null);
         if (res.code === "ALREADY_CHECKED_IN") {
-          onAlreadyCheckedIn?.();
+          onAlreadyCheckedInRef.current?.();
         }
       }
 
@@ -100,57 +150,55 @@ export default function CheckinQrModal({
         setLoading(false);
       }
     },
-    [onAlreadyCheckedIn],
+    [invalidateInFlight],
   );
 
-  // Fetch when modal opens; wipe token immediately on close
+  // Fetch when modal opens for a specific appointment & patient; abort and wipe on close or target switch
   useEffect(() => {
-    if (!show || !appointment) {
+    if (!show || appointmentId === null) {
       return;
     }
 
     let cancelled = false;
-    const apptId = appointment.id;
     const timer = window.setTimeout(() => {
       if (!cancelled) {
-        void requestToken(apptId, patientIndex, false);
+        void requestToken(appointmentId, patientIndex, false);
       }
     }, 0);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
-      refreshedForExpRef.current = null;
-      setTokenData(null);
+      invalidateInFlight();
+      clearTokenState();
     };
-  }, [show, appointment, patientIndex, requestToken]);
+  }, [show, appointmentId, patientIndex, clearTokenState, invalidateInFlight, requestToken]);
 
-  // Countdown tick + automatic refresh when < 60s remaining
+  // Countdown tick anchored to local receive time (immune to client clock skew) + auto-refresh < 60s
   useEffect(() => {
-    if (!show || !tokenData?.expiresAt || !appointment) return;
+    if (!show || !tokenState || appointmentId === null) return;
 
-    const expMs = Date.parse(tokenData.expiresAt);
-    const apptId = appointment.id;
+    const { payload, deadlineMs } = tokenState;
 
     const interval = window.setInterval(() => {
-      const secsLeft = Math.max(0, Math.floor((expMs - Date.now()) / 1000));
+      const secsLeft = Math.max(0, Math.floor((deadlineMs - Date.now()) / 1000));
       setRemainingSeconds(secsLeft);
 
       if (
         secsLeft > 0 &&
         secsLeft < 60 &&
         !errorCode &&
-        refreshedForExpRef.current !== tokenData.expiresAt
+        refreshedForTokenRef.current !== payload.token
       ) {
-        refreshedForExpRef.current = tokenData.expiresAt;
-        void requestToken(apptId, patientIndex, true);
+        refreshedForTokenRef.current = payload.token;
+        void requestToken(appointmentId, patientIndex, true);
       }
     }, 1000);
 
     return () => {
       window.clearInterval(interval);
     };
-  }, [show, tokenData, appointment, patientIndex, errorCode, requestToken]);
+  }, [show, tokenState, appointmentId, patientIndex, errorCode, requestToken]);
 
   const qrSvg = useMemo(() => {
     if (!tokenData?.token) return null;
