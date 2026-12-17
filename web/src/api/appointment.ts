@@ -15,6 +15,8 @@ export type Appointment = {
   appointmentNo?: string;
   createdAt?: string;
   status: UiStatus;
+  checkedIn?: boolean;
+  checkedInAt?: string | null;
   patientName?: string;
   doctorName?: string;
   doctorId?: number; // For filtering shifts by doctor during reschedule
@@ -142,6 +144,8 @@ export const normalizeAppointment = (raw: unknown): Appointment => {
     appointmentNo: pickString(record.appointmentNo),
     createdAt: pickString(record.createdAt),
     status: normStatus(statusSource),
+    checkedIn: typeof record.checkedIn === "boolean" ? record.checkedIn : undefined,
+    checkedInAt: pickString(record.checkedInAt) ?? null,
     patientName,
     doctorName,
     doctorId,

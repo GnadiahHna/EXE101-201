@@ -18,6 +18,9 @@ export type PatientInfo = {
   appointmentTime?: string;
   slotStartTime?: string;
   slotEndTime?: string;
+  checkedInAt?: string | null;
+  checkInMethod?: "QR" | "MANUAL" | null;
+  verificationType?: "PHONE_LAST4" | "ID_CARD" | "OTHER" | null;
 };
 
 export type CreatePatientInfoPayload = {
@@ -66,6 +69,17 @@ export function normalizePatientInfo(raw: unknown): PatientInfo {
     appointmentTime: pickString(record.appointmentTime) ?? pickString(record.time),
     slotStartTime: pickString(record.slotStartTime),
     slotEndTime: pickString(record.slotEndTime),
+    checkedInAt: pickString(record.checkedInAt) ?? null,
+    checkInMethod:
+      record.checkInMethod === "QR" || record.checkInMethod === "MANUAL"
+        ? record.checkInMethod
+        : null,
+    verificationType:
+      record.verificationType === "PHONE_LAST4" ||
+      record.verificationType === "ID_CARD" ||
+      record.verificationType === "OTHER"
+        ? record.verificationType
+        : null,
   };
 }
 
