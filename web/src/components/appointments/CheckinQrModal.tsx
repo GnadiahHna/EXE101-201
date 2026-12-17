@@ -292,7 +292,7 @@ export default function CheckinQrModal({
             </div>
 
             <p className="text-muted small mb-2">
-              Vui lòng quét mã QR này tại máy quét của phòng khám để xác nhận có mặt và nhận STT trên màn hình (riêng cho {patientName}).
+              Vui lòng quét mã QR này tại máy quét của phòng khám để xác nhận có mặt (riêng cho {patientName}).
             </p>
           </>
         ) : null}

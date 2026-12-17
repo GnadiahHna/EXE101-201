@@ -464,7 +464,7 @@ export default function PatientAppointments() {
                                       {isOnline ? (
                                         canHaveQrStatus ? (
                                           <span className="text-muted small">
-                                            Khám trực tuyến — vào phòng khi đến giờ
+                                            Khám trực tuyến — không cần quét QR tại quầy
                                           </span>
                                         ) : null
                                       ) : isPatientCheckedIn ? (
