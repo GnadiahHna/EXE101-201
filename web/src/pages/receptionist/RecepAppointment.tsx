@@ -19,11 +19,16 @@ import {
   applyClientFilters,
   paginate,
   confirmAppointment,
-  checkinAppointment,
   cancelAppointment,
   rescheduleAppointment,
   markNoShowAppointment,
 } from "../../api/appointment";
+import {
+  manualCheckinPatient,
+  type CheckinScanResult,
+  type VerificationType,
+} from "../../api/checkinQr";
+import RecepCheckinScanner from "../../components/appointments/RecepCheckinScanner";
 
 import AppointmentStatus from "../../components/appointment/AppointmentStatus";
 import type { UiStatus } from "../../components/appointment/AppointmentStatus";
@@ -71,6 +76,13 @@ export default function RecepAppointment() {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
 
+  // Per-patient manual check-in modal state
+  const [manualSubmittingIdx, setManualSubmittingIdx] = useState<number | null>(null);
+  const [manualCheckinError, setManualCheckinError] = useState<string | null>(null);
+  const [manualCheckinNotice, setManualCheckinNotice] = useState<string | null>(null);
+  const [verificationTypes, setVerificationTypes] = useState<Record<number, VerificationType>>({});
+  const [phoneLast4Map, setPhoneLast4Map] = useState<Record<number, string>>({});
+
   const [page, setPage] = useState<number>(1);
   const pageSize = 10;
 
@@ -79,8 +91,14 @@ export default function RecepAppointment() {
     loadAppointments(status, date);
   }, [status, date]);
 
-  async function loadAppointments(st: UiStatus | "ALL", d: string) {
-    setLoading(true);
+  async function loadAppointments(
+    st: UiStatus | "ALL",
+    d: string,
+    opts: { silent?: boolean } = {},
+  ) {
+    if (!opts.silent) {
+      setLoading(true);
+    }
     setError("");
     const res = st === "ALL" 
       ? await fetchAllByDate(d)
@@ -88,12 +106,16 @@ export default function RecepAppointment() {
     if (res.ok && res.data) {
       setAppointments(res.data);
       setSpecialties(deriveSpecialties(res.data));
-      setPage(1);
+      if (!opts.silent) {
+        setPage(1);
+      }
     } else {
       setAppointments([]);
       setError(res.error || "Failed to load data");
     }
-    setLoading(false);
+    if (!opts.silent) {
+      setLoading(false);
+    }
   }
 
   /* ----- ACTIONS ----- */
@@ -106,13 +128,58 @@ export default function RecepAppointment() {
     setLoading(false);
   };
 
-  const handleCheckin = async (id: number) => {
-    setLoading(true);
-    const res = await checkinAppointment(id);
-    if (res.ok) await loadAppointments(status, date);
-    else setError(res.error || "Điểm danh (Check-in) thất bại");
-    setViewItem(null);
-    setLoading(false);
+  const handleManualPatientCheckin = async (appointmentId: number, patientIndex: number) => {
+    const vType = verificationTypes[patientIndex] ?? "OTHER";
+    const last4 = (phoneLast4Map[patientIndex] ?? "").trim();
+
+    if (vType === "PHONE_LAST4" && !/^\d{4}$/.test(last4)) {
+      setManualCheckinError("Vui lòng nhập đúng 4 chữ số cuối điện thoại để xác minh.");
+      return;
+    }
+
+    setManualSubmittingIdx(patientIndex);
+    setManualCheckinError(null);
+    setManualCheckinNotice(null);
+
+    try {
+      const res = await manualCheckinPatient(appointmentId, {
+        patientIndex,
+        verificationType: vType,
+        ...(vType === "PHONE_LAST4" ? { verifyPhoneLast4: last4 } : { identityVerified: true }),
+      });
+
+      if (res.ok && res.data) {
+        const updatedAppt = res.data.appointment;
+        setManualCheckinNotice(res.data.message);
+        setViewItem((prev) =>
+          prev && prev.id === appointmentId
+            ? {
+                ...prev,
+                status: updatedAppt.status,
+                patients: updatedAppt.patients ?? prev.patients,
+              }
+            : prev,
+        );
+        await loadAppointments(status, date, { silent: true });
+      } else {
+        setManualCheckinError(res.error || "Check-in thủ công thất bại");
+      }
+    } finally {
+      setManualSubmittingIdx(null);
+    }
+  };
+
+  const handleScanSuccess = async (scanRes: CheckinScanResult) => {
+    setViewItem((prev) =>
+      prev && prev.id === scanRes.appointment.id
+        ? {
+            ...prev,
+            status: scanRes.appointment.status,
+            patients: scanRes.appointment.patients ?? prev.patients,
+          }
+        : prev,
+    );
+    await loadAppointments(status, date, { silent: true });
   };
 
   const handleOpenCancelModal = (id: number) => {
@@ -299,6 +366,8 @@ export default function RecepAppointment() {
   /* ----------------------------- RENDER ----------------------------- */
   return (
     <div className="recep-wrap">
+      <RecepCheckinScanner onScanSuccess={(res) => void handleScanSuccess(res)} />
+
       {/* ---------- FILTER BAR ---------- */}
       <Row className="filters g-2">
         <Col lg={3} md={6}>
@@ -409,7 +478,13 @@ export default function RecepAppointment() {
                   <Button
                     size="sm"
                     variant="outline-primary"
-                    onClick={() => setViewItem(a)}
+                    onClick={() => {
+                      setManualCheckinError(null);
+                      setManualCheckinNotice(null);
+                      setVerificationTypes({});
+                      setPhoneLast4Map({});
+                      setViewItem(a);
+                    }}
                   >
                     View
                   </Button>
@@ -450,22 +525,159 @@ export default function RecepAppointment() {
                   )}
                 </div>
               </Detail>
-              {viewItem.patients && viewItem.patients.length > 1 && (
-                <div className="col-12 mt-2 p-2 rounded bg-light border">
-                  <div className="small fw-bold text-secondary mb-1">Danh sách người khám:</div>
-                  <div className="d-flex flex-column gap-1">
-                    {viewItem.patients.map((p: any, idx: number) => (
-                      <div key={idx} className="small d-flex justify-content-between align-items-center py-1 border-bottom border-light">
-                        <span>
-                          <strong>{idx + 1}. {p.fullName}</strong> ({p.gender === 'Male' ? 'Nam' : p.gender === 'Female' ? 'Nữ' : 'Khác'})
-                          {p.relationship ? ` - Mối quan hệ: ${p.relationship}` : ''}
-                        </span>
-                        <span className="text-muted">{p.phoneNumber || ''}</span>
+              {(() => {
+                const isLegacyEmpty = !viewItem.patients || viewItem.patients.length === 0;
+                const effectivePatients = !isLegacyEmpty
+                  ? viewItem.patients!
+                  : [
+                      {
+                        id: viewItem.id,
+                        fullName: viewItem.patientName || "Bệnh nhân",
+                        gender: undefined,
+                        phoneNumber: undefined,
+                        relationship: undefined,
+                        checkedInAt: viewItem.checkedInAt ?? null,
+                        checkInMethod: null,
+                      },
+                    ];
+                const isPatientCheckedIn = (pCheckedAt?: string | null) =>
+                  Boolean(
+                    pCheckedAt ||
+                      (isLegacyEmpty && (viewItem.checkedIn || viewItem.status === "CHECK_IN")),
+                  );
+                const checkedCount = effectivePatients.filter((p) =>
+                  isPatientCheckedIn(p.checkedInAt),
+                ).length;
+                const canManualCheckin =
+                  viewItem.status === "CONFIRMED" ||
+                  viewItem.status === "CHECK_IN" ||
+                  viewItem.status === "IN_PROGRESS";
+
+                return (
+                  <div className="col-12 mt-2 p-2 rounded bg-light border">
+                    <div className="d-flex justify-content-between align-items-center mb-2">
+                      <span className="small fw-bold text-secondary">
+                        Danh sách người khám & Check-in từng người:
+                      </span>
+                      <span className="badge bg-primary-subtle text-primary">
+                        {checkedCount}/{effectivePatients.length} người đã check-in
+                      </span>
+                    </div>
+
+                    {manualCheckinError && (
+                      <div className="alert alert-danger py-1 px-2 small mb-2">
+                        {manualCheckinError}
                       </div>
-                    ))}
+                    )}
+                    {manualCheckinNotice && (
+                      <div className="alert alert-success py-1 px-2 small mb-2">
+                        {manualCheckinNotice}
+                      </div>
+                    )}
+
+                    <div className="d-flex flex-column gap-2">
+                      {effectivePatients.map((p, idx) => {
+                        const vType = verificationTypes[idx] ?? "OTHER";
+                        const last4Val = phoneLast4Map[idx] ?? "";
+                        const effectiveCheckedAt =
+                          p.checkedInAt ?? (isLegacyEmpty ? (viewItem.checkedInAt ?? null) : null);
+                        const checked = isPatientCheckedIn(p.checkedInAt);
+                        let checkedTime = "";
+                        if (effectiveCheckedAt) {
+                          const dt = new Date(effectiveCheckedAt);
+                          if (!Number.isNaN(dt.getTime())) {
+                            checkedTime = new Intl.DateTimeFormat("vi-VN", {
+                              timeZone: "Asia/Ho_Chi_Minh",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              hour12: false,
+                            }).format(dt);
+                          }
+                        }
+                        return (
+                          <div
+                            key={`${viewItem.id}-recep-p-${idx}`}
+                            className="p-2 rounded bg-white border d-flex flex-wrap justify-content-between align-items-center gap-2 small"
+                          >
+                            <div>
+                              <strong>
+                                {idx + 1}. {p.fullName}
+                              </strong>
+                              {p.gender && (
+                                <span className="text-muted ms-1">
+                                  ({p.gender === "Male" ? "Nam" : p.gender === "Female" ? "Nữ" : "Khác"})
+                                </span>
+                              )}
+                              {p.relationship && (
+                                <span className="text-muted"> - {p.relationship}</span>
+                              )}
+                              {p.phoneNumber && (
+                                <span className="text-muted ms-2">SĐT: {p.phoneNumber}</span>
+                              )}
+                            </div>
+
+                            {checked ? (
+                              <span className="badge bg-success-subtle text-success border border-success-subtle">
+                                Đã check-in{checkedTime ? ` lúc ${checkedTime}` : ""} (
+                                {p.checkInMethod === "QR" ? "QR" : "Thủ công"})
+                              </span>
+                            ) : canManualCheckin ? (
+                              <div className="d-flex flex-wrap align-items-center gap-1">
+                                <Form.Select
+                                  size="sm"
+                                  style={{ width: "145px" }}
+                                  aria-label={`Phương thức xác minh cho ${p.fullName}`}
+                                  value={vType}
+                                  onChange={(e) =>
+                                    setVerificationTypes((prev) => ({
+                                      ...prev,
+                                      [idx]: e.target.value as VerificationType,
+                                    }))
+                                  }
+                                  disabled={manualSubmittingIdx !== null}
+                                >
+                                  <option value="OTHER">Xác nhận trực tiếp</option>
+                                  <option value="ID_CARD">CCCD / Giấy tờ</option>
+                                  <option value="PHONE_LAST4">4 số cuối SĐT</option>
+                                </Form.Select>
+                                {vType === "PHONE_LAST4" && (
+                                  <Form.Control
+                                    size="sm"
+                                    type="text"
+                                    maxLength={4}
+                                    placeholder="4 số cuối"
+                                    style={{ width: "92px" }}
+                                    value={last4Val}
+                                    onChange={(e) =>
+                                      setPhoneLast4Map((prev) => ({
+                                        ...prev,
+                                        [idx]: e.target.value,
+                                      }))
+                                    }
+                                    disabled={manualSubmittingIdx !== null}
+                                  />
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="success"
+                                  disabled={manualSubmittingIdx !== null}
+                                  onClick={() => void handleManualPatientCheckin(viewItem.id, idx)}
+                                >
+                                  {manualSubmittingIdx === idx
+                                    ? "Đang lưu..."
+                                    : "Check-in thủ công"}
+                                </Button>
+                              </div>
+                            ) : (
+                              <span className="text-muted">Chưa check-in</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
               <Detail label="Bác sĩ">{viewItem.doctorName}</Detail>
               <Detail label="Chuyên khoa">{viewItem.specialtyName}</Detail>
               <Detail label="Hình thức">
@@ -505,12 +717,6 @@ export default function RecepAppointment() {
             {viewItem?.status === "CONFIRMED" && (
               <>
                 <Button
-                  variant="success"
-                  onClick={() => handleCheckin(viewItem.id)}
-                >
-                  Đã có mặt (Check in)
-                </Button>
-                <Button
                   variant="outline-secondary"
                   onClick={() => handleOpenReschedule(viewItem.id)}
                 >
@@ -544,12 +750,6 @@ export default function RecepAppointment() {
 
             {viewItem?.status === "RESCHEDULED" && (
               <>
-                <Button
-                  variant="success"
-                  onClick={() => handleCheckin(viewItem.id)}
-                >
-                  Đã có mặt (Check in)
-                </Button>
                 <Button
                   variant="outline-secondary"
                   onClick={() => handleOpenReschedule(viewItem.id)}

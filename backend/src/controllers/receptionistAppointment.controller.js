@@ -1,4 +1,5 @@
 const receptionistAppointmentService = require('../services/receptionistAppointment.service');
+const patientCheckinService = require('../services/patientCheckin.service');
 const { getPrincipal } = require('../middlewares/auth.middleware');
 const { sendSuccess } = require('../utils/response');
 
@@ -33,6 +34,35 @@ const checkinAppointment = async (req, res, next) => {
   try {
     const actor = getPrincipal(req);
     const appointmentId = req.params.id;
+
+    const rawPatientIndex =
+      req.body?.patientIndex !== undefined
+        ? req.body.patientIndex
+        : req.query?.patientIndex;
+
+    if (rawPatientIndex !== undefined) {
+      const verificationPayload = {
+        verifyPhoneLast4: req.body?.verifyPhoneLast4 || req.query?.verifyPhoneLast4,
+        identityVerified: req.body?.identityVerified !== undefined
+          ? req.body.identityVerified
+          : req.query?.identityVerified,
+        verificationType: req.body?.verificationType || req.query?.verificationType,
+      };
+
+      const result = await patientCheckinService.manualCheckinPatient(
+        actor,
+        appointmentId,
+        rawPatientIndex,
+        verificationPayload,
+        req,
+      );
+
+      return sendSuccess(res, {
+        statusCode: 200,
+        message: result.message,
+        data: result,
+      });
+    }
 
     // Support verification info from body or query
     const verificationPayload = {
