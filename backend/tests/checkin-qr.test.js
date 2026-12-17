@@ -377,6 +377,27 @@ describe('Signed Per-Patient Check-in QR (Unit + Integration + Concurrency)', ()
       assert.equal(res.status, 409, `Expected 409 for blocked status ${status}`);
       assert.equal(res.body.error.code, 'INVALID_STATE');
     }
+
+    // ONLINE appointments must not use counter QR check-in (issue or scan)
+    const onlineAppt = await createSampleAppointment({ type: 'ONLINE' });
+    const onlineIssueRes = await apiRequest(
+      'GET',
+      `/appointments/${onlineAppt.id}/patients/0/checkin-token`,
+      { token: patient1Token },
+    );
+    assert.equal(onlineIssueRes.status, 409);
+    assert.equal(onlineIssueRes.body.error.code, 'ONLINE_APPOINTMENT_NO_QR');
+
+    const forgedOnlineToken = signCheckinToken({
+      appointmentId: String(onlineAppt._id),
+      patientIndex: 0,
+    }).token;
+    const onlineScanRes = await apiRequest('POST', '/appointments/checkin/scan', {
+      token: receptionist1Token,
+      body: { token: forgedOnlineToken },
+    });
+    assert.equal(onlineScanRes.status, 409);
+    assert.equal(onlineScanRes.body.error.code, 'ONLINE_APPOINTMENT_NO_QR');
   });
 
   it('Scan API: checks in per-patient sequentially, transitions once, keeps 1 AuditLog without token, and handles idempotency', async () => {

@@ -404,6 +404,7 @@ export default function PatientAppointments() {
 
                       {/* Danh sách người khám & check-in QR riêng từng người */}
                       {(() => {
+                        const isOnline = item.type === "ONLINE";
                         const isLegacyEmpty = !Array.isArray(item.patients) || item.patients.length === 0;
                         const rowPatients =
                           !isLegacyEmpty
@@ -419,9 +420,13 @@ export default function PatientAppointments() {
                         return (
                           <div className="mt-3 pt-2 border-top">
                             <div className="text-muted small fw-semibold mb-2">
-                              {rowPatients.length > 1
-                                ? "Danh sách người khám & mã QR check-in từng người:"
-                                : "Người khám & mã QR check-in:"}
+                              {isOnline
+                                ? rowPatients.length > 1
+                                  ? "Danh sách người khám:"
+                                  : "Người khám:"
+                                : rowPatients.length > 1
+                                  ? "Danh sách người khám & mã QR check-in từng người:"
+                                  : "Người khám & mã QR check-in:"}
                             </div>
                             <div className="d-flex flex-column gap-2">
                               {rowPatients.map((p, pIdx) => {
@@ -456,7 +461,13 @@ export default function PatientAppointments() {
                                       <span className="badge bg-primary px-2 py-1 fs-6">
                                         {pTime}
                                       </span>
-                                      {isPatientCheckedIn ? (
+                                      {isOnline ? (
+                                        canHaveQrStatus ? (
+                                          <span className="text-muted small">
+                                            Khám trực tuyến — vào phòng khi đến giờ
+                                          </span>
+                                        ) : null
+                                      ) : isPatientCheckedIn ? (
                                         <span className="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">
                                           Đã check-in{checkedInTime ? ` lúc ${checkedInTime}` : ""}
                                         </span>

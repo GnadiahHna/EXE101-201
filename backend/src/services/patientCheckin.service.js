@@ -279,6 +279,15 @@ function resolveActorId(actor) {
   return actor?.userId ?? actor?.id ?? actor?.raw?.id ?? null;
 }
 
+function assertOfflineAppointmentForQr(appointment) {
+  if (String(appointment?.type || 'OFFLINE').toUpperCase() === 'ONLINE') {
+    throw ApiError.conflict(
+      'Lịch khám trực tuyến (Online) không sử dụng mã QR check-in tại quầy',
+      'ONLINE_APPOINTMENT_NO_QR',
+    );
+  }
+}
+
 /**
  * Issue short-lived signed QR token for one patient in an appointment.
  */
@@ -295,6 +304,7 @@ async function issuePatientCheckinToken(actor, appointmentId, rawPatientIndex) {
   }
 
   const patientIndex = parsePatientIndex(rawPatientIndex, appointment.patients);
+  assertOfflineAppointmentForQr(appointment);
   const state = getPatientCheckinState(appointment, patientIndex);
 
   if (state.checkedInAt) {
@@ -654,6 +664,7 @@ async function scanPatientCheckinToken(actor, rawToken, req = null) {
   }
 
   const patientIndex = parsePatientIndex(decoded.patientIndex, appointment.patients);
+  assertOfflineAppointmentForQr(appointment);
 
   if (!QR_ALLOWED_STATUSES.includes(appointment.status)) {
     throw ApiError.conflict(

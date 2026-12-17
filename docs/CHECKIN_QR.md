@@ -45,6 +45,8 @@ Tài liệu mô tả cơ chế mã QR check-in riêng cho từng người khám 
 
 *(Endpoint cũ `PUT /api/appointments/checkin/:id` không truyền `patientIndex` vẫn giữ nguyên tương thích ngược cho caller cũ và bộ test `uc-rec-04`.)*
 
+*(Mã QR check-in tại quầy **chỉ áp dụng cho lịch `OFFLINE`**; lịch khám trực tuyến `type === 'ONLINE'` ẩn nút QR trên giao diện và bị API cấp/quét token chặn với `409 ONLINE_APPOINTMENT_NO_QR`.)*
+
 ---
 
 ## 4. Luồng hoạt động & Xử lý Đồng thời (Concurrency)
