@@ -18,20 +18,31 @@ jobs:
     name: Backend (Node 22)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    services:
-      mongodb:
-        image: mongo:7.0
-        ports:
-          - 27017:27017
-        options: >-
-          --health-cmd "mongosh --eval 'db.runCommand({ ping: 1 })' --quiet"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4.2.2
+
+      - name: Start MongoDB 7.0 Replica Set (rs0)
+        run: |
+          docker run -d --name clinic-mongo -p 27017:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            if docker exec clinic-mongo mongosh --quiet --eval "db.adminCommand('ping').ok" | grep -q 1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec clinic-mongo mongosh --quiet --eval "rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27017' }] })"
+          for i in $(seq 1 30); do
+            if docker exec clinic-mongo mongosh --quiet --eval "db.hello().isWritablePrimary" | grep -q true; then
+              echo "MongoDB rs0 PRIMARY ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MongoDB rs0 failed to become primary"
+          docker logs clinic-mongo
+          exit 1
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4.2.0
@@ -54,7 +65,8 @@ jobs:
         env:
           NODE_ENV: test
           AI_PROCESSING_ENABLED: 'false'
-          MONGO_URI: mongodb://127.0.0.1:27017/clinic_ci_test
+          ENABLE_MONGO_TRANSACTIONS: 'true'
+          MONGO_URI: mongodb://127.0.0.1:27017/clinic_ci_test?replicaSet=rs0
           JWT_SECRET: ci_test_jwt_secret_min_32_characters_long_12345
           JOIN_TOKEN_SECRET: ci_test_join_token_secret_min_32_chars_12345
           VNP_HASH_SECRET: ci_test_vnpay_hash_secret_value_123456
@@ -87,6 +99,14 @@ jobs:
         run: npx tsc --noEmit
         working-directory: web
 
+      - name: Typecheck Web Tests
+        run: npm run typecheck:test
+        working-directory: web
+
+      - name: Run Web Unit & Component Tests (Vitest)
+        run: npm test
+        working-directory: web
+
       - name: Build web application
         run: npm run build
         working-directory: web
@@ -96,6 +116,138 @@ jobs:
         with:
           name: web-dist
           path: web/dist
+          retention-days: 7
+
+  mobile:
+    name: Mobile Scaffold Typecheck (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4.2.2
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4.2.0
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: 'mobile/package-lock.json'
+
+      - name: Install mobile dependencies
+        run: npm ci
+        working-directory: mobile
+
+      - name: Typecheck mobile scaffold
+        run: npm run typecheck
+        working-directory: mobile
+
+  e2e:
+    name: E2E Tests (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NODE_ENV: test
+      PORT: '3000'
+      MONGO_URI: mongodb://127.0.0.1:27017/clinic_e2e_ci?replicaSet=rs0
+      ENABLE_MONGO_TRANSACTIONS: 'true'
+      AI_PROCESSING_ENABLED: 'false'
+      RATE_LIMIT_MAX: '1000'
+      CORS_ORIGINS: http://127.0.0.1:5173
+      JWT_SECRET: ci_test_jwt_000000000000000000000000
+      JOIN_TOKEN_SECRET: ci_test_join_00000000000000000000000
+      VNP_HASH_SECRET: ci_test_vnp_000000000000000000000000
+      VNP_TMN_CODE: TESTCODE
+      E2E_BASE_URL: http://127.0.0.1:5173
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4.2.2
+
+      - name: Start MongoDB 7.0 Replica Set (rs0)
+        run: |
+          docker run -d --name clinic-mongo-e2e -p 27017:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            if docker exec clinic-mongo-e2e mongosh --quiet --eval "db.adminCommand('ping').ok" | grep -q 1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec clinic-mongo-e2e mongosh --quiet --eval "rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27017' }] })"
+          for i in $(seq 1 30); do
+            if docker exec clinic-mongo-e2e mongosh --quiet --eval "db.hello().isWritablePrimary" | grep -q true; then
+              echo "MongoDB rs0 PRIMARY ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MongoDB rs0 failed to become primary"
+          docker logs clinic-mongo-e2e
+          exit 1
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4.2.0
+        with:
+          node-version: 22
+
+      - name: Install backend dependencies
+        run: npm ci
+        working-directory: backend
+
+      - name: Install web dependencies
+        run: npm ci
+        working-directory: web
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: web
+
+      - name: Seed E2E database
+        run: npm run seed
+        working-directory: backend
+
+      - name: Build web app for E2E
+        run: npm run build
+        working-directory: web
+        env:
+          VITE_API_URL: http://127.0.0.1:3000/api
+
+      - name: Start servers and run Playwright E2E
+        run: |
+          node backend/src/server.js > /tmp/backend.log 2>&1 &
+          BACKEND_PID=$!
+          (cd web && npx vite preview --host 127.0.0.1 --port 5173 --strictPort) > /tmp/web.log 2>&1 &
+          WEB_PID=$!
+          cleanup() {
+            kill $BACKEND_PID $WEB_PID 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/health > /dev/null && curl -fsS http://127.0.0.1:5173 > /dev/null; then
+              echo "Servers ready"
+              break
+            fi
+            sleep 1
+          done
+
+          if ! curl -fsS http://127.0.0.1:3000/api/health > /dev/null; then
+            echo "Backend failed to start:"
+            cat /tmp/backend.log
+            exit 1
+          fi
+          if ! curl -fsS http://127.0.0.1:5173 > /dev/null; then
+            echo "Web preview failed to start:"
+            cat /tmp/web.log
+            exit 1
+          fi
+
+          npm --prefix web run test:e2e || (echo "--- Backend Log ---"; tail -n 100 /tmp/backend.log; echo "--- Web Log ---"; tail -n 100 /tmp/web.log; exit 1)
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4.6.1
+        with:
+          name: playwright-report
+          path: web/playwright-report
           retention-days: 7
 
   security:
@@ -146,8 +298,10 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3.10.0
 
-      - name: Validate Docker Compose Configuration
-        run: docker compose config -q
+      - name: Validate Docker Compose Configuration (dev & prod)
+        run: |
+          docker compose config -q
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
 
       - name: Test build Backend Docker image
         uses: docker/build-push-action@v6.15.0
@@ -167,7 +321,7 @@ jobs:
 
   ci-success:
     name: CI Quality Gate Passed
-    needs: [backend, web, security, docker]
+    needs: [backend, web, mobile, e2e, security, docker]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -175,16 +329,20 @@ jobs:
         run: |
           BACKEND="${{ needs.backend.result }}"
           WEB="${{ needs.web.result }}"
+          MOBILE="${{ needs.mobile.result }}"
+          E2E="${{ needs.e2e.result }}"
           SECURITY="${{ needs.security.result }}"
           DOCKER="${{ needs.docker.result }}"
 
           echo "Job Results:"
           echo "  - Backend:  $BACKEND"
           echo "  - Web:      $WEB"
+          echo "  - Mobile:   $MOBILE"
+          echo "  - E2E:      $E2E"
           echo "  - Security: $SECURITY"
           echo "  - Docker:   $DOCKER"
 
-          if [ "$BACKEND" = "success" ] && [ "$WEB" = "success" ] && [ "$SECURITY" = "success" ] && [ "$DOCKER" = "success" ]; then
+          if [ "$BACKEND" = "success" ] && [ "$WEB" = "success" ] && [ "$MOBILE" = "success" ] && [ "$E2E" = "success" ] && [ "$SECURITY" = "success" ] && [ "$DOCKER" = "success" ]; then
             echo "✅ All CI quality gates passed successfully!"
             exit 0
           else
