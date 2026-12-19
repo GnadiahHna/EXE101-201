@@ -12,18 +12,31 @@ const createShift = async (req, res) => {
 };
 
 const getMyShifts = async (req, res) => {
-  const shifts = await doctorShiftService.getMyShifts(req.user, req.query.week, req.query.date);
+  const { items, pagination } = await doctorShiftService.getMyShifts(
+    req.user,
+    req.query.week,
+    req.query.date,
+    { page: req.query.page, limit: req.query.limit, withPagination: true },
+  );
   return sendSuccess(res, {
     message: 'Your registered shifts',
-    data: shifts,
+    data: items,
+    pagination,
   });
 };
 
 const getShiftsInWeek = async (req, res) => {
-  const shifts = await doctorShiftService.getShiftsInWeek(req.query.start, req.query.end, {
-    specialtyId: req.query.specialtyId,
-  });
-  return sendSuccess(res, { data: shifts });
+  const { items, pagination } = await doctorShiftService.getShiftsInWeek(
+    req.query.start,
+    req.query.end,
+    {
+      specialtyId: req.query.specialtyId,
+      page: req.query.page,
+      limit: req.query.limit,
+      withPagination: true,
+    },
+  );
+  return sendSuccess(res, { data: items, pagination });
 };
 
 const adjustShift = async (req, res) => {
@@ -40,8 +53,12 @@ const getShiftDetail = async (req, res) => {
 };
 
 const getAllShiftsByDate = async (req, res) => {
-  const shifts = await doctorShiftService.getAllShiftsByDate(req.query.date);
-  return sendSuccess(res, { data: shifts });
+  const { items, pagination } = await doctorShiftService.getAllShiftsByDate(req.query.date, {
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
+  });
+  return sendSuccess(res, { data: items, pagination });
 };
 
 const deleteShift = async (req, res) => {

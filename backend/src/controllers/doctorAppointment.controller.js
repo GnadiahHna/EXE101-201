@@ -1,17 +1,22 @@
 const doctorAppointmentService = require('../services/doctorAppointment.service');
 
 const getMyByStatus = async (req, res) => {
-  const appointments = await doctorAppointmentService.getMyByStatus(
+  const { items, pagination } = await doctorAppointmentService.getMyByStatus(
     req.user,
     req.params.status,
     req.query.date,
+    { page: req.query.page, limit: req.query.limit, withPagination: true },
   );
-  res.json({ success: true, message: 'Your appointments', data: appointments });
+  res.json({ success: true, message: 'Your appointments', data: items, pagination });
 };
 
 const getByMyShift = async (req, res) => {
-  const appointments = await doctorAppointmentService.getByMyShift(req.user, req.params.shiftId);
-  res.json({ success: true, message: 'Appointments for your shift', data: appointments });
+  const { items, pagination } = await doctorAppointmentService.getByMyShift(
+    req.user,
+    req.params.shiftId,
+    { page: req.query.page, limit: req.query.limit, withPagination: true },
+  );
+  res.json({ success: true, message: 'Appointments for your shift', data: items, pagination });
 };
 
 const getMyDetail = async (req, res) => {

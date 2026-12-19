@@ -22,13 +22,16 @@ async function attachDoctorRatings(doctors) {
 }
 
 const getDoctorsBySpecialty = async (req, res) => {
-  const doctors = await userService.listUsers({
+  const { items: doctors, pagination } = await userService.listUsers({
     role: ROLES.DOCTOR,
     specialtyId: req.params.specialtyId,
     includeDisabled: false,
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
   });
   const publicDoctors = await attachDoctorRatings(doctors);
-  return sendSuccess(res, { data: publicDoctors });
+  return sendSuccess(res, { data: publicDoctors, pagination });
 };
 
 const getDoctorById = async (req, res) => {
@@ -40,13 +43,16 @@ const getDoctorById = async (req, res) => {
 };
 
 const searchDoctors = async (req, res) => {
-  const doctors = await userService.listUsers({
+  const { items: doctors, pagination } = await userService.listUsers({
     role: ROLES.DOCTOR,
     keyword: req.query.keyword || '',
     includeDisabled: false,
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
   });
   const publicDoctors = await attachDoctorRatings(doctors);
-  return sendSuccess(res, { data: publicDoctors });
+  return sendSuccess(res, { data: publicDoctors, pagination });
 };
 
 const deleteDoctor = async (req, res) => {

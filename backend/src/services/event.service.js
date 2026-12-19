@@ -11,6 +11,7 @@ const { parseFlexibleDate } = require('../utils/dateParser');
 const { parsePositiveInt } = require('../utils/normalizers');
 const { USER_EVENT_STATUSES, AUDIT_ACTIONS } = require('../constants/enums');
 const { recordAudit, buildAuditDiff, sanitizeSnapshot } = require('./audit.service');
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 
 const serializeEvent = (event, voucher) => {
   const e = event.toJSON ? event.toJSON() : event;
@@ -34,29 +35,42 @@ const serializeEvent = (event, voucher) => {
 /**
  * Public & Patient: Fetch active events.
  */
-const getAvailableEvents = async () => {
-  const events = await Event.find({ isEnabled: true }).sort({ startDate: 1 });
-  if (events.length === 0) return [];
+const getAvailableEvents = async (query = {}) => {
+  const filter = { isEnabled: true };
+  const paging = parsePagination(query, { defaultLimit: 50, maxLimit: 100 });
+  const [events, total] = await Promise.all([
+    Event.find(filter).sort({ startDate: 1 }).skip(paging.skip).limit(paging.limit).lean(),
+    Event.countDocuments(filter),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+  if (events.length === 0) return query?.withPagination ? { items: [], pagination } : [];
 
   const voucherIds = [...new Set(events.map((e) => e.voucherId).filter(Boolean))];
-  const vouchers = await Voucher.find({ id: { $in: voucherIds } });
+  const vouchers = voucherIds.length > 0 ? await Voucher.find({ id: { $in: voucherIds } }).lean() : [];
   const voucherMap = new Map(vouchers.map((v) => [v.id, v]));
 
-  return events.map((e) => serializeEvent(e, voucherMap.get(e.voucherId)));
+  const items = events.map((e) => serializeEvent(e, voucherMap.get(e.voucherId)));
+  return query?.withPagination ? { items, pagination } : items;
 };
 
 /**
  * Admin: Fetch all events.
  */
-const getAllEvents = async () => {
-  const events = await Event.find({}).sort({ createdAt: -1 });
-  if (events.length === 0) return [];
+const getAllEvents = async (query = {}) => {
+  const paging = parsePagination(query, { defaultLimit: 50, maxLimit: 100 });
+  const [events, total] = await Promise.all([
+    Event.find({}).sort({ createdAt: -1 }).skip(paging.skip).limit(paging.limit).lean(),
+    Event.countDocuments({}),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+  if (events.length === 0) return query?.withPagination ? { items: [], pagination } : [];
 
   const voucherIds = [...new Set(events.map((e) => e.voucherId).filter(Boolean))];
-  const vouchers = await Voucher.find({ id: { $in: voucherIds } });
+  const vouchers = voucherIds.length > 0 ? await Voucher.find({ id: { $in: voucherIds } }).lean() : [];
   const voucherMap = new Map(vouchers.map((v) => [v.id, v]));
 
-  return events.map((e) => serializeEvent(e, voucherMap.get(e.voucherId)));
+  const items = events.map((e) => serializeEvent(e, voucherMap.get(e.voucherId)));
+  return query?.withPagination ? { items, pagination } : items;
 };
 
 /**
@@ -352,15 +366,21 @@ const registerEvent = async (patientUser, eventIdParam) => {
 /**
  * Patient fetches personal event registrations.
  */
-const getMyEvents = async (patientUser) => {
-  const userEvents = await UserEvent.find({ userId: patientUser.id }).sort({ registeredAt: -1 });
-  if (userEvents.length === 0) return [];
+const getMyEvents = async (patientUser, query = {}) => {
+  const filter = { userId: patientUser.id };
+  const paging = parsePagination(query, { defaultLimit: 50, maxLimit: 100 });
+  const [userEvents, total] = await Promise.all([
+    UserEvent.find(filter).sort({ registeredAt: -1 }).skip(paging.skip).limit(paging.limit).lean(),
+    UserEvent.countDocuments(filter),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+  if (userEvents.length === 0) return query?.withPagination ? { items: [], pagination } : [];
 
   const eventIds = [...new Set(userEvents.map((ue) => ue.eventId))];
-  const events = await Event.find({ id: { $in: eventIds } });
+  const events = await Event.find({ id: { $in: eventIds } }).lean();
   const eventMap = new Map(events.map((e) => [e.id, e]));
 
-  return userEvents.map((ue) => {
+  const items = userEvents.map((ue) => {
     const e = eventMap.get(ue.eventId);
     return {
       id: ue.id,
@@ -380,28 +400,34 @@ const getMyEvents = async (patientUser) => {
       registeredAt: ue.registeredAt instanceof Date ? ue.registeredAt.toISOString() : null,
     };
   });
+  return query?.withPagination ? { items, pagination } : items;
 };
 
 /**
  * Receptionist & Admin: Fetch all events with full registration participant list.
  */
-const getReceptionEvents = async () => {
-  const events = await Event.find({}).sort({ startDate: -1 });
-  if (events.length === 0) return [];
+const getReceptionEvents = async (query = {}) => {
+  const paging = parsePagination(query, { defaultLimit: 50, maxLimit: 100 });
+  const [events, total] = await Promise.all([
+    Event.find({}).sort({ startDate: -1 }).skip(paging.skip).limit(paging.limit).lean(),
+    Event.countDocuments({}),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+  if (events.length === 0) return query?.withPagination ? { items: [], pagination } : [];
 
   const eventIds = events.map((e) => e.id);
   const voucherIds = [...new Set(events.map((e) => e.voucherId).filter(Boolean))];
 
   const [vouchers, allUserEvents] = await Promise.all([
-    Voucher.find({ id: { $in: voucherIds } }),
-    UserEvent.find({ eventId: { $in: eventIds } }).sort({ registeredAt: -1 }),
+    voucherIds.length > 0 ? Voucher.find({ id: { $in: voucherIds } }).lean() : [],
+    UserEvent.find({ eventId: { $in: eventIds } }).sort({ registeredAt: -1 }).lean(),
   ]);
 
   const voucherMap = new Map(vouchers.map((v) => [v.id, v]));
 
   // Batch-fetch users for all registrations
   const userIds = [...new Set(allUserEvents.map((ue) => ue.userId))];
-  const users = await User.find({ id: { $in: userIds } }).lean();
+  const users = userIds.length > 0 ? await User.find({ id: { $in: userIds } }).lean() : [];
   const userMap = new Map(users.map((u) => [u.id, u]));
 
   // Group userEvents by eventId
@@ -424,7 +450,7 @@ const getReceptionEvents = async () => {
     });
   }
 
-  return events.map((e) => {
+  const items = events.map((e) => {
     const v = voucherMap.get(e.voucherId);
     return {
       id: e.id,
@@ -444,6 +470,7 @@ const getReceptionEvents = async () => {
       registrations: regMap.get(e.id) || [],
     };
   });
+  return query?.withPagination ? { items, pagination } : items;
 };
 
 /**
