@@ -30,6 +30,7 @@ function stopChild(child) {
 function shutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  process.exitCode = exitCode;
   for (const child of children) {
     stopChild(child);
   }

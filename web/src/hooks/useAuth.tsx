@@ -2,7 +2,7 @@ import { createContext, useState, useContext, useCallback, useEffect } from 'rea
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { UserType } from '../types/auth';
-import { setAccessToken, getAccessToken, http, refreshAccessToken } from '../api/http';
+import { setAccessToken, getAccessToken, http, refreshAccessToken, invalidateAuthSession } from '../api/http';
 
 export type User = {
   id?: number | string;
@@ -69,7 +69,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             }
           }
         } catch {
-          if (isMounted) {
+          if (isMounted && !getAccessToken()) {
             setAccessToken(null);
             sessionStorage.removeItem('user_meta');
             setUser(null);
@@ -89,18 +89,20 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       role: userData.role || userData.userType,
       userType: userData.userType || userData.role,
     };
+    invalidateAuthSession();
     setAccessToken(token);
     sessionStorage.setItem('user_meta', JSON.stringify(formattedUser));
     setUser(formattedUser);
   }, []);
 
   const logout = async () => {
+    invalidateAuthSession();
     try {
       await http.post('/auth/logout');
     } catch (err) {
       console.error('Logout network error:', err);
     } finally {
-      setAccessToken(null);
+      invalidateAuthSession();
       sessionStorage.removeItem('user_meta');
       localStorage.removeItem('access_token');
       localStorage.removeItem('user');

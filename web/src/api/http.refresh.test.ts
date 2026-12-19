@@ -1,10 +1,15 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getAccessToken, refreshAccessToken, setAccessToken } from './http';
+import {
+  getAccessToken,
+  invalidateAuthSession,
+  refreshAccessToken,
+  setAccessToken,
+} from './http';
 
 describe('refreshAccessToken single-flight', () => {
   afterEach(() => {
-    setAccessToken(null);
+    invalidateAuthSession();
     sessionStorage.clear();
     vi.restoreAllMocks();
   });
@@ -67,5 +72,52 @@ describe('refreshAccessToken single-flight', () => {
     expect(postSpy).toHaveBeenCalledTimes(2);
     expect(recovered.token).toBe(['next', 'access', 'value'].join('-'));
     expect(getAccessToken()).toBe(recovered.token);
+  });
+
+  it('rejects stale in-flight refresh after invalidateAuthSession without restoring token', async () => {
+    let resolveDeferred!: (value: unknown) => void;
+    const deferred = new Promise((resolve) => {
+      resolveDeferred = resolve;
+    });
+
+    vi.spyOn(axios, 'post').mockReturnValue(deferred as Promise<never>);
+
+    const pendingRefresh = refreshAccessToken();
+    invalidateAuthSession();
+
+    const staleToken = ['stale', 'access', 'value'].join('-');
+    resolveDeferred({
+      data: {
+        data: {
+          token: staleToken,
+          user: { id: 1, fullName: 'Demo Patient', role: 'Patient' },
+        },
+      },
+    });
+
+    await expect(pendingRefresh).rejects.toThrow('Phiên đăng nhập đã kết thúc');
+    expect(getAccessToken()).toBeNull();
+  });
+
+  it('does not clear a newer session when an invalidated refresh fails', async () => {
+    let rejectDeferred!: (err: unknown) => void;
+    const deferred = new Promise((_resolve, reject) => {
+      rejectDeferred = reject;
+    });
+
+    vi.spyOn(axios, 'post').mockReturnValue(deferred as Promise<never>);
+
+    const staleRefresh = refreshAccessToken();
+    invalidateAuthSession();
+
+    const freshToken = ['fresh', 'access', 'value'].join('-');
+    setAccessToken(freshToken);
+    sessionStorage.setItem('user_meta', JSON.stringify({ id: 2 }));
+
+    rejectDeferred(new Error('Old refresh failed'));
+
+    await expect(staleRefresh).rejects.toThrow('Old refresh failed');
+    expect(getAccessToken()).toBe(freshToken);
+    expect(sessionStorage.getItem('user_meta')).toBe(JSON.stringify({ id: 2 }));
   });
 });

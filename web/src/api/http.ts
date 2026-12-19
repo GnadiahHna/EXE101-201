@@ -48,12 +48,23 @@ export interface RefreshAuthResult {
 
 // Shared single-flight refresh promise across AuthProvider mount and 401 response interceptor
 let refreshPromise: Promise<RefreshAuthResult> | null = null;
+let authGeneration = 0;
+
+export function invalidateAuthSession(): void {
+  authGeneration += 1;
+  memoryAccessToken = null;
+  refreshPromise = null;
+}
 
 export function refreshAccessToken(): Promise<RefreshAuthResult> {
   if (!refreshPromise) {
-    refreshPromise = axios
+    const startGeneration = authGeneration;
+    const currentPromise = axios
       .post(`${base}/auth/refresh`, {}, { withCredentials: true })
       .then((response) => {
+        if (startGeneration !== authGeneration) {
+          throw new Error('Phiên đăng nhập đã kết thúc');
+        }
         const data = response.data?.data as Partial<RefreshAuthResult> | undefined;
         const newToken = data?.token;
         if (!newToken || typeof newToken !== 'string') {
@@ -63,13 +74,18 @@ export function refreshAccessToken(): Promise<RefreshAuthResult> {
         return { token: newToken, user: data?.user };
       })
       .catch((refreshErr) => {
-        setAccessToken(null);
-        sessionStorage.removeItem('user_meta');
+        if (startGeneration === authGeneration) {
+          setAccessToken(null);
+          sessionStorage.removeItem('user_meta');
+        }
         throw refreshErr;
       })
       .finally(() => {
-        refreshPromise = null;
+        if (refreshPromise === currentPromise) {
+          refreshPromise = null;
+        }
       });
+    refreshPromise = currentPromise;
   }
   return refreshPromise;
 }
@@ -84,14 +100,15 @@ http.interceptors.response.use(
       message?: string;
     };
 
-    // If 401 Unauthorized and not already retried and not the refresh/login/register endpoint itself
+    // If 401 Unauthorized and not already retried and not the refresh/login/register/logout endpoint itself
     if (
       axiosError?.response?.status === 401 &&
       originalRequest &&
       !originalRequest._retry &&
       !originalRequest.url?.includes('/auth/refresh') &&
       !originalRequest.url?.includes('/auth/login') &&
-      !originalRequest.url?.includes('/auth/register')
+      !originalRequest.url?.includes('/auth/register') &&
+      !originalRequest.url?.includes('/auth/logout')
     ) {
       originalRequest._retry = true;
 
