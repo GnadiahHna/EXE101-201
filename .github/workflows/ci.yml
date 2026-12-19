@@ -212,9 +212,9 @@ jobs:
 
       - name: Start servers and run Playwright E2E
         run: |
-          node backend/src/server.js > /tmp/backend.log 2>&1 &
+          (cd backend && exec node src/server.js) > /tmp/backend.log 2>&1 &
           BACKEND_PID=$!
-          (cd web && npx vite preview --host 127.0.0.1 --port 5173 --strictPort) > /tmp/web.log 2>&1 &
+          (cd web && exec npx vite preview --host 127.0.0.1 --port 5173 --strictPort) > /tmp/web.log 2>&1 &
           WEB_PID=$!
           cleanup() {
             kill $BACKEND_PID $WEB_PID 2>/dev/null || true
