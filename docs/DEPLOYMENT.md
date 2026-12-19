@@ -81,6 +81,8 @@ TRUST_PROXY=1
    - Đặt MongoDB trong VPC/private subnet hoặc Docker internal network; chỉ cho phép backend truy cập.
 4. **Connection pooling**:
    - Thiết lập `maxPoolSize`/`minPoolSize` và timeout hợp lý trên URI/driver (trên dev `backend/src/config/db.js` dùng `serverSelectionTimeoutMS=10000`, `socketTimeoutMS=20000`; trên production cấu hình theo tải thực tế qua driver defaults hoặc query params URI).
+5. **Đồng bộ chỉ mục trên DB hiện có**:
+   - Mongoose không tự xóa các index cũ trên collection đang tồn tại. Khi nâng cấp môi trường staging/production đã có dữ liệu, cần chạy `syncIndexes()` (hoặc drop thủ công `doctorId_1_appointmentDate_1` và `legacyId_1` trên collection `appointments`) đúng một lần trong maintenance window.
 
 ---
 

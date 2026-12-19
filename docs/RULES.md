@@ -156,7 +156,7 @@ Toàn bộ các thay đổi trạng thái của Lịch hẹn (`Appointment`) **b
 
 ### 8.2. Quy trình Git (Git Push Workflow)
 1. **Không push trực tiếp lên nhánh bảo vệ (`main`/`master`):** Hook `scripts/pre-push-check.mjs` chặn push thẳng vào `main`/`master`; mọi thay đổi phải đi qua nhánh tính năng và Pull Request (chỉ override khẩn cấp khi có `ALLOW_MAIN_PUSH=true`).
-2. **Luôn kéo code mới nhất và tách nhánh trước khi làm việc:** `git fetch exe && git pull --ff-only exe main && git checkout -b feat/<ten-nhanh>`.
+2. **Luôn kéo code mới nhất và tách nhánh trước khi làm việc:** `git fetch origin && git pull --ff-only origin main && git checkout -b feat/<ten-nhanh>`.
 3. **Commit rõ ràng & kiểm tra chất lượng trước khi push:**
    - Pre-push hook tự động chạy `npm run ci:local` (lint, full backend `npm test`, web typecheck/unit test/build, `npm audit` production, validate docker compose nếu có Docker).
    - Định dạng commit theo Conventional Commits: `feat(scope): ...` / `fix(scope): ...` / `perf(scope): ...`.
