@@ -94,7 +94,7 @@ Mặc định của ứng dụng là `TRUST_PROXY=false` (an toàn khi chạy tr
   - Upstream trả **HTTP `400`** từ `toolConfig` (`mode: 'ANY' + allowedFunctionNames`): dừng chạy, đổi **`CHAT_FINAL_ANSWER_MODE=two_step`** trong `.env` (chuyển sang cơ chế 2 bước dùng `mode: 'AUTO'`, bước cuối chỉ truyền declaration `final_answer`, **không cần sửa code**) rồi chạy lại.
   - Chạm `429` (`PerDay` / `PerMinute`) hoặc hết budget nội bộ: `eval-scope` tự dừng và lưu checkpoint trong `backend/scripts/.eval-state/`; chỉ dùng `--resume` sau khi quota hồi hoặc đổi sang key thuộc GCP Project khác còn hạn mức.
 
-> Chi tiết cấu hình Nginx mẫu, danh sách biến môi trường liên quan và checklist go-live xem tại [`docs/DEPLOYMENT.md`](file:///c:/Code/FA26/SDN302/ClinicBooking/docs/DEPLOYMENT.md).
+> Chi tiết cấu hình Nginx mẫu, danh sách biến môi trường liên quan và checklist go-live xem tại [`docs/DEPLOYMENT.md`](./DEPLOYMENT.md).
 
 ---
 
@@ -102,7 +102,7 @@ Mặc định của ứng dụng là `TRUST_PROXY=false` (an toàn khi chạy tr
 
 - Mọi phản hồi phân luồng triệu chứng (`symptom_triage` hoặc có `suggest_specialty`) đều do **server** chèn:
   1. Dòng lưu ý cấp cứu chung từ `EMERGENCY_GENERAL_NOTICE` đặt trước danh sách giờ trống.
-  2. Khối cảnh báo nhóm triệu chứng nặng từ [`backend/src/data/redFlagRules.json`](file:///c:/Code/FA26/SDN302/ClinicBooking/backend/src/data/redFlagRules.json) đặt lên **đầu câu trả lời** khi tin nhắn chứa cả `symptomTerms` và `severityTerms` trong cùng một nhóm (không dùng LLM sinh nội dung cảnh báo, không đổi luật cấp cứu cứng ở `chatEmergency.js`).
+  2. Khối cảnh báo nhóm triệu chứng nặng từ [`backend/src/data/redFlagRules.json`](../backend/src/data/redFlagRules.json) đặt lên **đầu câu trả lời** khi tin nhắn chứa cả `symptomTerms` và `severityTerms` trong cùng một nhóm (không dùng LLM sinh nội dung cảnh báo, không đổi luật cấp cứu cứng ở `chatEmergency.js`).
 - **YÊU CẦU DUYỆT CHUYÊN MÔN:** Các nhóm trong `redFlagRules.json` hiện mang trạng thái `DRAFT_PENDING_MEDICAL_REVIEW` với `reviewedBy: ""` và `reviewedAt: ""` để trống. Nội dung y khoa (`symptomTerms`, `severityTerms`, `warningText`) **CẦN** người có chuyên môn y khoa của nhóm/phòng khám rà soát và điền `reviewedBy`/`reviewedAt` trước khi đưa vào vận hành thực tế.
 - **Lead time gợi ý slot (`SLOT_SUGGEST_MIN_LEAD_MINUTES`):** Mặc định `30` phút (tối thiểu `>= 30`, trong khi luồng đặt lịch hiện chặn `<= currentTime`). Các slot trong ngày có `startTime < now + SLOT_SUGGEST_MIN_LEAD_MINUTES` theo `Asia/Ho_Chi_Minh` sẽ không được gợi ý.
 

@@ -155,9 +155,9 @@ Toàn bộ các thay đổi trạng thái của Lịch hẹn (`Appointment`) **b
 3. **Nguyên tắc bảo toàn:** Giữ nguyên kiểu xuống dòng của từng file, không reformat hàng loạt, mọi field mới trong model là optional.
 
 ### 8.2. Quy trình Git (Git Push Workflow)
-1. **Làm việc trực tiếp trên nhánh `main`:** Push thẳng vào `main` theo yêu cầu của dự án, không tạo thêm Pull Request rườm rà.
-2. **Luôn kéo code mới nhất trước khi làm việc:** `git pull origin main`.
+1. **Không push trực tiếp lên nhánh bảo vệ (`main`/`master`):** Hook `scripts/pre-push-check.mjs` chặn push thẳng vào `main`/`master`; mọi thay đổi phải đi qua nhánh tính năng và Pull Request (chỉ override khẩn cấp khi có `ALLOW_MAIN_PUSH=true`).
+2. **Luôn kéo code mới nhất và tách nhánh trước khi làm việc:** `git fetch exe && git pull --ff-only exe main && git checkout -b feat/<ten-nhanh>`.
 3. **Commit rõ ràng & kiểm tra chất lượng trước khi push:**
-   - Chạy `npm run lint` và `npm test` đảm bảo 100% xanh trước khi commit.
-   - Định dạng commit theo Conventional Commits: `feat(scope): implement UC-...`
-   - Đẩy code an toàn: `git push origin main`.
+   - Pre-push hook tự động chạy `npm run ci:local` (lint, full backend `npm test`, web typecheck/unit test/build, `npm audit` production, validate docker compose nếu có Docker).
+   - Định dạng commit theo Conventional Commits: `feat(scope): ...` / `fix(scope): ...` / `perf(scope): ...`.
+   - Mở Pull Request hướng tới `main`, chờ đủ các check CI xanh, và merge bằng **Create a merge commit**.
