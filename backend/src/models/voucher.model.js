@@ -11,7 +11,6 @@ const voucherSchema = new mongoose.Schema(
       unique: true,
       uppercase: true,
       trim: true,
-      index: true,
     },
     name: {
       type: String,

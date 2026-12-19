@@ -251,12 +251,12 @@ const appointmentSchema = new mongoose.Schema(
 );
 
 // P0 & Operational Schedule Required Indexes
-appointmentSchema.index({ legacyId: 1 }, { unique: true, sparse: true });
 appointmentSchema.index({ appointmentDate: 1, appointmentTime: 1 });
 appointmentSchema.index({ appointmentDate: 1, status: 1 });
+appointmentSchema.index({ status: 1, createdAt: 1 });
 appointmentSchema.index({ patientId: 1, appointmentDate: 1 });
+appointmentSchema.index({ patientId: 1, status: 1, appointmentDate: 1 });
 appointmentSchema.index({ doctorId: 1, appointmentDate: 1, status: 1 });
-appointmentSchema.index({ doctorId: 1, appointmentDate: 1 });
 appointmentSchema.index({ shiftId: 1, slotIds: 1 });
 
 appointmentSchema.plugin(baseSchemaPlugin, {

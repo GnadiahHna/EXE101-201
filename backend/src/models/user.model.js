@@ -10,7 +10,6 @@ const userSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
       trim: true,
-      index: true,
     },
     password: {
       type: String,
@@ -155,6 +154,7 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ createdAt: 1, userType: 1 });
+userSchema.index({ userType: 1, isEnable: 1, specialtyId: 1 });
 
 userSchema.plugin(baseSchemaPlugin, {
   sequenceName: 'users',
