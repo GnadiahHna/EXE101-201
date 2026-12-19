@@ -2,6 +2,7 @@ const { Appointment, DoctorShift, Prescription, User } = require('../models');
 const ApiError = require('../utils/ApiError');
 const { appointmentStateService } = require('./appointmentState.service');
 const { clock } = require('./clock.service');
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 
 const STATUSES = new Set(['CANCELLED', 'CHECKED_IN', 'COMPLETED', 'CONFIRMED', 'EXPIRED', 'IN_PROGRESS', 'NO_SHOW', 'PENDING_CONFIRMATION', 'PENDING_PAYMENT', 'RESCHEDULED']);
 const idOf = (value) => { const id = Number(value); if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, 'Invalid numeric ID'); return id; };
@@ -40,34 +41,55 @@ const serialize = (appointment, doctorName, fallbackName) => {
 };
 const getOwned = (doctor, appointmentId) => Appointment.findOne({ id: idOf(appointmentId), doctorId: doctor.id });
 
-const getMyByStatus = async (doctor, status, date) => {
+const getMyByStatus = async (doctor, status, date, paginationQuery = {}) => {
   const normalized = String(status || '').toUpperCase();
   if (normalized !== 'ALL' && !STATUSES.has(normalized)) throw new ApiError(400, 'Unknown appointment status');
   const query = { doctorId: doctor.id };
   if (normalized !== 'ALL') query.status = normalized;
   const appointmentDate = validDate(date); if (appointmentDate) query.appointmentDate = appointmentDate;
-  const appointments = await Appointment.find(query).sort({ appointmentDate: 1, appointmentTime: 1 }).lean();
-  if (!appointments.length) return [];
+  const paging = parsePagination(paginationQuery, { defaultLimit: 100, maxLimit: 100 });
+  const [appointments, total] = await Promise.all([
+    Appointment.find(query)
+      .sort({ appointmentDate: 1, appointmentTime: 1 })
+      .skip(paging.skip)
+      .limit(paging.limit)
+      .lean(),
+    Appointment.countDocuments(query),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+  if (!appointments.length) return paginationQuery?.withPagination ? { items: [], pagination } : [];
   const missingUserIds = appointments.filter((a) => !a.patients?.[0]?.fullName && a.patientId).map((a) => a.patientId);
   const userMap = new Map();
   if (missingUserIds.length > 0) {
     const users = await User.find({ id: { $in: missingUserIds } }).select('id fullName').lean();
     for (const u of users) userMap.set(u.id, u.fullName);
   }
-  return appointments.map((a) => serialize(a, doctor.fullName, userMap.get(a.patientId)));
+  const items = appointments.map((a) => serialize(a, doctor.fullName, userMap.get(a.patientId)));
+  return paginationQuery?.withPagination ? { items, pagination } : items;
 };
-const getByMyShift = async (doctor, shiftId) => {
+const getByMyShift = async (doctor, shiftId, paginationQuery = {}) => {
   const shift = await DoctorShift.findOne({ id: idOf(shiftId), doctorId: doctor.id }).lean();
   if (!shift) throw new ApiError(404, 'Shift not found');
-  const appointments = await Appointment.find({ doctorId: doctor.id, shiftId: shift.id }).sort({ appointmentTime: 1 }).lean();
-  if (!appointments.length) return [];
+  const filter = { doctorId: doctor.id, shiftId: shift.id };
+  const paging = parsePagination(paginationQuery, { defaultLimit: 100, maxLimit: 100 });
+  const [appointments, total] = await Promise.all([
+    Appointment.find(filter)
+      .sort({ appointmentTime: 1 })
+      .skip(paging.skip)
+      .limit(paging.limit)
+      .lean(),
+    Appointment.countDocuments(filter),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+  if (!appointments.length) return paginationQuery?.withPagination ? { items: [], pagination } : [];
   const missingUserIds = appointments.filter((a) => !a.patients?.[0]?.fullName && a.patientId).map((a) => a.patientId);
   const userMap = new Map();
   if (missingUserIds.length > 0) {
     const users = await User.find({ id: { $in: missingUserIds } }).select('id fullName').lean();
     for (const u of users) userMap.set(u.id, u.fullName);
   }
-  return appointments.map((a) => serialize(a, doctor.fullName, userMap.get(a.patientId)));
+  const items = appointments.map((a) => serialize(a, doctor.fullName, userMap.get(a.patientId)));
+  return paginationQuery?.withPagination ? { items, pagination } : items;
 };
 const getMyDetail = async (doctor, appointmentId) => {
   const appointment = await getOwned(doctor, appointmentId).lean();

@@ -28,6 +28,7 @@ const { resolveSpecialty } = require('./specialty.service');
 const { validatePasswordStrength } = require('../utils/passwordSecurity');
 const env = require('../config/env');
 const { recordAudit, buildAuditDiff, sanitizeSnapshot } = require('./audit.service');
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 
 /**
  * Batch-enrich user DTOs with `specialtyName` (avoids N+1 queries on list endpoints).
@@ -208,6 +209,9 @@ async function listUsers({
   onlyDisabled = false,
   specialtyId = null,
   keyword = null,
+  page = null,
+  limit = null,
+  withPagination = false,
 } = {}) {
   const filter = {};
 
@@ -242,8 +246,16 @@ async function listUsers({
     }
   }
 
-  const docs = await User.find(filter).sort({ id: -1 });
-  return enrichUsersWithSpecialty(docs);
+  const paging = parsePagination({ page, limit }, { defaultLimit: 100, maxLimit: 100 });
+  const [docs, total] = await Promise.all([
+    User.find(filter).sort({ id: -1 }).skip(paging.skip).limit(paging.limit),
+    User.countDocuments(filter),
+  ]);
+  const items = await enrichUsersWithSpecialty(docs);
+  if (withPagination) {
+    return { items, pagination: buildPaginationMeta({ page: paging.page, limit: paging.limit, total }) };
+  }
+  return items;
 }
 
 /**

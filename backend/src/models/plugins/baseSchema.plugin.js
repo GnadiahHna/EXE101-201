@@ -16,7 +16,6 @@ function baseSchemaPlugin(schema, options = {}) {
     id: {
       type: Number,
       unique: true,
-      index: true,
     },
   });
 

@@ -6,11 +6,15 @@ const patientEventService = require('../services/patientEvent.service');
  */
 async function getAvailableEvents(req, res, next) {
   try {
-    const events = await patientEventService.getAvailableEvents(req.user);
+    const { items, pagination } = await patientEventService.getAvailableEvents(req.user, {
+      ...req.query,
+      withPagination: true,
+    });
     return res.json({
       success: true,
-      data: events,
-      items: events,
+      data: items,
+      items,
+      pagination,
     });
   } catch (error) {
     return next(error);

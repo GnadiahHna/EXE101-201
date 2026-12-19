@@ -1083,7 +1083,7 @@ async function getAiReceptionistAnalytics() {
     chatRescheduleCount,
     chatCancelCount,
     handoffsByReasonAgg,
-    resolvedTickets,
+    resolvedHandoffAgg,
     topUnansweredQuestions,
     waitlistOfferedAfterChatReschedule,
     waitlistBookedAfterChatReschedule,
@@ -1097,9 +1097,18 @@ async function getAiReceptionistAnalytics() {
       { $project: { _id: 0, reason: '$_id', count: 1 } },
       { $sort: { count: -1 } },
     ]),
-    HandoffTicket.find({ status: 'RESOLVED', resolvedAt: { $ne: null } })
-      .select('createdAt resolvedAt')
-      .lean(),
+    HandoffTicket.aggregate([
+      { $match: { status: 'RESOLVED', resolvedAt: { $ne: null } } },
+      {
+        $group: {
+          _id: null,
+          count: { $sum: 1 },
+          totalResolutionMs: {
+            $sum: { $max: [0, { $subtract: ['$resolvedAt', '$createdAt'] }] },
+          },
+        },
+      },
+    ]),
     UnansweredQuestion.find({ status: 'OPEN' })
       .sort({ count: -1, lastAskedAt: -1 })
       .limit(10)
@@ -1118,14 +1127,11 @@ async function getAiReceptionistAnalytics() {
   const resolvedWithoutHandoffCount = Math.max(0, totalSessions - handedOffSessions);
   const resolvedWithoutHandoffRatePercent = roundPercent(resolvedWithoutHandoffCount, totalSessions);
 
-  let avgResolutionMinutes = 0;
-  if (resolvedTickets.length > 0) {
-    const totalMinutes = resolvedTickets.reduce((sum, t) => {
-      const diff = new Date(t.resolvedAt).getTime() - new Date(t.createdAt).getTime();
-      return sum + Math.max(0, diff / 60000);
-    }, 0);
-    avgResolutionMinutes = Math.round((totalMinutes / resolvedTickets.length) * 100) / 100;
-  }
+  const resolvedCount = Number(resolvedHandoffAgg?.[0]?.count) || 0;
+  const totalResolutionMs = Number(resolvedHandoffAgg?.[0]?.totalResolutionMs) || 0;
+  const avgResolutionMinutes = resolvedCount > 0
+    ? Math.round(((totalResolutionMs / 60000) / resolvedCount) * 100) / 100
+    : 0;
 
   return {
     privacy: buildPrivacyMeta(),
@@ -1135,7 +1141,7 @@ async function getAiReceptionistAnalytics() {
     chatRescheduleCount,
     chatCancelCount,
     handoffsByReason: handoffsByReasonAgg,
-    resolvedHandoffsCount: resolvedTickets.length,
+    resolvedHandoffsCount: resolvedCount,
     avgHandoffResolutionMinutes: avgResolutionMinutes,
     topUnansweredQuestions,
     waitlistSlotsFilledAfterChatReschedule: waitlistOfferedAfterChatReschedule,

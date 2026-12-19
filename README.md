@@ -6,7 +6,7 @@ Clinic appointment booking system, organised as a monorepo.
 |---|---|---|
 | [`backend/`](backend) | Node.js, Express 5, MongoDB (Mongoose) | REST API under `/api` |
 | [`web/`](web) | React 19, TypeScript, Vite | Web client |
-| [`mobile/`](mobile) | React Native, TypeScript, Expo | Mobile app (iOS / Android) |
+| [`mobile/`](mobile) | React Native, TypeScript, Expo | Scaffold (~83 LOC, màn hình kiểm tra `/api/health`) |
 
 ## Structure
 
@@ -58,14 +58,15 @@ Production build (nginx serves the web app on port 80):
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-## Run the mobile app
+## Run the mobile app (Scaffold)
 
-The mobile app is **not** dockerized: Expo runs on your machine and connects to
+The mobile app is currently an **Expo scaffold** (~83 LOC, displaying backend status from `/api/health`) and is **not** dockerized: Expo runs on your machine and connects to
 a simulator or the Expo Go app on a physical device.
 
 ```bash
 cd mobile
 npm install
+npm run typecheck
 npm start
 ```
 
@@ -73,29 +74,34 @@ Make sure the backend is running and `EXPO_PUBLIC_API_URL` points to it.
 
 ## Run without Docker (Quick 1-Command Start)
 
-Tại thư mục gốc `ClinicBooking`, bạn có thể chạy đồng thời cả **Backend** (`http://localhost:3000`) và **Web** (`http://localhost:5173`) chỉ bằng **1 câu lệnh**:
+Tại thư mục gốc `ClinicBooking`, bạn có thể chạy đồng thời cả **Backend** (`http://localhost:3000`) và **Web** (`http://localhost:5173`) đa nền tảng (Windows / macOS / Linux) chỉ bằng **1 câu lệnh**:
 
 ```bash
-# Chạy đồng thời cả Backend và Web (nhấn Ctrl + C để dừng cả 2 cùng lúc)
+# Chạy đồng thời Backend (dev) và Web (dev) (nhấn Ctrl + C để dừng cả 2 cùng lúc)
 npm run dev
 
-# Hoặc chạy 1 dòng lệnh trực tiếp từ terminal:
-(cd backend && npm run dev) & (cd web && npm run dev) & wait
+# Hoặc chạy Backend ở chế độ start cùng Web dev
+npm start
 ```
 
 Các lệnh tiện ích khác từ thư mục gốc:
 
 ```bash
-npm run seed         # Nạp dữ liệu mẫu (Chuyên khoa, Bác sĩ, Bệnh nhân, Voucher, Tin tức...)
-npm test             # Chạy bộ kiểm thử tự động của Backend
-npm run docker:dev   # Chạy bằng Docker Compose
+npm run seed          # Nạp dữ liệu mẫu (Chuyên khoa, Bác sĩ, Bệnh nhân, Voucher, Tin tức...)
+npm test              # Chạy toàn bộ test Backend + Web (Vitest)
+npm run test:backend  # Chỉ chạy test Backend (hermetic)
+npm run test:web      # Chỉ chạy test Web (Vitest + RTL)
+npm run test:e2e      # Chạy Playwright E2E (cần server Backend + Web đang chạy)
+npm run docker:dev    # Chạy Docker Compose môi trường dev
+npm run docker:prod   # Build & chạy Docker Compose môi trường prod
+npm run docker:down   # Dừng Docker Compose
 ```
 
 Nếu muốn cài đặt hoặc chạy riêng từng phần:
 
 ```bash
-cd backend && npm install && npm run dev
-cd web     && npm install && npm run dev
+npm --prefix backend install && npm --prefix backend run dev
+npm --prefix web install && npm --prefix web run dev
 ```
 
 ---
@@ -186,13 +192,14 @@ Giao diện Web sẽ chạy tại: [http://localhost:5173](http://localhost:5173
 
 ---
 
-### 5. Khởi chạy Mobile App (React Native - Expo)
+### 5. Khởi chạy Mobile App (Expo Scaffold)
 
-Mobile app chạy riêng biệt qua Expo CLI:
+Mobile app hiện ở trạng thái **scaffold** (~83 LOC, màn hình kiểm tra `/api/health`) và chạy riêng biệt qua Expo CLI:
 
 ```bash
 cd mobile
 npm install
+npm run typecheck
 npm start
 ```
 
@@ -237,25 +244,26 @@ Chạy toàn bộ pipeline kiểm tra trước khi push mã nguồn:
 npm run ci:local
 ```
 Pipeline thực hiện tuần tự:
-1. **Backend:** Kiểm tra cú pháp (`npm run lint`), chạy bộ test cốt lõi và kiểm tra bảo mật fail-fast.
-2. **Web:** Kiểm tra lint (`oxlint`), kiểm tra kiểu (`npx tsc --noEmit`), và thử nghiệm build production (`npm run build`).
+1. **Backend:** Kiểm tra lint (`npm run lint`), chạy **toàn bộ** bộ test hermetic (`npm test`), hoặc file được chọn qua `TEST_FILTER` (luôn kèm `--require ./tests/hermetic.setup.js`).
+2. **Web:** Kiểm tra lint (`oxlint`), kiểm tra kiểu (`npx tsc --noEmit`), kiểm tra kiểu test (`npm run typecheck:test`), chạy bộ test Vitest (`npm test`), và build production (`npm run build`).
 3. **Bảo mật:** Quét lỗ hổng dependency production mức High/Critical (`npm audit --omit=dev --audit-level=high`).
-4. **Docker:** Xác thực cấu hình `docker compose config -q` (nếu local có cài Docker).
+4. **Docker:** Xác thực cả `docker compose config -q` và `docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q` (nếu local có cài Docker).
 
 **Các cờ bỏ qua khi cần thiết (Environment Flags):**
-- `SKIP_TESTS=1 npm run ci:local`: Bỏ qua bước chạy test backend.
+- `SKIP_TESTS=1 npm run ci:local`: Bỏ qua bước chạy test backend & web.
 - `SKIP_AUDIT=1 npm run ci:local`: Bỏ qua bước kiểm tra npm audit.
 - `SKIP_BUILD=1 npm run ci:local`: Bỏ qua bước build web.
-- `TEST_FILTER="tests/xyz.test.js" npm run ci:local`: Chỉ định file test chạy trong local CI.
-- `RUN_ALL_TESTS=1 npm run ci:local`: Chạy toàn bộ các test file trong `backend/tests/`.
+- `TEST_FILTER="tests/xyz.test.js" npm run ci:local`: Chỉ định file test backend chạy trong local CI (vẫn qua `hermetic.setup.js`).
 
 ### GitHub Actions CI Workflow (`.github/workflows/ci.yml`)
 Chạy tự động khi có PR hoặc Push vào nhánh `main`:
-- **backend:** Khởi động MongoDB service container, chạy `npm ci`, lint và security/core test suite.
-- **web:** `npm ci`, `oxlint`, `tsc --noEmit`, `npm run build`, upload dist artifact (lưu 7 ngày).
-- **security:** Quét file `.env` bị lộ trong git, quét `npm audit` production, chạy official `gitleaks/gitleaks-action`.
-- **docker:** Xác thực `docker compose config -q`, build thử Docker image backend & web (`push: false`).
-- **ci-success:** Tổng hợp kết quả các jobs thành gate duy nhất để cấu hình Branch Protection Rule.
+- **backend (`Backend (Node 22)`):** Khởi động MongoDB 7.0 Replica Set (`rs0`), chạy `npm ci`, lint và toàn bộ backend test suite (`ENABLE_MONGO_TRANSACTIONS=true`).
+- **web (`Web Frontend (Node 22)`):** `npm ci`, `oxlint`, `tsc --noEmit`, `typecheck:test`, `vitest`, `npm run build`, upload dist artifact (lưu 7 ngày).
+- **mobile (`Mobile Scaffold Typecheck (Node 22)`):** `npm ci` và `npm run typecheck` trong `mobile/`.
+- **e2e (`E2E Tests (Playwright)`):** Khởi động MongoDB 7.0 `rs0`, seed DB, chạy backend + `vite preview`, chạy Playwright E2E core flows và upload report nếu fail.
+- **security (`Security & Secret Scan`):** Quét file `.env` bị lộ trong git, quét `npm audit` production (backend & web), chạy official `gitleaks/gitleaks-action`.
+- **docker (`Docker Compose & Image Builds`):** Xác thực cả `docker-compose.yml` và `docker-compose.prod.yml`, build thử Docker image backend & web (`push: false`).
+- **ci-success (`CI Quality Gate Passed`):** Tổng hợp kết quả cả 6 jobs trên thành gate duy nhất cho Branch Protection Rule.
 
 ---
 
@@ -268,7 +276,7 @@ Hệ thống ClinicBooking được thiết kế chuẩn mực y tế, bảo m�
   - **Lớp 1 (Quy tắc cứng, tốc độ cao):** Chuẩn hóa tiếng Việt bỏ dấu, nhận diện tín hiệu prompt injection, phát hiện khẩn cấp 115 cứng TRƯỚC khi gọi LLM, negative cache bằng SHA-256 trong 10 phút.
   - **Lớp 2 (Gemini Structured Output qua Zod Schema):** Model AI chỉ phân loại triệu chứng vào các chuyên khoa có thực tế trong cơ sở dữ liệu phòng khám (`triageHints`). Nếu triệu chứng thuộc chuyên khoa phòng khám không có hoặc câu hỏi lạc đề, hệ thống dùng câu trả lời an toàn do server định nghĩa sẵn và gợi ý đặt khám Nội tổng quát.
 - **Bảo vệ quyền riêng tư (PII Hygiene):** Tự động che giấu (redact) số điện thoại, email, CCCD/CMND trước khi gửi dữ liệu sang Gemini API.
-- **Failover đa model & Hạn mức ngân sách:** Tự động chuyển đổi giữa `gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-3.8-flash`; giới hạn budget gọi AI hàng ngày qua MongoDB atomic counter (`ai_usage`).
+- **Failover đa model & Hạn mức ngân sách:** Tự động chuyển đổi giữa `gemini-3.5-flash-lite` và `gemini-3.5-flash`; giới hạn budget gọi AI hàng ngày qua MongoDB atomic counter (`ai_usage`).
 
 ### 8.2. Tóm Tắt Tiền Khám Y Tế Cho Bác Sĩ (Medical Intake Summary v2)
 - **Tách bạch Facts & Narrative:**
@@ -298,9 +306,11 @@ Trong file `backend/.env`, có thể cấu hình các thông số sau:
 | `GEMINI_API_KEY` | *(Tùy chọn)* | API key của Google AI Studio để kích hoạt Gemini |
 | `AI_PROCESSING_ENABLED` | `true` | Bật/tắt xử lý AI (khi tắt sẽ dùng bộ quy tắc Rule-based fallback) |
 | `DEMO_MODE` | `true` | Bật disclaimer chế độ thử nghiệm học thuật trên giao diện |
-| `GEMINI_MODELS` | `gemini-3.5-flash-lite,gemini-3.5-flash,gemini-3.8-flash` | Danh sách model ưu tiên tự động failover |
-| `CHAT_DAILY_BUDGET` | `500` | Số lượt gọi Gemini tối đa mỗi ngày cho Chatbot Triage |
-| `INTAKE_SUMMARY_DAILY_BUDGET` | `200` | Số lượt gọi Gemini tối đa mỗi ngày cho Tóm tắt tiền khám |
+| `GEMINI_MODELS` | `gemini-3.5-flash-lite,gemini-3.5-flash` | Danh sách model ưu tiên tự động failover |
+| `CHAT_DAILY_BUDGET` | `200` | Số lượt gọi Gemini tối đa mỗi ngày cho Chatbot Triage |
+| `INTAKE_SUMMARY_DAILY_BUDGET` | `100` | Số lượt gọi Gemini tối đa mỗi ngày cho Tóm tắt tiền khám |
+| `FEATURE_AI_RECEPTIONIST` | `false` | Bật/tắt chế độ AI Lễ tân LLM-first & tool calling |
+| `AI_RECEPTIONIST_DAILY_BUDGET` | `150` *(mẫu `.env.example`: `100`)* | Số lượt gọi Gemini tối đa mỗi ngày cho AI Lễ tân |
 
 
 

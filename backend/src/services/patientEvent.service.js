@@ -4,13 +4,14 @@ const ApiError = require('../utils/ApiError');
 const auditService = require('./audit.service');
 const outboxService = require('./outbox.service');
 const { clock } = require('./clock.service');
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 
 /**
  * UC-PAT-08: Lấy danh sách sự kiện đang mở (Available Events)
  * GET /events
  * Endpoint public / dành cho mọi người, hoặc patient
  */
-async function getAvailableEvents(user = null) {
+async function getAvailableEvents(user = null, query = {}) {
   const now = clock.now();
 
   const filter = {
@@ -18,11 +19,16 @@ async function getAvailableEvents(user = null) {
     endDate: { $gte: now },
   };
 
-  const events = await Event.find(filter).sort({ startDate: 1 }).lean();
+  const paging = parsePagination(query, { defaultLimit: 50, maxLimit: 100 });
+  const [events, total] = await Promise.all([
+    Event.find(filter).sort({ startDate: 1 }).skip(paging.skip).limit(paging.limit).lean(),
+    Event.countDocuments(filter),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
 
   // If user is authenticated, query user's registrations to attach registrationStatus
   let registeredEventMap = new Map();
-  if (user && user.id) {
+  if (user && user.id && events.length > 0) {
     const registrations = await EventRegistration.find({
       userId: user.id,
       eventId: { $in: events.map((e) => e.id) },
@@ -40,7 +46,7 @@ async function getAvailableEvents(user = null) {
     : [];
   const voucherMap = new Map(vouchers.map((v) => [v.id, v]));
 
-  return events.map((ev) => {
+  const items = events.map((ev) => {
     const v = ev.voucherId ? voucherMap.get(ev.voucherId) : null;
     return {
       id: ev.id,
@@ -59,6 +65,8 @@ async function getAvailableEvents(user = null) {
       registrationStatus: registeredEventMap.get(ev.id) || undefined,
     };
   });
+
+  return query?.withPagination ? { items, pagination } : items;
 }
 
 /**
@@ -217,9 +225,7 @@ async function getMyEvents(actor, query = {}) {
     throw new ApiError(401, 'Thông tin người dùng không hợp lệ', 'INVALID_USER_ID');
   }
 
-  const page = Math.max(1, Number(query.page) || 1);
-  const limit = Math.min(50, Math.max(1, Number(query.limit) || 20));
-  const skip = (page - 1) * limit;
+  const { page, limit, skip } = parsePagination(query, { defaultLimit: 20, maxLimit: 100 });
 
   const [registrations, total] = await Promise.all([
     EventRegistration.find({ userId: numUserId })

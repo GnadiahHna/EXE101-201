@@ -4,6 +4,7 @@ const { ROLES, AUDIT_ACTIONS } = require('../constants/enums');
 const ApiError = require('../utils/ApiError');
 const auditService = require('./audit.service');
 const { clock } = require('./clock.service');
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 
 /**
  * Format participant object to match Frontend ReceptionEventParticipant:
@@ -203,22 +204,36 @@ async function confirmEventAttendance(actor, eventId, userId) {
  * Receptionist / Admin gets events list with registrations for reception UI
  * Endpoint: GET /reception/events
  */
-async function getReceptionEvents() {
-  const events = await Event.find().sort({ startDate: -1 });
+async function getReceptionEvents(query = {}) {
+  const paging = parsePagination(query, { defaultLimit: 50, maxLimit: 100 });
+  const [events, total] = await Promise.all([
+    Event.find().sort({ startDate: -1 }).skip(paging.skip).limit(paging.limit).lean(),
+    Event.countDocuments({}),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+  if (events.length === 0) {
+    return query?.withPagination ? { items: [], pagination } : [];
+  }
   const eventIds = events.map((e) => e.id);
-
-  const registrations = await EventRegistration.find({ eventId: { $in: eventIds } }).sort({ registeredAt: -1 });
-  const userIds = [...new Set(registrations.map((r) => r.userId))];
-  const users = await User.find({ id: { $in: userIds } }).lean();
-  const userMap = new Map(users.map((u) => [u.id, u]));
-
-  // Voucher details map
   const voucherIds = [...new Set(events.map((e) => e.voucherId).filter(Boolean))];
-  const vouchers = await Voucher.find({ id: { $in: voucherIds } }).lean();
+
+  const [registrations, vouchers] = await Promise.all([
+    EventRegistration.find({ eventId: { $in: eventIds } }).sort({ registeredAt: -1 }).lean(),
+    voucherIds.length > 0 ? Voucher.find({ id: { $in: voucherIds } }).lean() : [],
+  ]);
+
+  const userIds = [...new Set(registrations.map((r) => r.userId))];
+  const users = userIds.length > 0 ? await User.find({ id: { $in: userIds } }).lean() : [];
+  const userMap = new Map(users.map((u) => [u.id, u]));
   const voucherMap = new Map(vouchers.map((v) => [v.id, v]));
 
-  return events.map((ev) => {
-    const evRegs = registrations.filter((r) => r.eventId === ev.id);
+  const regMap = new Map();
+  for (const r of registrations) {
+    if (!regMap.has(r.eventId)) regMap.set(r.eventId, []);
+    regMap.get(r.eventId).push(formatParticipant(r, userMap.get(r.userId)));
+  }
+
+  const items = events.map((ev) => {
     const voucher = ev.voucherId ? voucherMap.get(ev.voucherId) : null;
 
     return {
@@ -232,9 +247,11 @@ async function getReceptionEvents() {
       voucherId: ev.voucherId,
       voucherCode: voucher?.code || null,
       voucherName: voucher?.name || null,
-      registrations: evRegs.map((r) => formatParticipant(r, userMap.get(r.userId))),
+      registrations: regMap.get(ev.id) || [],
     };
   });
+
+  return query?.withPagination ? { items, pagination } : items;
 }
 
 module.exports = {

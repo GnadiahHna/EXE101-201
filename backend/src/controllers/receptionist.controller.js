@@ -2,12 +2,15 @@ const { ROLES } = require('../constants/enums');
 const userService = require('../services/user.service');
 const { sendSuccess } = require('../utils/response');
 
-const getAllReceptionists = async (_req, res) => {
-  const receptionists = await userService.listUsers({
+const getAllReceptionists = async (req, res) => {
+  const { items: receptionists, pagination } = await userService.listUsers({
     role: ROLES.RECEPTIONIST,
     includeDisabled: false,
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
   });
-  return sendSuccess(res, { data: receptionists });
+  return sendSuccess(res, { data: receptionists, pagination });
 };
 
 const getReceptionistById = async (req, res) => {

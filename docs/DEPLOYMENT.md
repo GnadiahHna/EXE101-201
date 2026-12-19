@@ -66,3 +66,73 @@ TRUST_PROXY=1
   - `CORS_ORIGINS` (khai báo rõ domain frontend, tuyệt đối không chứa `*`)
   - `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`
 - Kiểm tra `TRUST_PROXY` khớp chính xác số tầng proxy (`1` sau Nginx/Docker/ALB, `false` nếu không có proxy).
+
+---
+
+## 5. Cấu hình MongoDB Production (`rs0`, xác thực, mạng nội bộ & connection pooling)
+
+1. **Replica Set (`rs0`)**: Khuyến nghị vận hành MongoDB theo mô hình replica set (hoặc Atlas M10+) để hỗ trợ giao dịch nhiều tài liệu (`ENABLE_MONGO_TRANSACTIONS=true`), tự động failover và phục hồi point-in-time.
+   - Ví dụ URI: `mongodb://<app-user>:<password>@mongo1:27017,mongo2:27017,mongo3:27017/clinic_booking?replicaSet=rs0&authSource=clinic_booking&tls=true`
+2. **Xác thực & quyền tối thiểu**:
+   - Bật `--auth` (SCRAM-SHA-256) và `keyFile` nội bộ giữa các node replica set.
+   - Tạo user riêng cho ứng dụng chỉ có quyền `readWrite` trên database `clinic_booking` (không dùng tài khoản `root`/admin cho backend).
+3. **Cô lập mạng**:
+   - Tuyệt đối không mở cổng `27017` ra internet công khai (trong `docker-compose.prod.yml` đã gỡ ánh xạ port ra host).
+   - Đặt MongoDB trong VPC/private subnet hoặc Docker internal network; chỉ cho phép backend truy cập.
+4. **Connection pooling**:
+   - Thiết lập `maxPoolSize`/`minPoolSize` và timeout hợp lý trên URI/driver (trên dev `backend/src/config/db.js` dùng `serverSelectionTimeoutMS=10000`, `socketTimeoutMS=20000`; trên production cấu hình theo tải thực tế qua driver defaults hoặc query params URI).
+5. **Đồng bộ chỉ mục trên DB hiện có**:
+   - Mongoose không tự xóa các index cũ trên collection đang tồn tại. Khi nâng cấp môi trường staging/production đã có dữ liệu, cần chạy `syncIndexes()` (hoặc drop thủ công `doctorId_1_appointmentDate_1` và `legacyId_1` trên collection `appointments`) đúng một lần trong maintenance window.
+
+---
+
+## 6. Kết thúc TLS/HTTPS & Security Headers
+
+- Chấm dứt TLS 1.2/1.3 tại reverse proxy (Nginx + Let's Encrypt/Certbot) hoặc Cloud Load Balancer (ACM/Managed Certificate); chuyển hướng toàn bộ HTTP (80) sang HTTPS (443).
+- Truyền header `X-Forwarded-Proto https` để cookie `Secure` và rate limiter hoạt động chính xác kèm `TRUST_PROXY=1`.
+- Bật header HSTS (`Strict-Transport-Security: max-age=31536000; includeSubDomains`) tại proxy và gia hạn chứng chỉ tự động (ví dụ timer `certbot renew`).
+- Ví dụ Nginx:
+
+```nginx
+server {
+    listen 80;
+    server_name clinic.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name clinic.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/clinic.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/clinic.example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+---
+
+## 7. Sao lưu & Khôi phục dữ liệu (Backup & Restore)
+
+1. **Sao lưu định kỳ hàng ngày** (kèm oplog nếu chạy replica set để nhất quán):
+   ```bash
+   mongodump --uri="$MONGO_URI" --oplog --gzip --archive="/backups/clinic-$(date -u +%Y%m%dT%H%M%SZ).archive.gz"
+   ```
+2. **Bảo vệ dữ liệu y tế (PHI/PII)**:
+   - Mã hóa bản backup trước khi đẩy lên lưu trữ ngoài máy chủ (S3/GCS/MinIO với SSE-KMS hoặc `age`/`gpg`), tách khóa giải mã khỏi máy chủ DB.
+   - Thiết lập chính sách lưu giữ (ví dụ: hàng ngày giữ 14 ngày, hàng tuần giữ 8 tuần, hàng tháng giữ 12 tháng) và bật Object Lock / versioning chống ghi đè.
+3. **Diễn tập khôi phục (Restore Drill)**:
+   - Tối thiểu mỗi quý khôi phục thử vào môi trường staging cô lập và kiểm tra tính toàn vẹn collection chính (`users`, `appointments`, `prescriptions`, `auditlogs`):
+   ```bash
+   mongorestore --uri="$STAGING_MONGO_URI" --gzip --archive="/backups/<file>.archive.gz" --drop
+   ```
+   - Ghi nhận thời gian khôi phục thực tế (RTO) và độ trễ bản sao lưu (RPO) sau mỗi lần diễn tập.
