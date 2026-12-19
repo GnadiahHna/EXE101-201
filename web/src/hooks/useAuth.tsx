@@ -2,7 +2,7 @@ import { createContext, useState, useContext, useCallback, useEffect } from 'rea
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { UserType } from '../types/auth';
-import { setAccessToken, getAccessToken, http } from '../api/http';
+import { setAccessToken, getAccessToken, http, refreshAccessToken } from '../api/http';
 
 export type User = {
   id?: number | string;
@@ -54,8 +54,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const initAuth = async () => {
       if (!getAccessToken()) {
         try {
-          const res = await http.post('/auth/refresh');
-          const data = res.data?.data;
+          const data = await refreshAccessToken();
           if (data?.token && isMounted) {
             setAccessToken(data.token);
             if (data.user) {

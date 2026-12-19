@@ -35,24 +35,46 @@ http.interceptors.request.use((config) => {
   return config;
 });
 
-// Response interceptor: handle 401 with single automatic refresh token rotation
-let isRefreshing = false;
-let failedQueue: Array<{
-  resolve: (token: string) => void;
-  reject: (err: unknown) => void;
-}> = [];
+export interface RefreshAuthUser {
+  id?: number | string;
+  fullName?: string;
+  role?: string;
+}
 
-const processQueue = (error: unknown, token: string | null = null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error);
-    } else if (token) {
-      prom.resolve(token);
-    }
-  });
-  failedQueue = [];
-};
+export interface RefreshAuthResult {
+  token: string;
+  user?: RefreshAuthUser;
+}
 
+// Shared single-flight refresh promise across AuthProvider mount and 401 response interceptor
+let refreshPromise: Promise<RefreshAuthResult> | null = null;
+
+export function refreshAccessToken(): Promise<RefreshAuthResult> {
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post(`${base}/auth/refresh`, {}, { withCredentials: true })
+      .then((response) => {
+        const data = response.data?.data as Partial<RefreshAuthResult> | undefined;
+        const newToken = data?.token;
+        if (!newToken || typeof newToken !== 'string') {
+          throw new Error('Không thể làm mới phiên đăng nhập');
+        }
+        setAccessToken(newToken);
+        return { token: newToken, user: data?.user };
+      })
+      .catch((refreshErr) => {
+        setAccessToken(null);
+        sessionStorage.removeItem('user_meta');
+        throw refreshErr;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+// Response interceptor: handle 401 with single-flight automatic refresh token rotation
 http.interceptors.response.use(
   (res) => res,
   async (err: unknown) => {
@@ -71,44 +93,16 @@ http.interceptors.response.use(
       !originalRequest.url?.includes('/auth/login') &&
       !originalRequest.url?.includes('/auth/register')
     ) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        })
-          .then((token) => {
-            if (originalRequest.headers) {
-              originalRequest.headers.Authorization = `Bearer ${token}`;
-            }
-            return http(originalRequest);
-          })
-          .catch((err) => Promise.reject(err));
-      }
-
       originalRequest._retry = true;
-      isRefreshing = true;
 
       try {
-        const response = await axios.post(
-          `${base}/auth/refresh`,
-          {},
-          { withCredentials: true }
-        );
-        const newToken = response.data?.data?.token;
-        if (newToken) {
-          setAccessToken(newToken);
-          processQueue(null, newToken);
-          if (originalRequest.headers) {
-            originalRequest.headers.Authorization = `Bearer ${newToken}`;
-          }
-          return http(originalRequest);
+        const refreshed = await refreshAccessToken();
+        if (originalRequest.headers) {
+          originalRequest.headers.Authorization = `Bearer ${refreshed.token}`;
         }
+        return http(originalRequest);
       } catch (refreshErr) {
-        processQueue(refreshErr, null);
-        setAccessToken(null);
-        sessionStorage.removeItem('user_meta');
         return Promise.reject(refreshErr);
-      } finally {
-        isRefreshing = false;
       }
     }
 
