@@ -15,20 +15,28 @@ const createAppointment = async (req, res) => {
 };
 
 const getMyUpcomingAppointments = async (req, res) => {
-  const result = await patientAppointmentService.getMyUpcomingAppointments(req.user, req.query);
+  const { items, pagination } = await patientAppointmentService.getMyUpcomingAppointments(
+    req.user,
+    { ...req.query, _withPagination: true },
+  );
   return sendSuccess(res, {
     statusCode: 200,
     message: 'Lấy danh sách lịch hẹn sắp tới thành công',
-    data: result,
+    data: items,
+    pagination,
   });
 };
 
 const getMyCompletedAppointments = async (req, res) => {
-  const result = await patientAppointmentService.getMyCompletedAppointments(req.user, req.query);
+  const { items, pagination } = await patientAppointmentService.getMyCompletedAppointments(
+    req.user,
+    { ...req.query, _withPagination: true },
+  );
   return sendSuccess(res, {
     statusCode: 200,
     message: 'Lấy danh sách lịch sử lịch hẹn thành công',
-    data: result,
+    data: items,
+    pagination,
   });
 };
 

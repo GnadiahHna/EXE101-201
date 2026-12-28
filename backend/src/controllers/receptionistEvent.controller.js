@@ -8,11 +8,15 @@ const { sendSuccess } = require('../utils/response');
  */
 const getEvents = async (req, res, next) => {
   try {
-    const events = await receptionistEventService.getReceptionEvents();
+    const { items, pagination } = await receptionistEventService.getReceptionEvents({
+      ...req.query,
+      withPagination: true,
+    });
     return sendSuccess(res, {
       statusCode: 200,
       message: 'Lấy danh sách sự kiện và người đăng ký thành công',
-      data: events,
+      data: items,
+      pagination,
     });
   } catch (error) {
     next(error);

@@ -10,6 +10,7 @@ const env = require('../config/env');
 const { ROLES, AUDIT_ACTIONS, ACTIVE_APPOINTMENT_STATUSES } = require('../constants/enums');
 const { recordAudit, buildAuditDiff, sanitizeSnapshot } = require('./audit.service');
 const { parsePositiveInt } = require('../utils/normalizers');
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 
 const SHIFT_TIMES = {
   MORNING: { startTime: '08:00', endTime: '12:00' },
@@ -236,7 +237,7 @@ const createShift = async (actor, payload, req) => {
 /**
  * Doctor-specific shift retrieval.
  */
-const getMyShifts = async (doctor, week, date) => {
+const getMyShifts = async (doctor, week, date, options = {}) => {
   const query = { doctorId: doctor.id };
   if (date !== undefined) {
     if (!validDate(date)) throw new ApiError(400, 'date must be a valid YYYY-MM-DD date');
@@ -250,9 +251,16 @@ const getMyShifts = async (doctor, week, date) => {
     query.date = { $gte: start, $lte: addDays(start, 6) };
   } else if (week !== undefined) throw new ApiError(400, 'week must be current or next');
   if (date !== undefined && week !== undefined) throw new ApiError(400, 'Use either date or week, not both');
-  return (await DoctorShift.find(query).sort({ date: 1, startTime: 1 }).lean()).map((shift) =>
-    serialize(shift, doctor),
-  );
+  const paging = parsePagination(options, { defaultLimit: 100, maxLimit: 100 });
+  const [shifts, total] = await Promise.all([
+    DoctorShift.find(query).sort({ date: 1, startTime: 1 }).skip(paging.skip).limit(paging.limit).lean(),
+    DoctorShift.countDocuments(query),
+  ]);
+  const items = shifts.map((shift) => serialize(shift, doctor));
+  if (options?.withPagination) {
+    return { items, pagination: buildPaginationMeta({ page: paging.page, limit: paging.limit, total }) };
+  }
+  return items;
 };
 
 /**
@@ -282,9 +290,32 @@ const getShiftsInWeek = async (startISO, endISO, options = {}) => {
   const query = {
     date: { $gte: startISO, $lte: endISO },
   };
+  const paging = parsePagination(options, { defaultLimit: 100, maxLimit: 100 });
 
-  const shifts = await DoctorShift.find(query).sort({ date: 1, startTime: 1 }).lean();
-  if (shifts.length === 0) return [];
+  if (options.specialtyId) {
+    const targetSpecId = parsePositiveInt(options.specialtyId, 'specialtyId');
+    const matchingDoctors = await User.find({
+      userType: ROLES.DOCTOR,
+      specialtyId: targetSpecId,
+    })
+      .select('id')
+      .lean();
+    const matchingDoctorIds = matchingDoctors.map((d) => d.id);
+    if (matchingDoctorIds.length === 0) {
+      const emptyPagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total: 0 });
+      return options?.withPagination ? { items: [], pagination: emptyPagination } : [];
+    }
+    query.doctorId = { $in: matchingDoctorIds };
+  }
+
+  const [shifts, total] = await Promise.all([
+    DoctorShift.find(query).sort({ date: 1, startTime: 1 }).skip(paging.skip).limit(paging.limit).lean(),
+    DoctorShift.countDocuments(query),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+  if (shifts.length === 0) {
+    return options?.withPagination ? { items: [], pagination } : [];
+  }
 
   // Batch-fetch doctors and specialties to avoid N+1 queries
   const doctorIds = [...new Set(shifts.map((s) => s.doctorId))];
@@ -304,7 +335,7 @@ const getShiftsInWeek = async (startISO, endISO, options = {}) => {
     ]),
   );
 
-  let results = shifts.map((shift) => {
+  const items = shifts.map((shift) => {
     const docInfo = doctorMap.get(shift.doctorId);
     const slots = Array.isArray(shift.slots) ? shift.slots : [];
     const availableSlots = slots.filter((s) => s.status === 'AVAILABLE').length;
@@ -328,12 +359,7 @@ const getShiftsInWeek = async (startISO, endISO, options = {}) => {
     };
   });
 
-  if (options.specialtyId) {
-    const targetSpecId = parsePositiveInt(options.specialtyId, 'specialtyId');
-    results = results.filter((r) => r.specialtyId === targetSpecId);
-  }
-
-  return results;
+  return options?.withPagination ? { items, pagination } : items;
 };
 
 /**
@@ -509,13 +535,21 @@ const getShiftDetailWithBookings = async (shiftId) => {
 /**
  * Fetch all shifts for a specific date (used by Receptionist & Admin).
  */
-const getAllShiftsByDate = async (dateParam) => {
+const getAllShiftsByDate = async (dateParam, options = {}) => {
   if (!validDate(dateParam)) {
     throw new ApiError(400, 'date must be a valid YYYY-MM-DD date');
   }
 
-  const shifts = await DoctorShift.find({ date: dateParam }).sort({ startTime: 1 }).lean();
-  if (shifts.length === 0) return [];
+  const filter = { date: dateParam };
+  const paging = parsePagination(options, { defaultLimit: 100, maxLimit: 100 });
+  const [shifts, total] = await Promise.all([
+    DoctorShift.find(filter).sort({ startTime: 1 }).skip(paging.skip).limit(paging.limit).lean(),
+    DoctorShift.countDocuments(filter),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+  if (shifts.length === 0) {
+    return options?.withPagination ? { items: [], pagination } : [];
+  }
 
   const doctorIds = [...new Set(shifts.map((s) => s.doctorId))];
   const doctors = await User.find({ id: { $in: doctorIds } }).lean();
@@ -533,7 +567,7 @@ const getAllShiftsByDate = async (dateParam) => {
     ]),
   );
 
-  return shifts.map((shift) => {
+  const items = shifts.map((shift) => {
     const docInfo = doctorMap.get(shift.doctorId);
     return {
       ...serialize(shift, { fullName: docInfo?.fullName }),
@@ -541,6 +575,7 @@ const getAllShiftsByDate = async (dateParam) => {
       specialtyName: docInfo?.specialtyName || '',
     };
   });
+  return options?.withPagination ? { items, pagination } : items;
 };
 
 /**

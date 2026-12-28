@@ -1,14 +1,20 @@
 const eventService = require('../services/event.service');
 const { sendSuccess } = require('../utils/response');
 
-const getAvailableEvents = async (_req, res) => {
-  const events = await eventService.getAvailableEvents();
-  return sendSuccess(res, { data: events });
+const getAvailableEvents = async (req, res) => {
+  const { items, pagination } = await eventService.getAvailableEvents({
+    ...req.query,
+    withPagination: true,
+  });
+  return sendSuccess(res, { data: items, pagination });
 };
 
-const getAllEvents = async (_req, res) => {
-  const events = await eventService.getAllEvents();
-  return sendSuccess(res, { data: events });
+const getAllEvents = async (req, res) => {
+  const { items, pagination } = await eventService.getAllEvents({
+    ...req.query,
+    withPagination: true,
+  });
+  return sendSuccess(res, { data: items, pagination });
 };
 
 const getEventById = async (req, res) => {
@@ -50,13 +56,19 @@ const registerEvent = async (req, res) => {
 };
 
 const getMyEvents = async (req, res) => {
-  const events = await eventService.getMyEvents(req.user);
-  return sendSuccess(res, { data: events });
+  const { items, pagination } = await eventService.getMyEvents(req.user, {
+    ...req.query,
+    withPagination: true,
+  });
+  return sendSuccess(res, { data: items, pagination });
 };
 
-const getReceptionEvents = async (_req, res) => {
-  const events = await eventService.getReceptionEvents();
-  return sendSuccess(res, { data: events });
+const getReceptionEvents = async (req, res) => {
+  const { items, pagination } = await eventService.getReceptionEvents({
+    ...req.query,
+    withPagination: true,
+  });
+  return sendSuccess(res, { data: items, pagination });
 };
 
 const confirmEventAttendance = async (req, res) => {

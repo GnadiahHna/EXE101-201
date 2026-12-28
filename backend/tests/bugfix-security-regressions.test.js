@@ -775,9 +775,21 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
 
     // (c) Current test process preloaded by hermetic.setup.js got its own isolated MONGO_URI matching this file
     const expectedSelfDb = deriveIsolatedTestDbName(__filename);
+    const mongoUriBase = String(process.env.MONGO_URI || '').split('?')[0];
     assert.ok(
-      String(process.env.MONGO_URI || '').endsWith(`/${expectedSelfDb}`),
-      `Expected process.env.MONGO_URI to end with /${expectedSelfDb}, got ${process.env.MONGO_URI}`,
+      mongoUriBase.endsWith(`/${expectedSelfDb}`),
+      `Expected process.env.MONGO_URI path to end with /${expectedSelfDb}, got ${process.env.MONGO_URI}`,
+    );
+
+    // (d) Replica set query parameters (e.g., ?replicaSet=rs0 in CI) are preserved after DB isolation
+    const envReplica = {
+      MONGO_URI: 'mongodb://127.0.0.1:27017/clinic_ci_test?replicaSet=rs0',
+    };
+    const resReplica = applyIsolatedTestDbEnv(path.join(__dirname, 'replica-sample.test.js'), envReplica);
+    assert.ok(resReplica);
+    assert.equal(
+      envReplica.MONGO_URI,
+      `mongodb://127.0.0.1:27017/${resReplica.dbName}?replicaSet=rs0`,
     );
   });
 });

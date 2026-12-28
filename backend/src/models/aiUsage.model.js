@@ -6,7 +6,6 @@ const aiUsageSchema = new mongoose.Schema(
       type: String, // format: "purpose:YYYY-MM-DD" (app) or "<namespace>:<purpose>:YYYY-MM-DD"
       required: true,
       unique: true,
-      index: true,
     },
     namespace: {
       type: String, // 'app' | 'eval' | ...

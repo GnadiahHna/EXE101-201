@@ -15,6 +15,7 @@ const { parsePositiveInt } = require('../utils/normalizers');
 const { recordAudit } = require('./audit.service');
 const { clock } = require('./clock.service');
 const { configService } = require('../config/config.service');
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 
 /**
  * Sanitize plain text để loại bỏ hoàn toàn các thẻ HTML, script, style nhằm chống XSS.
@@ -477,31 +478,53 @@ class FeedbackService {
       if (Number.isInteger(r) && r >= 1 && r <= 5) filter.rating = r;
     }
 
-    const feedbacks = await Feedback.find(filter).sort({ createdAt: -1 });
-    if (feedbacks.length === 0) return [];
+    const paging = parsePagination(query, { defaultLimit: 50, maxLimit: 100 });
+    const [feedbacks, total] = await Promise.all([
+      Feedback.find(filter).sort({ createdAt: -1 }).skip(paging.skip).limit(paging.limit).lean(),
+      Feedback.countDocuments(filter),
+    ]);
+    const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+    if (feedbacks.length === 0) {
+      return query?.withPagination ? { items: [], pagination } : [];
+    }
 
     const userIds = [...new Set(feedbacks.map((f) => f.userId).filter(Boolean))];
-    const users = await User.find({ id: { $in: userIds } }).select('id fullName email').lean();
+    const users = userIds.length > 0
+      ? await User.find({ id: { $in: userIds } }).select('id fullName email').lean()
+      : [];
     const userMap = new Map(users.map((u) => [u.id, u]));
 
-    return feedbacks.map((f) => serializeFeedback(f, userMap.get(f.userId), viewer, false));
+    const items = feedbacks.map((f) => serializeFeedback(f, userMap.get(f.userId), viewer, false));
+    return query?.withPagination ? { items, pagination } : items;
   }
 
   async getFeedbackStats() {
-    const feedbacks = await Feedback.find({
-      status: FEEDBACK_STATUSES.APPROVED,
-      deletedAt: null,
-    }).select('rating').lean();
+    const aggregates = await Feedback.aggregate([
+      {
+        $match: {
+          status: FEEDBACK_STATUSES.APPROVED,
+          deletedAt: null,
+        },
+      },
+      {
+        $group: {
+          _id: '$rating',
+          count: { $sum: 1 },
+        },
+      },
+    ]);
 
-    const totalFeedbacks = feedbacks.length;
     const starCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let totalFeedbacks = 0;
     let sum = 0;
 
-    for (const f of feedbacks) {
-      const r = f.rating;
-      if (r >= 1 && r <= 5) {
-        starCounts[r] = (starCounts[r] || 0) + 1;
-        sum += r;
+    for (const row of aggregates) {
+      const r = Number(row._id);
+      const count = Number(row.count) || 0;
+      if (r >= 1 && r <= 5 && count > 0) {
+        starCounts[r] = count;
+        totalFeedbacks += count;
+        sum += r * count;
       }
     }
 
@@ -532,8 +555,15 @@ class FeedbackService {
       query.category = filters.category.trim();
     }
 
-    const feedbacks = await Feedback.find(query).sort({ createdAt: -1 });
-    if (feedbacks.length === 0) return [];
+    const paging = parsePagination(filters, { defaultLimit: 50, maxLimit: 100 });
+    const [feedbacks, total] = await Promise.all([
+      Feedback.find(query).sort({ createdAt: -1 }).skip(paging.skip).limit(paging.limit).lean(),
+      Feedback.countDocuments(query),
+    ]);
+    const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
+    if (feedbacks.length === 0) {
+      return filters?.withPagination ? { items: [], pagination } : [];
+    }
 
     const userIds = new Set();
     for (const item of feedbacks) {
@@ -542,10 +572,12 @@ class FeedbackService {
       if (item.moderatedBy) userIds.add(item.moderatedBy);
     }
 
-    const users = await User.find({ id: { $in: [...userIds] } }).select('id fullName email').lean();
+    const users = userIds.size > 0
+      ? await User.find({ id: { $in: [...userIds] } }).select('id fullName email').lean()
+      : [];
     const userMap = new Map(users.map((u) => [u.id, u]));
 
-    return feedbacks.map((f) => {
+    const items = feedbacks.map((f) => {
       const item = serializeFeedback(f, userMap.get(f.userId), null, true);
       if (f.adminRespondedBy) {
         item.adminRespondedByName = userMap.get(f.adminRespondedBy)?.fullName || null;
@@ -555,6 +587,7 @@ class FeedbackService {
       }
       return item;
     });
+    return filters?.withPagination ? { items, pagination } : items;
   }
 
   async getFeedbackDetailForAdmin(idParam) {

@@ -5,66 +5,84 @@ const userService = require('../services/user.service');
 const auditService = require('../services/audit.service');
 
 const listUsers = async (req, res) => {
-  const users = await userService.listUsers({
+  const { items, pagination } = await userService.listUsers({
     actor: req.user,
     role: req.query.role || null,
     includeDisabled: false,
     keyword: req.query.search || req.query.keyword || null,
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
   });
-  return sendSuccess(res, { data: users });
+  return sendSuccess(res, { data: items, pagination });
 };
 
 const listAllIncludingDisabled = async (req, res) => {
-  const users = await userService.listUsers({
+  const { items, pagination } = await userService.listUsers({
     actor: req.user,
     role: req.query.role || null,
     includeDisabled: true,
     keyword: req.query.search || req.query.keyword || null,
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
   });
-  return sendSuccess(res, { data: users });
+  return sendSuccess(res, { data: items, pagination });
 };
 
 const listDisabledUsers = async (req, res) => {
-  const users = await userService.listUsers({
+  const { items, pagination } = await userService.listUsers({
     actor: req.user,
     role: req.query.role || null,
     onlyDisabled: true,
     keyword: req.query.search || req.query.keyword || null,
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
   });
-  return sendSuccess(res, { data: users });
+  return sendSuccess(res, { data: items, pagination });
 };
 
 const listPatients = async (req, res) => {
-  const patients = await userService.listUsers({
+  const { items, pagination } = await userService.listUsers({
     actor: req.user,
     role: ROLES.PATIENT,
     includeDisabled: false,
     keyword: req.query.search || req.query.keyword || null,
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
   });
-  return sendSuccess(res, { data: patients });
+  return sendSuccess(res, { data: items, pagination });
 };
 
-const listReceptionists = async (_req, res) => {
-  const receptionists = await userService.listUsers({
+const listReceptionists = async (req, res) => {
+  const { items, pagination } = await userService.listUsers({
     role: ROLES.RECEPTIONIST,
     includeDisabled: false,
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
   });
-  return sendSuccess(res, { data: receptionists });
+  return sendSuccess(res, { data: items, pagination });
 };
 
 const listDoctors = async (req, res) => {
-  const doctors = await userService.listUsers({
+  const { items: doctors, pagination } = await userService.listUsers({
     actor: req.user,
     role: ROLES.DOCTOR,
     includeDisabled: false,
     keyword: req.query.search || req.query.keyword || null,
+    page: req.query.page,
+    limit: req.query.limit,
+    withPagination: true,
   });
   // If request is from unauthenticated guest, sanitize to public doctor DTO
   if (!req.user || (req.user.userType !== ROLES.ADMIN && req.user.userType !== ROLES.RECEPTIONIST)) {
     const { toPublicDoctor } = require('../utils/doctorDto');
-    return sendSuccess(res, { data: doctors.map((d) => toPublicDoctor(d)) });
+    return sendSuccess(res, { data: doctors.map((d) => toPublicDoctor(d)), pagination });
   }
-  return sendSuccess(res, { data: doctors });
+  return sendSuccess(res, { data: doctors, pagination });
 };
 
 const getUserDetail = async (req, res) => {

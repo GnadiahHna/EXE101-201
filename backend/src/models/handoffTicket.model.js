@@ -17,7 +17,6 @@ const handoffTicketSchema = new mongoose.Schema(
       type: String,
       required: true,
       unique: true,
-      index: true,
     },
     patientId: {
       type: Number,

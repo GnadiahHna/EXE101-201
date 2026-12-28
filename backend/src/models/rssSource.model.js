@@ -16,7 +16,6 @@ const rssSourceSchema = new mongoose.Schema(
       unique: true,
       trim: true,
       maxlength: 500,
-      index: true,
     },
     category: {
       type: String,

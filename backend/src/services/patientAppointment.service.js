@@ -19,6 +19,7 @@ const { clock } = require('./clock.service');
 const env = require('../config/env');
 const emailService = require('./email.service');
 const { formatDoctorDisplayName } = require('../utils/chatText');
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 
 const getTodayString = () => {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -845,15 +846,23 @@ async function getMyUpcomingAppointments(user, query = {}) {
     upcomingStatuses.push(APPOINTMENT_STATUSES.CANCELLED);
   }
 
-  const appointments = await Appointment.find({
+  const filter = {
     patientId: user.id,
     status: { $in: upcomingStatuses },
-  })
-    .sort({ appointmentDate: 1, appointmentTime: 1, id: 1 })
-    .lean();
+  };
+  const paging = parsePagination(query, { defaultLimit: 100, maxLimit: 100 });
+  const [appointments, total] = await Promise.all([
+    Appointment.find(filter)
+      .sort({ appointmentDate: 1, appointmentTime: 1, id: 1 })
+      .skip(paging.skip)
+      .limit(paging.limit)
+      .lean(),
+    Appointment.countDocuments(filter),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
 
   if (!appointments.length) {
-    return [];
+    return query?._withPagination ? { items: [], pagination } : [];
   }
 
   const doctorIds = [...new Set(appointments.map((a) => a.doctorId))];
@@ -872,9 +881,10 @@ async function getMyUpcomingAppointments(user, query = {}) {
   const specialtyMap = new Map(specialties.map((s) => [s.id, s.name]));
   const shiftMap = new Map(shifts.map((s) => [s.id, s]));
 
-  return appointments.map((a) =>
+  const items = appointments.map((a) =>
     serializePatientAppointment(a, doctorMap, specialtyMap, [], shiftMap),
   );
+  return query?._withPagination ? { items, pagination } : items;
 }
 
 /**
@@ -902,12 +912,19 @@ async function getMyCompletedAppointments(user, query = {}) {
     if (to) filter.appointmentDate.$lte = String(to).trim();
   }
 
-  const appointments = await Appointment.find(filter)
-    .sort({ appointmentDate: -1, appointmentTime: -1, id: -1 })
-    .lean();
+  const paging = parsePagination(query, { defaultLimit: 100, maxLimit: 100 });
+  const [appointments, total] = await Promise.all([
+    Appointment.find(filter)
+      .sort({ appointmentDate: -1, appointmentTime: -1, id: -1 })
+      .skip(paging.skip)
+      .limit(paging.limit)
+      .lean(),
+    Appointment.countDocuments(filter),
+  ]);
+  const pagination = buildPaginationMeta({ page: paging.page, limit: paging.limit, total });
 
   if (!appointments.length) {
-    return [];
+    return query?._withPagination ? { items: [], pagination } : [];
   }
 
   const doctorIds = [...new Set(appointments.map((a) => a.doctorId))];
@@ -926,9 +943,10 @@ async function getMyCompletedAppointments(user, query = {}) {
   const specialtyMap = new Map(specialties.map((s) => [s.id, s.name]));
   const shiftMap = new Map(shifts.map((s) => [s.id, s]));
 
-  return appointments.map((a) =>
+  const items = appointments.map((a) =>
     serializePatientAppointment(a, doctorMap, specialtyMap, [], shiftMap),
   );
+  return query?._withPagination ? { items, pagination } : items;
 }
 
 /**

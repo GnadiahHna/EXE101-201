@@ -3,8 +3,11 @@ const { sendSuccess } = require('../utils/response');
 
 const getPublicFeedbacks = async (req, res, next) => {
   try {
-    const feedbacks = await feedbackService.getPublicFeedbacks(req.query, req.user);
-    return sendSuccess(res, { data: feedbacks });
+    const { items, pagination } = await feedbackService.getPublicFeedbacks(
+      { ...req.query, withPagination: true },
+      req.user,
+    );
+    return sendSuccess(res, { data: items, pagination });
   } catch (err) {
     return next(err);
   }
@@ -85,8 +88,11 @@ const deleteFeedback = async (req, res, next) => {
 
 const getAllFeedbacksForAdmin = async (req, res, next) => {
   try {
-    const feedbacks = await feedbackService.getAllFeedbacksForAdmin(req.query);
-    return sendSuccess(res, { data: feedbacks });
+    const { items, pagination } = await feedbackService.getAllFeedbacksForAdmin({
+      ...req.query,
+      withPagination: true,
+    });
+    return sendSuccess(res, { data: items, pagination });
   } catch (err) {
     return next(err);
   }

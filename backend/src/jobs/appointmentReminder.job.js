@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const { Appointment, User, DoctorShift } = require('../models');
+const { Appointment, User } = require('../models');
 const { APPOINTMENT_STATUSES } = require('../constants/enums');
 const env = require('../config/env');
 const { clock } = require('../services/clock.service');
@@ -9,6 +9,8 @@ const { parseClinicDateTimeToUtc } = require('../utils/timezone');
 
 const JOB_LOCK_NAME = 'appointment_reminder_job';
 const LOCK_TTL_MS = 120000; // 2 minutes
+const BATCH_SIZE = 100;
+const MAX_BATCHES_PER_RUN = 10;
 
 let reminderInterval = null;
 let currentExecution = null;
@@ -45,31 +47,57 @@ async function runReminderScan() {
     const now = clock.now();
     const tz = env.clinicTimeZone || 'Asia/Ho_Chi_Minh';
 
-    // Find CONFIRMED appointments in the next 48 hours
+    // Find CONFIRMED appointments in a bounded window covering T-24h / T-2h + timezone drift
     const todayStr = now.toISOString().slice(0, 10);
-    const appointments = await Appointment.find({
-      status: APPOINTMENT_STATUSES.CONFIRMED,
-      appointmentDate: { $gte: todayStr },
-    }).lean();
+    const maxDateStr = new Date(now.getTime() + 3 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    let lastId = 0;
 
-    for (const appt of appointments) {
-      if (!appt.appointmentDate || !appt.appointmentTime) continue;
+    for (let batchIdx = 0; batchIdx < MAX_BATCHES_PER_RUN; batchIdx += 1) {
+      const query = {
+        status: APPOINTMENT_STATUSES.CONFIRMED,
+        appointmentDate: { $gte: todayStr, $lte: maxDateStr },
+      };
+      if (lastId > 0) query.id = { $gt: lastId };
 
-      const apptTimeUtc = parseClinicDateTimeToUtc(appt.appointmentDate, appt.appointmentTime, tz);
-      const hoursUntil = (apptTimeUtc.getTime() - now.getTime()) / (3600 * 1000);
+      const appointments = await Appointment.find(query)
+        .sort({ id: 1 })
+        .limit(BATCH_SIZE)
+        .lean();
 
-      // Check T-24h milestone (e.g. between 22h and 26h away)
-      const sentReminders = Array.isArray(appt.remindersSent) ? appt.remindersSent : [];
-      const hasSent24h = sentReminders.some((r) => r.type === 'T-24H');
-      const hasSent2h = sentReminders.some((r) => r.type === 'T-2H');
+      if (appointments.length === 0) break;
+      lastId = appointments[appointments.length - 1].id || lastId;
 
-      if (hoursUntil <= 26 && hoursUntil >= 20 && !hasSent24h) {
-        // Send T-24H reminder
-        await sendReminder(appt, 'T-24H');
-      } else if (hoursUntil <= 3 && hoursUntil >= 1 && !hasSent2h) {
-        // Send T-2H reminder
-        await sendReminder(appt, 'T-2H');
+      const dueItems = [];
+      for (const appt of appointments) {
+        if (!appt.appointmentDate || !appt.appointmentTime) continue;
+
+        const apptTimeUtc = parseClinicDateTimeToUtc(appt.appointmentDate, appt.appointmentTime, tz);
+        const hoursUntil = (apptTimeUtc.getTime() - now.getTime()) / (3600 * 1000);
+
+        const sentReminders = Array.isArray(appt.remindersSent) ? appt.remindersSent : [];
+        const hasSent24h = sentReminders.some((r) => r.type === 'T-24H');
+        const hasSent2h = sentReminders.some((r) => r.type === 'T-2H');
+
+        if (hoursUntil <= 26 && hoursUntil >= 20 && !hasSent24h) {
+          dueItems.push({ appt, reminderType: 'T-24H' });
+        } else if (hoursUntil <= 3 && hoursUntil >= 1 && !hasSent2h) {
+          dueItems.push({ appt, reminderType: 'T-2H' });
+        }
       }
+
+      if (dueItems.length > 0) {
+        const patientIds = [...new Set(dueItems.map((d) => d.appt.patientId).filter(Boolean))];
+        const patients = patientIds.length > 0
+          ? await User.find({ id: { $in: patientIds } }).select('id email fullName').lean()
+          : [];
+        const patientMap = new Map(patients.map((p) => [p.id, p]));
+
+        for (const { appt, reminderType } of dueItems) {
+          await sendReminder(appt, reminderType, patientMap.get(appt.patientId) || null);
+        }
+      }
+
+      if (appointments.length < BATCH_SIZE) break;
     }
   } catch (err) {
     console.warn('[appointmentReminder.job] Run error:', err.message);
@@ -81,8 +109,8 @@ async function runReminderScan() {
 /**
  * Send milestone reminder and atomically record in remindersSent[] to guarantee idempotency.
  */
-async function sendReminder(appt, reminderType) {
-  const patient = await User.findOne({ id: appt.patientId }).select('id email fullName').lean();
+async function sendReminder(appt, reminderType, preloadedPatient = null) {
+  const patient = preloadedPatient || await User.findOne({ id: appt.patientId }).select('id email fullName').lean();
   if (!patient) return;
 
   const confirmToken = generateReminderActionToken(appt, 'CONFIRM');

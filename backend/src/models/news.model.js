@@ -20,7 +20,6 @@ const newsSchema = new mongoose.Schema(
       unique: true,
       trim: true,
       maxlength: 1000,
-      index: true,
     },
     summary: {
       type: String,

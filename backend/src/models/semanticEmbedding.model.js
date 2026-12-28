@@ -6,7 +6,6 @@ const semanticEmbeddingSchema = new mongoose.Schema(
       type: String,
       required: true,
       unique: true,
-      index: true,
     },
     sourceType: {
       type: String,

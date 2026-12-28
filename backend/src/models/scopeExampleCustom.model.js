@@ -6,7 +6,6 @@ const scopeExampleCustomSchema = new mongoose.Schema(
       type: Number,
       required: true,
       unique: true,
-      index: true,
     },
     text: {
       type: String,
