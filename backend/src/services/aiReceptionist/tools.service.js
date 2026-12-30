@@ -14,8 +14,17 @@ const handoffService = require('./handoff.service');
 const sessionService = require('./session.service');
 const { FINAL_ANSWER_FUNCTION_DECLARATION } = require('./finalAnswer.service');
 
-// Per-tool in-memory sliding window limiter (15 calls / 60s per session+tool)
+// Per-tool in-memory sliding window limiter (15 calls / 60s per session+tool, bounded to prevent memory exhaustion)
 const toolHits = new Map();
+const MAX_TOOL_HIT_ENTRIES = 5000;
+const toolHitsSweep = setInterval(() => {
+  const nowMs = Date.now();
+  for (const [k, v] of toolHits.entries()) {
+    if (nowMs > v.resetAt) toolHits.delete(k);
+  }
+}, 60000);
+if (typeof toolHitsSweep.unref === 'function') toolHitsSweep.unref();
+
 function checkPerToolRateLimit(sessionId, toolName, maxPerMin = 15) {
   const key = `${sessionId || 'anon'}:${toolName}`;
   const nowMs = Date.now();
@@ -25,6 +34,10 @@ function checkPerToolRateLimit(sessionId, toolName, maxPerMin = 15) {
     entry.resetAt = nowMs + 60000;
   } else {
     entry.count += 1;
+  }
+  if (!toolHits.has(key) && toolHits.size >= MAX_TOOL_HIT_ENTRIES) {
+    const oldestKey = toolHits.keys().next().value;
+    if (oldestKey !== undefined) toolHits.delete(oldestKey);
   }
   toolHits.set(key, entry);
   return entry.count <= maxPerMin;

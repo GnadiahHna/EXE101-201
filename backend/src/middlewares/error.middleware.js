@@ -3,17 +3,23 @@ const multer = require('multer');
 const ApiError = require('../utils/ApiError');
 const env = require('../config/env');
 
+const SAFE_TRACE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
 /**
  * Generate or retrieve trace ID for request correlation.
+ * Strictly validates caller-supplied header to prevent CRLF / log injection.
  * @param {import('express').Request} req
  * @returns {string}
  */
 function getTraceId(req) {
   if (req?.traceId) return req.traceId;
   const headerTrace = req?.headers?.['x-request-id'] || req?.headers?.['x-trace-id'];
-  if (typeof headerTrace === 'string' && headerTrace.trim()) {
-    req.traceId = headerTrace.trim();
-    return req.traceId;
+  if (typeof headerTrace === 'string') {
+    const candidate = headerTrace.trim();
+    if (SAFE_TRACE_ID_RE.test(candidate)) {
+      req.traceId = candidate;
+      return req.traceId;
+    }
   }
   req.traceId = `req-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   return req.traceId;

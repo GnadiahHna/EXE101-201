@@ -47,6 +47,14 @@ function generateReminderActionToken(appointment, action) {
   );
 }
 
+function verifyReminderActionToken(token) {
+  const decoded = jwt.verify(token, getReminderTokenSecret());
+  if (decoded?.typ !== 'reminder_action') {
+    throw new Error('Invalid reminder action token type');
+  }
+  return decoded;
+}
+
 /**
  * Run reminder scan once.
  */
@@ -192,5 +200,6 @@ module.exports = {
   stopReminderJob,
   runReminderScan,
   generateReminderActionToken,
+  verifyReminderActionToken,
 };
 
