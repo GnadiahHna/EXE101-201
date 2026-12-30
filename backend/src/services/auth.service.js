@@ -60,13 +60,19 @@ async function login({ email, password }, req = null) {
   const passwordValid = await bcrypt.compare(password, user.password);
 
   if (!passwordValid) {
-    user.failedLoginCount = (user.failedLoginCount || 0) + 1;
+    // Atomic increment prevents lost-update lockout bypass under concurrent login bursts
+    const updatedUser = await User.findOneAndUpdate(
+      { id: user.id },
+      { $inc: { failedLoginCount: 1 } },
+      { returnDocument: 'after' },
+    );
+    const failedCount = updatedUser?.failedLoginCount ?? (user.failedLoginCount || 0) + 1;
     let locked = false;
-    if (user.failedLoginCount >= MAX_FAILED_ATTEMPTS) {
-      user.lockUntil = new Date(Date.now() + getLockoutDurationMs(user.failedLoginCount));
+    if (failedCount >= MAX_FAILED_ATTEMPTS) {
+      const lockUntil = new Date(Date.now() + getLockoutDurationMs(failedCount));
+      await User.updateOne({ id: user.id }, { $set: { lockUntil } });
       locked = true;
     }
-    await user.save();
 
     await recordAudit({
       actor: user,
@@ -74,18 +80,18 @@ async function login({ email, password }, req = null) {
       targetType: 'User',
       targetId: user.id,
       reason: locked
-        ? `Tài khoản bị khóa tự động sau ${user.failedLoginCount} lần đăng nhập sai`
-        : `Đăng nhập thất bại lần ${user.failedLoginCount}`,
+        ? `Tài khoản bị khóa tự động sau ${failedCount} lần đăng nhập sai`
+        : `Đăng nhập thất bại lần ${failedCount}`,
       req,
     });
 
     if (locked) {
-      const minutes = Math.ceil(getLockoutDurationMs(user.failedLoginCount) / 60000);
-      throw new ApiError(403, `Tài khoản đã bị tạm khóa ${minutes} phút do nhập sai mật khẩu ${user.failedLoginCount}/${MAX_FAILED_ATTEMPTS} lần`);
+      const minutes = Math.ceil(getLockoutDurationMs(failedCount) / 60000);
+      throw new ApiError(403, `Tài khoản đã bị tạm khóa ${minutes} phút do nhập sai mật khẩu quá nhiều lần`);
     }
 
-    const remaining = MAX_FAILED_ATTEMPTS - user.failedLoginCount;
-    throw new ApiError(401, `Email hoặc mật khẩu không chính xác\n(bạn còn ${remaining}/${MAX_FAILED_ATTEMPTS} lần thử)`);
+    // Uniform 401 message prevents account-existence & attempt-count enumeration oracle
+    throw new ApiError(401, 'Email hoặc mật khẩu không chính xác');
   }
 
   // Login successful -> reset lockout counters
@@ -371,41 +377,56 @@ async function refreshAccessToken(rawRefreshToken, req = null) {
   }
 
   const tokenHash = hashToken(rawRefreshToken);
-  const tokenDoc = await RefreshToken.findOne({ tokenHash });
+  const now = new Date();
+  const newRawToken = crypto.randomBytes(32).toString('hex');
+  const newHash = hashToken(newRawToken);
+
+  // Atomic rotation: consume unrevoked, unexpired refresh token in a single conditional update
+  const tokenDoc = await RefreshToken.findOneAndUpdate(
+    {
+      tokenHash,
+      revokedAt: null,
+      expiresAt: { $gt: now },
+    },
+    {
+      $set: {
+        revokedAt: now,
+        replacedByTokenHash: newHash,
+      },
+    },
+    { returnDocument: 'after' },
+  );
 
   if (!tokenDoc) {
-    throw new ApiError(401, 'Refresh token không hợp lệ', 'INVALID_REFRESH_TOKEN');
-  }
+    const existing = await RefreshToken.findOne({ tokenHash }).lean();
+    if (!existing) {
+      throw new ApiError(401, 'Refresh token không hợp lệ', 'INVALID_REFRESH_TOKEN');
+    }
 
-  // Token reuse detection! Token already revoked -> Compromise detected -> Revoke entire token family
-  if (tokenDoc.revokedAt) {
-    console.warn(`[Security Alert] Refresh token reuse detected for user ${tokenDoc.userId}, family ${tokenDoc.familyId}! Revoking family.`);
-    await RefreshToken.updateMany(
-      { familyId: tokenDoc.familyId, revokedAt: null },
-      { $set: { revokedAt: new Date() } }
-    );
-    throw new ApiError(401, 'Phát hiện token bị dùng lại trái phép. Toàn bộ phiên đăng nhập đã bị hủy để đảm bảo an toàn.', 'TOKEN_REUSE_DETECTED');
-  }
+    // Token reuse detection! Token already revoked -> Compromise detected -> Revoke entire token family
+    if (existing.revokedAt) {
+      console.warn(`[Security Alert] Refresh token reuse detected for user ${existing.userId}, family ${existing.familyId}! Revoking family.`);
+      await RefreshToken.updateMany(
+        { familyId: existing.familyId, revokedAt: null },
+        { $set: { revokedAt: new Date() } }
+      );
+      throw new ApiError(401, 'Phát hiện token bị dùng lại trái phép. Toàn bộ phiên đăng nhập đã bị hủy để đảm bảo an toàn.', 'TOKEN_REUSE_DETECTED');
+    }
 
-  // Check expiration
-  if (new Date() > new Date(tokenDoc.expiresAt)) {
     throw new ApiError(401, 'Refresh token đã hết hạn, vui lòng đăng nhập lại', 'REFRESH_TOKEN_EXPIRED');
   }
 
   const user = await User.findOne({ id: tokenDoc.userId });
   if (!user || !user.isEnable) {
+    await RefreshToken.updateMany(
+      { familyId: tokenDoc.familyId, revokedAt: null },
+      { $set: { revokedAt: new Date() } }
+    );
     throw new ApiError(403, 'Tài khoản không tồn tại hoặc đã bị khóa', 'ACCOUNT_LOCKED');
   }
 
-  // Rotate: revoke current token and issue replacement token in the same family
-  const newRawToken = crypto.randomBytes(32).toString('hex');
-  const newHash = hashToken(newRawToken);
   const expiresInDays = env.refreshTokenExpiresInDays || 7;
   const newExpiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000);
-
-  tokenDoc.revokedAt = new Date();
-  tokenDoc.replacedByTokenHash = newHash;
-  await tokenDoc.save();
 
   await RefreshToken.create({
     userId: user.id,

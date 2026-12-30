@@ -16,7 +16,11 @@ export default function OAuth2Callback() {
       try {
         const searchParams = new URLSearchParams(window.location.search);
         const code = searchParams.get('code');
-        const legacyToken = searchParams.get('token');
+
+        // Immediately strip query string from browser history/URL bar
+        if (window.location.search) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
 
         if (code) {
           // Exchange single-use code for access token & set refresh cookie
@@ -44,11 +48,6 @@ export default function OAuth2Callback() {
             navigate(target, { replace: true });
             return;
           }
-        } else if (legacyToken) {
-          // Fallback legacy token
-          login({ id: '0', userType: 'Patient' }, legacyToken);
-          navigate('/ai-assistant', { replace: true });
-          return;
         }
 
         navigate('/login?error=' + encodeURIComponent('Không nhận được mã xác thực từ máy chủ.'), { replace: true });

@@ -115,5 +115,33 @@ describe('Security Config Validation (Fail-Fast)', () => {
     const res = validateConfig(validEnv);
     assert.equal(res, true);
   });
+
+  it('Production boot fails if STRICT_PASSWORD_POLICY is explicitly disabled', () => {
+    const invalidEnv = {
+      NODE_ENV: 'production',
+      JWT_SECRET: 'super_secure_production_jwt_secret_key_1234567890',
+      VNP_TMN_CODE: 'TMNCODE_PROD',
+      VNP_HASH_SECRET: 'HASHSECRET_PROD_123456',
+      VNP_RETURN_URL: 'https://clinic.example.com/payment/return',
+      VNP_IPN_URL: 'https://api.clinic.example.com/api/payment/vnpay-ipn',
+      ADMIN_BOOTSTRAP_REQUIRE_SECRET: 'true',
+      ADMIN_BOOTSTRAP_SECRET: 'super_admin_secret_bootstrap',
+      CORS_ORIGINS: 'https://clinic.example.com',
+      SMTP_HOST: 'smtp.sendgrid.net',
+      SMTP_USER: 'apikey',
+      SMTP_PASS: 'SG.123456',
+      STRICT_PASSWORD_POLICY: 'false',
+    };
+
+    const origExit = process.exit;
+    process.exit = (code) => {
+      throw new Error(`EXIT_${code}`);
+    };
+    try {
+      assert.throws(() => validateConfig(invalidEnv), /EXIT_1/);
+    } finally {
+      process.exit = origExit;
+    }
+  });
 });
 

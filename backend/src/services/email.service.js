@@ -391,6 +391,16 @@ async function sendAppointmentConfirmationEmail({
   return { success: true, mode: 'mock' };
 }
 
+function redactUrlTokenForLog(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return '[REDACTED]';
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}?[REDACTED]`;
+  } catch {
+    return '[REDACTED]';
+  }
+}
+
 /**
  * Send Password Reset Link Email for Forgot Password flow
  */
@@ -468,19 +478,21 @@ async function sendPasswordResetEmail({ to, fullName, resetUrl }) {
         html,
         headers: buildMailHeaders(),
       });
-      console.log(`[EmailService] Password reset email sent via SMTP to ${to} (MessageId: ${info.messageId})`);
+      console.log(`[EmailService] Password reset email sent via SMTP (MessageId: ${info.messageId})`);
       return { success: true, mode: 'smtp', messageId: info.messageId };
     } catch (err) {
       console.error(`[EmailService] Failed to send password reset email via SMTP:`, err.message);
+      if (env.isProduction) {
+        throw err;
+      }
     }
   }
 
-  // Fallback Dev / Mock logger
+  // Fallback Dev / Mock logger (never log raw password reset token!)
   console.log('\n=================== [EMAIL SERVICE - PASSWORD RESET] ===================');
-  console.log(`To: ${to}`);
   console.log(`Subject: ${subject}`);
-  console.log(`Reset URL: ${resetUrl}`);
-  console.log('Status: Rendered and dispatched successfully (Mock/Dev Mode)');
+  console.log(`Reset URL: ${redactUrlTokenForLog(resetUrl)}`);
+  console.log('Status: Rendered and dispatched in Mock/Dev Mode (token redacted from logs)');
   console.log('========================================================================\n');
 
   return { success: true, mode: 'mock' };
@@ -563,19 +575,21 @@ async function sendEmailVerificationEmail({ to, fullName, verifyUrl }) {
         html,
         headers: buildMailHeaders(),
       });
-      console.log(`[EmailService] Email verification sent via SMTP to ${to} (MessageId: ${info.messageId})`);
+      console.log(`[EmailService] Email verification sent via SMTP (MessageId: ${info.messageId})`);
       return { success: true, mode: 'smtp', messageId: info.messageId };
     } catch (err) {
       console.error(`[EmailService] Failed to send email verification via SMTP:`, err.message);
+      if (env.isProduction) {
+        throw err;
+      }
     }
   }
 
-  // Fallback Dev / Mock logger
+  // Fallback Dev / Mock logger (never log raw verification token!)
   console.log('\n=================== [EMAIL SERVICE - EMAIL VERIFICATION] ===================');
-  console.log(`To: ${to}`);
   console.log(`Subject: ${subject}`);
-  console.log(`Verify URL: ${verifyUrl}`);
-  console.log('Status: Rendered and dispatched successfully (Mock/Dev Mode)');
+  console.log(`Verify URL: ${redactUrlTokenForLog(verifyUrl)}`);
+  console.log('Status: Rendered and dispatched in Mock/Dev Mode (token redacted from logs)');
   console.log('============================================================================\n');
 
   return { success: true, mode: 'mock' };

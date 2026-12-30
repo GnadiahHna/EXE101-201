@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { Appointment, User } = require('../models');
 const { APPOINTMENT_STATUSES } = require('../constants/enums');
@@ -22,16 +23,26 @@ let currentExecution = null;
  * @param {string} action - 'CONFIRM' | 'CANCEL'
  * @returns {string} Signed token
  */
+function getReminderTokenSecret() {
+  if (!env.jwtSecret) {
+    throw new Error('JWT_SECRET must be configured to sign reminder action tokens');
+  }
+  return crypto
+    .createHmac('sha256', env.jwtSecret)
+    .update('clinic_reminder_action_token_v1')
+    .digest('hex');
+}
+
 function generateReminderActionToken(appointment, action) {
-  const secret = env.jwtSecret || 'reminder_token_secret_fallback_min_32_characters';
   return jwt.sign(
     {
+      typ: 'reminder_action',
       appointmentId: appointment.id,
       appointmentNo: appointment.appointmentNo,
       patientId: appointment.patientId,
       action,
     },
-    secret,
+    getReminderTokenSecret(),
     { expiresIn: '48h' },
   );
 }
@@ -114,13 +125,6 @@ async function sendReminder(appt, reminderType, preloadedPatient = null) {
   const patient = preloadedPatient || await User.findOne({ id: appt.patientId }).select('id email fullName').lean();
   if (!patient) return;
 
-  const confirmToken = generateReminderActionToken(appt, 'CONFIRM');
-  const cancelToken = generateReminderActionToken(appt, 'CANCEL');
-
-  const frontendUrl = env.frontendUrl || 'http://localhost:5173';
-  const confirmLink = `${frontendUrl}/appointments/${appt.id}?token=${confirmToken}&action=confirm`;
-  const cancelLink = `${frontendUrl}/appointments/${appt.id}?token=${cancelToken}&action=cancel`;
-
   const timeLabel = reminderType === 'T-24H' ? '24 giờ' : '2 giờ';
   const title = `Nhắc lịch khám trước ${timeLabel}`;
   const message = `Lịch khám #${appt.appointmentNo} của bạn sẽ diễn ra vào lúc ${appt.appointmentTime} ngày ${appt.appointmentDate}.`;
@@ -145,17 +149,16 @@ async function sendReminder(appt, reminderType, preloadedPatient = null) {
 
   if (!updated) return; // Already sent by another concurrent pass
 
+  // Never store raw signed JWT action tokens inside Notification metadata
   await notificationService.notifyUser({
     userId: patient.id,
     title,
     message: `${message} Bạn có thể xác nhận lại lịch hoặc hủy nếu có việc đột xuất.`,
     type: 'REMINDER',
-    link: `/ai-assistant?prompt=${encodeURIComponent(`Kiểm tra chi tiết lịch hẹn sắp tới #${appt.appointmentNo} của tôi`)}`,
+    link: `/appointments/${appt.id}`,
     metadata: {
       appointmentId: appt.id,
       reminderType,
-      confirmLink,
-      cancelLink,
     },
     sendEmail: false,
   });

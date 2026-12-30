@@ -6,11 +6,21 @@ const { signAccessToken, issueRefreshToken, getRefreshTokenCookieOptions } = req
 const { ROLES, AUTH_PROVIDERS, GENDERS } = require('../constants/enums');
 const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/response');
+const logger = require('../utils/logger');
 
 const OAUTH_PASSWORD_SENTINEL = '{noop}GOOGLE_LOGIN';
+const MAX_EXCHANGE_CODES = 5000;
 
-// In-memory store for 60-second exchange codes: exchangeCode -> { user, expiresAt }
+// In-memory store for 60-second exchange codes: exchangeCode -> { userId, expiresAt }
 const exchangeCodes = new Map();
+
+function getOAuthCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: env.isProduction,
+    sameSite: 'Lax',
+  };
+}
 
 // Periodic sweep
 setInterval(() => {
@@ -74,8 +84,12 @@ function verifyState(signedState) {
   const parts = signedState.split('.');
   if (parts.length !== 2) return null;
   const [rawState, expectedHmac] = parts;
+  if (!rawState || !expectedHmac) return null;
   const actualHmac = crypto.createHmac('sha256', env.jwtSecret).update(rawState).digest('hex');
-  if (crypto.timingSafeEqual(Buffer.from(actualHmac), Buffer.from(expectedHmac))) {
+  const actualBuf = Buffer.from(actualHmac, 'utf8');
+  const expectedBuf = Buffer.from(expectedHmac, 'utf8');
+  if (actualBuf.length !== expectedBuf.length) return null;
+  if (crypto.timingSafeEqual(actualBuf, expectedBuf)) {
     return rawState;
   }
   return null;
@@ -91,9 +105,7 @@ const authorize = (provider) => {
 
     // Save signed state in secure cookie
     res.cookie(`oauth_${provider}_state`, signedState, {
-      httpOnly: true,
-      secure: env.isProduction,
-      sameSite: 'Lax',
+      ...getOAuthCookieOptions(),
       maxAge: 10 * 60 * 1000, // 10 minutes
     });
 
@@ -113,9 +125,7 @@ const authorize = (provider) => {
       const codeChallenge = base64UrlEncode(crypto.createHash('sha256').update(codeVerifier).digest());
 
       res.cookie('oauth_google_verifier', codeVerifier, {
-        httpOnly: true,
-        secure: env.isProduction,
-        sameSite: 'Lax',
+        ...getOAuthCookieOptions(),
         maxAge: 10 * 60 * 1000,
       });
 
@@ -157,16 +167,17 @@ const authorize = (provider) => {
  * Exchange Google authorization code for verified user info
  */
 async function getGoogleUser(code, redirectUri, codeVerifier) {
+  if (!codeVerifier || typeof codeVerifier !== 'string') {
+    throw new ApiError(400, 'Xác thực thất bại: Thiếu mã xác minh PKCE.');
+  }
   const bodyParams = {
     code,
     client_id: env.googleClientId,
     client_secret: env.googleClientSecret,
     redirect_uri: redirectUri,
     grant_type: 'authorization_code',
+    code_verifier: codeVerifier,
   };
-  if (codeVerifier) {
-    bodyParams.code_verifier = codeVerifier;
-  }
 
   const tokenPayload = new URLSearchParams(bodyParams).toString();
 
@@ -199,22 +210,33 @@ async function getGoogleUser(code, redirectUri, codeVerifier) {
 }
 
 /**
- * Exchange Facebook authorization code for user info
+ * Exchange Facebook authorization code for user info.
+ * Passes client_secret in POST body and access_token via Authorization header (never in URLs).
  */
 async function getFacebookUser(code, redirectUri) {
-  const tokenUrl = `https://graph.facebook.com/v19.0/oauth/access_token?client_id=${encodeURIComponent(
-    env.facebookClientId
-  )}&client_secret=${encodeURIComponent(
-    env.facebookClientSecret
-  )}&redirect_uri=${encodeURIComponent(redirectUri)}&code=${encodeURIComponent(code)}`;
+  const tokenPayload = new URLSearchParams({
+    client_id: env.facebookClientId,
+    client_secret: env.facebookClientSecret,
+    redirect_uri: redirectUri,
+    code,
+  }).toString();
 
-  const tokenData = await fetchJson(tokenUrl, { method: 'GET' });
+  const tokenData = await fetchJson('https://graph.facebook.com/v19.0/oauth/access_token', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Content-Length': Buffer.byteLength(tokenPayload),
+    },
+    body: tokenPayload,
+  });
   const accessToken = tokenData.access_token;
 
-  const profileUrl = `https://graph.facebook.com/me?fields=id,name,email&access_token=${encodeURIComponent(
-    accessToken
-  )}`;
-  const profile = await fetchJson(profileUrl, { method: 'GET' });
+  const profile = await fetchJson('https://graph.facebook.com/v19.0/me?fields=id,name,email', {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
 
   if (!profile.email) {
     throw new ApiError(400, 'Tài khoản Facebook chưa có email xác thực. Vui lòng cập nhật email trên Facebook hoặc sử dụng tài khoản khác.');
@@ -223,7 +245,8 @@ async function getFacebookUser(code, redirectUri) {
   return {
     email: profile.email,
     fullName: profile.name || `Facebook User ${profile.id}`,
-    isVerified: true,
+    // Facebook Graph API does not guarantee an email_verified claim — never assume verified
+    isVerified: false,
     provider: AUTH_PROVIDERS.FACEBOOK,
   };
 }
@@ -237,37 +260,45 @@ const callback = (provider) => {
       const { code, state, error, error_description } = req.query;
 
       if (error || !code) {
-        const errorMsg = error_description || error || 'Xác thực tài khoản thất bại';
-        return res.redirect(`${env.frontendUrl}/login?error=${encodeURIComponent(errorMsg)}`);
+        const rawErr = String(error_description || error || 'Xác thực tài khoản thất bại')
+          .replace(/[\r\n]/g, ' ')
+          .trim()
+          .slice(0, 160);
+        return res.redirect(`${env.frontendUrl}/login?error=${encodeURIComponent(rawErr)}`);
       }
 
       // 1. Verify CSRF State
       const cookieState = req.cookies?.[`oauth_${provider}_state`];
       const validState = verifyState(state);
-      if (!validState || state !== cookieState) {
+      if (!validState || !cookieState || state !== cookieState) {
         return res.redirect(`${env.frontendUrl}/login?error=${encodeURIComponent('Xác thực thất bại: State không hợp lệ hoặc đã hết hạn (CSRF detected)')}`);
       }
-      res.clearCookie(`oauth_${provider}_state`);
+      res.clearCookie(`oauth_${provider}_state`, getOAuthCookieOptions());
 
       const redirectUri = `${env.oauthRedirectBaseUrl}/oauth2/callback/${provider}`;
 
       let oauthUser = null;
       if (provider === 'google') {
         const codeVerifier = req.cookies?.oauth_google_verifier;
-        res.clearCookie('oauth_google_verifier');
+        res.clearCookie('oauth_google_verifier', getOAuthCookieOptions());
+        if (!codeVerifier) {
+          return res.redirect(
+            `${env.frontendUrl}/login?error=${encodeURIComponent('Xác thực thất bại: Thiếu mã xác minh PKCE.')}`
+          );
+        }
         oauthUser = await getGoogleUser(code, redirectUri, codeVerifier);
       } else if (provider === 'facebook') {
         oauthUser = await getFacebookUser(code, redirectUri);
       } else {
-        throw new Error('Unsupported OAuth provider');
+        throw new ApiError(400, 'Nhà cung cấp OAuth không hợp lệ');
       }
 
       if (!oauthUser || !oauthUser.email) {
-        throw new Error('Không thể lấy thông tin email từ tài khoản mạng xã hội');
+        throw new ApiError(400, 'Không thể lấy thông tin email từ tài khoản mạng xã hội');
       }
 
       if (provider === 'google' && !oauthUser.isVerified) {
-        throw new Error('Email Google của bạn chưa được xác thực (unverified email).');
+        throw new ApiError(400, 'Email Google của bạn chưa được xác thực (unverified email).');
       }
 
       const normalizedEmail = oauthUser.email.toLowerCase().trim();
@@ -290,6 +321,15 @@ const callback = (provider) => {
             )}`
           );
         }
+
+        // H3 Security: Prevent account takeover / pre-hijacking via unverified email or cross-provider auto-linking
+        if (user.authProvider !== oauthUser.provider) {
+          return res.redirect(
+            `${env.frontendUrl}/login?error=${encodeURIComponent(
+              'Email này đã được đăng ký bằng phương thức đăng nhập khác. Vui lòng đăng nhập bằng phương thức ban đầu.'
+            )}`
+          );
+        }
       } else {
         // Create new Patient account
         user = await User.create({
@@ -299,12 +339,16 @@ const callback = (provider) => {
           userType: ROLES.PATIENT,
           gender: GENDERS.OTHER,
           authProvider: oauthUser.provider,
-          emailVerified: true,
+          emailVerified: Boolean(oauthUser.isVerified),
           isEnable: true,
         });
       }
 
-      // Generate single-use exchange code (lifetime 60 seconds)
+      // Generate single-use exchange code (lifetime 60 seconds, bounded map)
+      if (exchangeCodes.size >= MAX_EXCHANGE_CODES) {
+        const oldestKey = exchangeCodes.keys().next().value;
+        if (oldestKey) exchangeCodes.delete(oldestKey);
+      }
       const exchangeCode = crypto.randomBytes(24).toString('hex');
       exchangeCodes.set(exchangeCode, {
         userId: user.id,
@@ -314,11 +358,16 @@ const callback = (provider) => {
       // Redirect without exposing JWT token in URL query
       return res.redirect(`${env.frontendUrl}/oauth2/callback?code=${exchangeCode}`);
     } catch (err) {
-      console.error(`OAuth2 ${provider} error:`, err);
+      logger.error(
+        { event: 'OAUTH2_CALLBACK_ERROR', provider, errName: err?.name },
+        '[OAuth2] Callback processing failed',
+      );
+      const safeErrorMsg =
+        err instanceof ApiError
+          ? err.message
+          : 'Đăng nhập mạng xã hội thất bại. Vui lòng thử lại.';
       return res.redirect(
-        `${env.frontendUrl}/login?error=${encodeURIComponent(
-          err.message || 'Đăng nhập mạng xã hội thất bại'
-        )}`
+        `${env.frontendUrl}/login?error=${encodeURIComponent(safeErrorMsg)}`
       );
     }
   };
@@ -369,4 +418,5 @@ module.exports = {
   authorize,
   callback,
   exchangeToken,
+  verifyState,
 };

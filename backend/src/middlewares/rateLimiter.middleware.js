@@ -29,13 +29,49 @@ const defaultRateLimiter = rateLimit({
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   skip: (req) => {
-    // Không áp rate-limit tổng cho môi trường dev/local hoặc các polling background nhẹ như notifications
-    if (process.env.NODE_ENV === 'development' || req.ip === '127.0.0.1' || req.ip === '::1') {
+    // Never bypass rate limiting for loopback IPs in production (behind local reverse proxies!)
+    if (process.env.NODE_ENV === 'production') {
+      return false;
+    }
+    if (process.env.NODE_ENV === 'development') {
       return true;
     }
-    return req.path.startsWith('/notifications');
+    if (req.ip === '127.0.0.1' || req.ip === '::1') {
+      return req.headers?.['x-test-rate-limit'] !== '1';
+    }
+    return false;
   },
   handler: createRateLimitHandler('Quá nhiều yêu cầu từ địa chỉ IP này. Vui lòng thử lại sau.'),
+});
+
+/**
+ * IP-only brute-force guard against credential stuffing across many accounts from one IP.
+ */
+const loginIpRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: (req) => process.env.NODE_ENV === 'test' && req.headers?.['x-test-rate-limit'] !== '1',
+  handler: createRateLimitHandler(
+    'Quá nhiều yêu cầu xác thực từ địa chỉ IP này. Vui lòng thử lại sau 15 phút.',
+    'LOGIN_IP_RATE_LIMITED',
+  ),
+});
+
+/**
+ * Limiter for token-sensitive auth endpoints (/refresh, /verify-email, /oauth2/exchange).
+ */
+const authTokenRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: (req) => process.env.NODE_ENV === 'test' && req.headers?.['x-test-rate-limit'] !== '1',
+  handler: createRateLimitHandler(
+    'Quá nhiều yêu cầu xác thực phiên. Vui lòng thử lại sau ít phút.',
+    'AUTH_TOKEN_RATE_LIMITED',
+  ),
 });
 
 /**
@@ -134,8 +170,20 @@ const adminBootstrapRateLimiter = rateLimit({
 function createRateLimiter(options = {}) {
   const windowMs = options.windowMs || 60000;
   const max = options.max || 100;
+  const maxEntries = options.maxEntries || 10000;
   const message = options.message || 'Quá nhiều yêu cầu từ địa chỉ IP này. Vui lòng thử lại sau.';
   const hits = new Map();
+
+  // Periodic sweep of expired buckets to prevent unbounded memory growth
+  const sweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, rec] of hits.entries()) {
+      if (now > rec.resetTime) {
+        hits.delete(key);
+      }
+    }
+  }, Math.min(60000, Math.max(5000, windowMs)));
+  if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
 
   const middleware = (req, res, next) => {
     if (process.env.NODE_ENV === 'test' && req.headers?.['x-test-rate-limit'] !== '1') {
@@ -146,6 +194,10 @@ function createRateLimiter(options = {}) {
     const now = Date.now();
     let record = hits.get(key);
     if (!record || now > record.resetTime) {
+      if (hits.size >= maxEntries) {
+        const oldestKey = hits.keys().next().value;
+        if (oldestKey !== undefined) hits.delete(oldestKey);
+      }
       record = { count: 1, resetTime: now + windowMs };
       hits.set(key, record);
     } else {
@@ -174,6 +226,8 @@ module.exports = {
   createRateLimiter,
   defaultRateLimiter,
   loginRateLimiter,
+  loginIpRateLimiter,
+  authTokenRateLimiter,
   registerRateLimiter,
   passwordResetRateLimiter,
   chatRateLimiter,

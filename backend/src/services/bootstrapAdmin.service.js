@@ -9,7 +9,6 @@ const ApiError = require('../utils/ApiError');
 
 const BOOTSTRAP_LOCK_ID = 'ADMIN_BOOTSTRAP';
 const CLAIM_TTL_MS = 15 * 1000;
-const BCRYPT_ROUNDS = 10;
 
 function sha256Buffer(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest();
@@ -340,7 +339,7 @@ async function bootstrapFirstAdmin(payload = {}, req = null) {
       throw new ApiError(409, 'Email đã tồn tại trong hệ thống');
     }
 
-    const hashedPassword = await bcrypt.hash(validated.password, BCRYPT_ROUNDS);
+    const hashedPassword = await bcrypt.hash(validated.password, env.bcryptRounds || 12);
     try {
       createdAdmin = await User.create({
         fullName: validated.fullName,
@@ -350,6 +349,7 @@ async function bootstrapFirstAdmin(payload = {}, req = null) {
         gender: validated.gender,
         userType: ROLES.ADMIN,
         isEnable: true,
+        emailVerified: true,
         authProvider: AUTH_PROVIDERS.LOCAL,
       });
     } catch (dbErr) {

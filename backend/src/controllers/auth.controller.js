@@ -1,6 +1,9 @@
 const authService = require('../services/auth.service');
 const { sendSuccess } = require('../utils/response');
-const { getRefreshTokenCookieOptions } = require('../utils/jwt');
+const {
+  getRefreshTokenCookieOptions,
+  getRefreshTokenClearCookieOptions,
+} = require('../utils/jwt');
 
 const login = async (req, res) => {
   const result = await authService.login(req.body, req);
@@ -69,10 +72,7 @@ const logout = async (req, res) => {
   const rawRefreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
   await authService.logout(rawRefreshToken);
 
-  res.clearCookie('refreshToken', {
-    httpOnly: true,
-    path: '/api/auth',
-  });
+  res.clearCookie('refreshToken', getRefreshTokenClearCookieOptions());
 
   return sendSuccess(res, { message: 'Đăng xuất thành công' });
 };
@@ -80,10 +80,7 @@ const logout = async (req, res) => {
 const logoutAll = async (req, res) => {
   await authService.logoutAll(req.user.id);
 
-  res.clearCookie('refreshToken', {
-    httpOnly: true,
-    path: '/api/auth',
-  });
+  res.clearCookie('refreshToken', getRefreshTokenClearCookieOptions());
 
   return sendSuccess(res, { message: 'Đã đăng xuất khỏi tất cả thiết bị' });
 };
@@ -107,7 +104,7 @@ const getBootstrapStatus = async (_req, res) => {
 
 const changePassword = async (req, res) => {
   const result = await authService.changePassword(req.user, req.body, req);
-  res.clearCookie('refreshToken', { httpOnly: true, path: '/api/auth' });
+  res.clearCookie('refreshToken', getRefreshTokenClearCookieOptions());
   return sendSuccess(res, {
     message: result.message,
     data: result,
@@ -124,7 +121,7 @@ const forgotPassword = async (req, res) => {
 
 const resetPassword = async (req, res) => {
   const result = await authService.resetPassword(req.body);
-  res.clearCookie('refreshToken', { httpOnly: true, path: '/api/auth' });
+  res.clearCookie('refreshToken', getRefreshTokenClearCookieOptions());
   return sendSuccess(res, {
     message: result.message,
     data: result,

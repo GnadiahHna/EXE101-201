@@ -17,6 +17,7 @@ const {
 } = require('../constants/enums');
 const {
   User,
+  RefreshToken,
   Specialty,
   DoctorShift,
   Appointment,
@@ -491,10 +492,12 @@ async function updateUser(actor, targetId, payload, { expectedCurrentRole = null
     user.gender = normalizeGender(payload.gender);
   }
 
+  let shouldRevokeSessions = false;
   if (payload?.password !== undefined && payload.password !== '') {
     validatePasswordStrength(payload.password);
     user.password = await bcrypt.hash(payload.password, env.bcryptRounds);
     user.tokenVersion = (user.tokenVersion || 0) + 1;
+    shouldRevokeSessions = true;
   }
 
   // Handle status update (isEnable / isEnabled)
@@ -507,6 +510,8 @@ async function updateUser(actor, targetId, payload, { expectedCurrentRole = null
         user.isEnable = false;
         user.disabledAt = new Date();
         user.disabledBy = actor.id;
+        user.tokenVersion = (user.tokenVersion || 0) + 1;
+        shouldRevokeSessions = true;
         user.disabledReason =
           typeof payload?.disabledReason === 'string' && payload.disabledReason.trim()
             ? payload.disabledReason.trim()
@@ -574,6 +579,12 @@ async function updateUser(actor, targetId, payload, { expectedCurrentRole = null
   }
 
   await user.save();
+  if (shouldRevokeSessions) {
+    await RefreshToken.updateMany(
+      { userId: user.id, revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    );
+  }
   const afterSnap = await enrichSingleUser(user);
 
   await recordAudit({
@@ -624,7 +635,14 @@ async function lockUser(actor, targetId, { reason = null, req = null } = {}) {
   user.disabledAt = new Date();
   user.disabledBy = actor.id;
   user.disabledReason = resolvedReason;
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
   await user.save();
+
+  // Immediately revoke all active refresh tokens when an account is locked
+  await RefreshToken.updateMany(
+    { userId: user.id, revokedAt: null },
+    { $set: { revokedAt: new Date() } },
+  );
 
   const afterSnap = await enrichSingleUser(user);
 
@@ -821,6 +839,12 @@ async function updateOwnProfile(actor, payload, req) {
   }
 
   await user.save();
+  if (shouldRevokeSessions) {
+    await RefreshToken.updateMany(
+      { userId: user.id, revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    );
+  }
   const afterSnap = await enrichSingleUser(user);
 
   await recordAudit({

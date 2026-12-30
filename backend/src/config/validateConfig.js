@@ -73,6 +73,11 @@ function validateConfig(env = process.env) {
     if (!smtpHost) errors.push('SMTP_HOST is required in production.');
     if (!smtpUser) errors.push('SMTP_USER is required in production.');
     if (!smtpPass) errors.push('SMTP_PASS is required in production.');
+
+    // 6. Strict password policy must not be explicitly disabled in production
+    if (String(env.STRICT_PASSWORD_POLICY || '').trim().toLowerCase() === 'false') {
+      errors.push('STRICT_PASSWORD_POLICY must not be set to "false" in production.');
+    }
   }
 
   if (errors.length > 0) {

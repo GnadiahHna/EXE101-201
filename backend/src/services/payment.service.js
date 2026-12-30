@@ -279,10 +279,9 @@ class PaymentService {
         expiresAt,
       });
 
-      // 8. Tạo tham số và ký HMAC-SHA512 VNPay
+      // 8. Tạo tham số và ký HMAC-SHA512 VNPay (strictly use Express req.ip honoring TRUST_PROXY)
       const ipAddr =
-        req?.headers?.['x-forwarded-for']?.split(',')[0]?.trim() ||
-        req?.connection?.remoteAddress ||
+        req?.ip ||
         req?.socket?.remoteAddress ||
         '127.0.0.1';
 
