@@ -6,6 +6,7 @@ import './styles/global.css';
 import './styles/tokens.css';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import './styles/dark-mode.css';
+import './styles/seasonal-effects.css';
 // import dotenv from 'dotenv'
 
 // dotenv.config({ path: '../.env' })
