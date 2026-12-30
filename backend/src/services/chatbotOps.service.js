@@ -1,4 +1,4 @@
-const { Specialty, User, Voucher, KnowledgeEntry } = require('../models');
+const { Specialty, User, Voucher, Event, KnowledgeEntry } = require('../models');
 const { configService } = require('../config/config.service');
 const { clock } = require('./clock.service');
 const { matchesWordBoundary, hasPricingQuery, formatDoctorDisplayName } = require('../utils/chatText');
@@ -169,10 +169,17 @@ function formatClinicPricingBlock(
 
 async function getActiveVouchersData({ limit = 5 } = {}) {
   const now = clock.now();
-  const activeVouchers = await Voucher.find({
+  const eventVoucherIds = (await Event.distinct('voucherId', { voucherId: { $ne: null } }))
+    .map(Number)
+    .filter((n) => Number.isSafeInteger(n) && n > 0);
+  const filter = {
     enable: true,
     $or: [{ expiryDate: null }, { expiryDate: { $gt: now } }],
-  })
+  };
+  if (eventVoucherIds.length > 0) {
+    filter.id = { $nin: eventVoucherIds };
+  }
+  const activeVouchers = await Voucher.find(filter)
     .select('id code name discountValue discountType expiryDate')
     .limit(limit)
     .lean();

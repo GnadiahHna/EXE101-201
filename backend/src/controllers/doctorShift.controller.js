@@ -48,7 +48,7 @@ const adjustShift = async (req, res) => {
 };
 
 const getShiftDetail = async (req, res) => {
-  const detail = await doctorShiftService.getShiftDetailWithBookings(req.params.id);
+  const detail = await doctorShiftService.getShiftDetailWithBookings(req.params.id, req.user);
   return sendSuccess(res, { data: detail });
 };
 

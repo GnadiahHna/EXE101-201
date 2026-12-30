@@ -181,8 +181,8 @@ function extractUsageMetadata(message) {
   return { inputTokens, outputTokens, cachedInputTokens };
 }
 
-async function previewVoucherDiscount(args, baseAmount, appointment = null) {
-  const { fields } = await voucherService.prepareBookingVouchers(args, baseAmount, appointment);
+async function previewVoucherDiscount(args, baseAmount, appointment = null, userId = null) {
+  const { fields } = await voucherService.prepareBookingVouchers(args, baseAmount, appointment, userId);
   return {
     voucherCode: fields.appliedVouchers[0]?.code ?? null,
     appliedVouchers: fields.appliedVouchers.map(({ code, type, discountAmount }) => ({ code, type, discountAmount })),
@@ -241,7 +241,7 @@ async function buildConfirmCardPayload(toolCalls, user) {
       const patientCount = Math.max(1, patientNames.length || (args.profileIds?.length ?? 1));
       requireInPerson(args.appointmentType, args.type, shift?.type);
       const baseFee = 200000 * patientCount;
-      const voucherPreview = await previewVoucherDiscount(args, baseFee);
+      const voucherPreview = await previewVoucherDiscount(args, baseFee, null, user?.id || null);
 
       items.push({
         actionType: 'CREATE_APPOINTMENT',
@@ -370,7 +370,7 @@ async function buildConfirmCardPayload(toolCalls, user) {
           ? Number(appt.originalAmount)
           : 200000 * patientCount;
 
-      const voucherPreview = await previewVoucherDiscount(args, originalFee, appt);
+      const voucherPreview = await previewVoucherDiscount(args, originalFee, appt, user?.id || null);
 
       items.push({
         actionType: 'APPLY_VOUCHER',

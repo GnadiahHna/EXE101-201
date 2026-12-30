@@ -8,6 +8,7 @@ const {
   parsePositiveInt,
   escapeRegex,
 } = require('../utils/normalizers');
+const { maskEmail, maskPhone } = require('../utils/masking');
 const {
   ROLES,
   AUTH_PROVIDERS,
@@ -248,12 +249,16 @@ async function listUsers({
   withPagination = false,
 } = {}) {
   const filter = {};
+  const actorRole = actor?.userType || actor?.role || null;
+  const normalizedRequestedRole = role ? normalizeRole(role) : null;
 
-  // Receptionist scope protection: Receptionists may only inspect Patient accounts
-  if (actor && actor.userType === ROLES.RECEPTIONIST) {
-    filter.userType = ROLES.PATIENT;
-  } else if (role) {
-    filter.userType = normalizeRole(role);
+  // Receptionist scope protection: allow public Doctor lookup when explicitly requesting Doctors,
+  // otherwise strictly restrict Receptionists to Patient accounts.
+  if (actorRole === ROLES.RECEPTIONIST) {
+    filter.userType =
+      normalizedRequestedRole === ROLES.DOCTOR ? ROLES.DOCTOR : ROLES.PATIENT;
+  } else if (normalizedRequestedRole) {
+    filter.userType = normalizedRequestedRole;
   }
 
   const andConditions = [];
@@ -283,8 +288,12 @@ async function listUsers({
 
   if (typeof keyword === 'string' && keyword.trim()) {
     const safeRegex = new RegExp(escapeRegex(keyword.trim()), 'i');
-    // If query is for public doctor listing, do NOT filter by email or phoneNumber
-    if (role === ROLES.DOCTOR && !actor) {
+    // H10: Prevent PII lookup oracle on doctor directory endpoints.
+    // Only Admin (or Receptionist searching Patients) may filter by email/phoneNumber.
+    const allowPiiKeywordSearch =
+      actorRole === ROLES.ADMIN ||
+      (actorRole === ROLES.RECEPTIONIST && filter.userType === ROLES.PATIENT);
+    if (!allowPiiKeywordSearch) {
       andConditions.push({ $or: [{ fullName: safeRegex }] });
     } else {
       andConditions.push({
@@ -308,7 +317,18 @@ async function listUsers({
     User.find(filter).sort({ id: -1 }).skip(paging.skip).limit(paging.limit),
     User.countDocuments(filter),
   ]);
-  const items = await enrichUsersWithSpecialty(docs);
+  const enriched = await enrichUsersWithSpecialty(docs);
+
+  // H9: Mask raw Patient email & phoneNumber for Receptionist bulk list endpoints
+  const items =
+    actorRole === ROLES.RECEPTIONIST && filter.userType === ROLES.PATIENT
+      ? enriched.map((u) => ({
+          ...u,
+          email: maskEmail(u.email),
+          phoneNumber: maskPhone(u.phoneNumber),
+        }))
+      : enriched;
+
   if (withPagination) {
     return { items, pagination: buildPaginationMeta({ page: paging.page, limit: paging.limit, total }) };
   }

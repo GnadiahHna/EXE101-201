@@ -1,15 +1,23 @@
 const { Appointment, Prescription, PatientProfile } = require('../models');
-const { ROLES } = require('../constants/enums');
+const { ROLES, AUDIT_ACTIONS } = require('../constants/enums');
 const ApiError = require('../utils/ApiError');
 const { checkDrugAllergies } = require('../utils/drugAllergyChecker');
+const { recordAudit } = require('./audit.service');
 
 const numericId = (value) => { const id = Number(value); if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, 'Invalid numeric ID'); return id; };
 const getAppointment = async (user, appointmentId, requiredStatus) => {
   const id = numericId(appointmentId);
   const query = { id };
-  if (user.userType === ROLES.DOCTOR || user.role === ROLES.DOCTOR) query.doctorId = user.id;
-  else if (user.userType === ROLES.PATIENT || user.role === ROLES.PATIENT) query.patientId = user.id;
-  else if (![ROLES.ADMIN, ROLES.RECEPTIONIST].includes(user.userType || user.role)) throw new ApiError(403, 'You cannot view this appointment');
+  const actorRole = user?.userType || user?.role;
+  if (actorRole === ROLES.DOCTOR) query.doctorId = user.id;
+  else if (actorRole === ROLES.PATIENT) query.patientId = user.id;
+  else if (actorRole !== ROLES.ADMIN) {
+    throw new ApiError(
+      403,
+      'Chỉ Bác sĩ phụ trách, Bệnh nhân sở hữu lịch khám hoặc Quản trị viên mới có quyền xem đơn thuốc lâm sàng',
+      'FORBIDDEN_PRESCRIPTION_ACCESS',
+    );
+  }
   const appointment = await Appointment.findOne(query).lean();
   if (!appointment) throw new ApiError(404, 'Appointment not found');
   if (requiredStatus && appointment.status !== requiredStatus) throw new ApiError(409, 'Prescriptions can only be managed while the appointment is IN_PROGRESS');
@@ -85,7 +93,22 @@ const serialize = (rows) => rows.map((item) => ({
 }));
 
 const same = (left, right) => left.length === right.length && left.every((item, i) => ['medicineName', 'dosage', 'duration', 'instructions'].every((key) => (item[key] || null) === (right[i][key] || null)));
-const getByAppointment = async (user, appointmentId) => { const a = await getAppointment(user, appointmentId); return serialize(await Prescription.find({ appointmentId: a.id }).sort({ id: 1 }).lean()); };
+const getByAppointment = async (user, appointmentId, req = null) => {
+  const a = await getAppointment(user, appointmentId);
+  const rows = serialize(await Prescription.find({ appointmentId: a.id }).sort({ id: 1 }).lean());
+  const actorRole = user?.userType || user?.role;
+  if (actorRole === ROLES.DOCTOR || actorRole === ROLES.ADMIN) {
+    await recordAudit({
+      actor: user,
+      action: AUDIT_ACTIONS.VIEW_PRESCRIPTION,
+      targetType: 'Appointment',
+      targetId: a.id,
+      reason: `${actorRole} #${user.id} xem đơn thuốc lịch hẹn #${a.id} (${rows.length} thuốc)`,
+      req,
+    });
+  }
+  return rows;
+};
 
 const create = async (doctor, appointmentId, input, options = {}) => {
   const items = validateItems(input);
@@ -97,6 +120,14 @@ const create = async (doctor, appointmentId, input, options = {}) => {
   if (existing.length) { if (same(existing, items)) return serialize(existing); throw new ApiError(409, 'A prescription already exists; use the update endpoint'); }
   try {
     const created = await Prescription.insertMany(items.map((item) => ({ ...item, appointmentId: appointment.id })), { ordered: true });
+    await recordAudit({
+      actor: doctor,
+      action: AUDIT_ACTIONS.CREATE_PRESCRIPTION,
+      targetType: 'Appointment',
+      targetId: appointment.id,
+      reason: `Bác sĩ #${doctor.id} kê đơn thuốc (${created.length} thuốc) cho lịch hẹn #${appointment.id}`,
+      req: options.req || null,
+    });
     return serialize(created);
   } catch (error) {
     if (error.code === 11000) throw new ApiError(409, 'Could not create prescriptions; refresh and retry');
@@ -117,6 +148,14 @@ const update = async (doctor, appointmentId, input, options = {}) => {
   for (let i = 0; i < common; i += 1) await Prescription.updateOne({ id: existing[i].id, appointmentId: appointment.id }, { $set: items[i] }, { runValidators: true });
   if (items.length < existing.length) await Prescription.deleteMany({ appointmentId: appointment.id, id: { $in: existing.slice(items.length).map((row) => row.id) } });
   if (items.length > existing.length) await Prescription.insertMany(items.slice(existing.length).map((item) => ({ ...item, appointmentId: appointment.id })));
+  await recordAudit({
+    actor: doctor,
+    action: AUDIT_ACTIONS.UPDATE_PRESCRIPTION,
+    targetType: 'Appointment',
+    targetId: appointment.id,
+    reason: `Bác sĩ #${doctor.id} cập nhật đơn thuốc (${items.length} thuốc) cho lịch hẹn #${appointment.id}`,
+    req: options.req || null,
+  });
   return serialize(await Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 }).lean());
 };
 module.exports = { create, getByAppointment, update };
