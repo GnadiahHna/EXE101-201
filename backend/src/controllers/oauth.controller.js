@@ -359,7 +359,7 @@ const callback = (provider) => {
       return res.redirect(`${env.frontendUrl}/oauth2/callback?code=${exchangeCode}`);
     } catch (err) {
       logger.error(
-        { event: 'OAUTH2_CALLBACK_ERROR', provider, errName: err?.name },
+        { event: 'OAUTH2_CALLBACK_ERROR', provider, errName: err?.name, errCode: err?.code || null },
         '[OAuth2] Callback processing failed',
       );
       const safeErrorMsg =

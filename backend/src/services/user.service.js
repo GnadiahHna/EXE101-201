@@ -839,12 +839,6 @@ async function updateOwnProfile(actor, payload, req) {
   }
 
   await user.save();
-  if (shouldRevokeSessions) {
-    await RefreshToken.updateMany(
-      { userId: user.id, revokedAt: null },
-      { $set: { revokedAt: new Date() } },
-    );
-  }
   const afterSnap = await enrichSingleUser(user);
 
   await recordAudit({

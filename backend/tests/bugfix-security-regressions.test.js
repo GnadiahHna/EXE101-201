@@ -635,18 +635,38 @@ describe('Security & Bugfix Regressions (clock, rate-limiter, trust-proxy, vouch
         : [authInitRes.headers.get('set-cookie')].filter(Boolean);
       const cookieHeader = rawSetCookies.map((c) => c.split(';')[0]).join('; ');
 
-      const callbackRes = await fetch(
-        `${rootBase}/oauth2/callback/google?code=dummy-auth-code&state=${encodeURIComponent(signedState)}`,
-        {
-          redirect: 'manual',
-          headers: cookieHeader ? { Cookie: cookieHeader } : {},
-        },
-      );
+      const loggedErrors = [];
+      const origLoggerError = logger.error.bind(logger);
+      logger.error = (...errArgs) => {
+        loggedErrors.push(errArgs);
+        return origLoggerError(...errArgs);
+      };
+      let callbackRes;
+      try {
+        callbackRes = await fetch(
+          `${rootBase}/oauth2/callback/google?code=dummy-auth-code&state=${encodeURIComponent(signedState)}`,
+          {
+            redirect: 'manual',
+            headers: cookieHeader ? { Cookie: cookieHeader } : {},
+          },
+        );
+      } finally {
+        logger.error = origLoggerError;
+      }
       assert.equal(callbackRes.status, 302);
       const callbackLocation = decodeURIComponent(callbackRes.headers.get('location') || '');
       assert.ok(
+        loggedErrors.some((args) => args[0]?.errCode === 'ERR_HERMETIC_NETWORK_BLOCKED'),
+        'Expected OAuth outbound https.request to be blocked cleanly by hermetic guard',
+      );
+      assert.equal(
         callbackLocation.includes('ERR_HERMETIC_NETWORK_BLOCKED'),
-        `Expected OAuth outbound https.request to be blocked cleanly, got Location: ${callbackLocation}`,
+        false,
+        `Internal error code must NOT leak into public redirect URL, got Location: ${callbackLocation}`,
+      );
+      assert.ok(
+        callbackLocation.includes('Đăng nhập mạng xã hội thất bại'),
+        `Expected safe generic OAuth failure message, got Location: ${callbackLocation}`,
       );
     } finally {
       if (prevGoogleClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
