@@ -1,5 +1,7 @@
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const { configService } = require('../../config/config.service');
+const { consumeDailyBudgetWithStatus } = require('../gemini.client');
 const ApiError = require('../../utils/ApiError');
 const logger = require('../../utils/logger');
 
@@ -61,6 +63,61 @@ function normalizeAudioMimeType(rawMime) {
 function isSupportedAudioMime(rawMime) {
   const normalized = normalizeAudioMimeType(rawMime);
   return Object.prototype.hasOwnProperty.call(MIME_TO_EXT, normalized);
+}
+
+/**
+ * Verify binary file header magic bytes match the declared audio MIME type
+ * so arbitrary non-audio payloads cannot be smuggled into upstream speech APIs.
+ */
+function hasValidAudioMagicBytes(buffer, normalizedMime) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return false;
+  switch (normalizedMime) {
+    case 'audio/webm':
+      // EBML / Matroska header: 1A 45 DF A3
+      return buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+    case 'audio/ogg':
+      return buffer.subarray(0, 4).toString('ascii') === 'OggS';
+    case 'audio/wav':
+    case 'audio/wave':
+    case 'audio/x-wav':
+      return (
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WAVE'
+      );
+    case 'audio/mp4':
+    case 'audio/m4a':
+    case 'audio/x-m4a':
+      return buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+    case 'audio/mpeg':
+    case 'audio/mp3':
+      return (
+        buffer.subarray(0, 3).toString('ascii') === 'ID3' ||
+        (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)
+      );
+    default:
+      return false;
+  }
+}
+
+async function enforceAiSpeechBudgetAndPolicy() {
+  if (!configService.aiProcessingEnabled) {
+    throw new ApiError(
+      503,
+      'Tính năng giọng nói AI hiện đang tạm dừng bảo trì. Vui lòng thử lại sau.',
+      'AI_DISABLED',
+    );
+  }
+  if (process.env.NODE_ENV === 'test' && mongoose.connection.readyState !== 1) {
+    return;
+  }
+  const budget = await consumeDailyBudgetWithStatus('ai_speech', configService.aiSpeechDailyBudget);
+  if (!budget.allowed) {
+    throw new ApiError(
+      429,
+      'Tính năng giọng nói AI đã đạt giới hạn sử dụng hôm nay. Vui lòng thử lại vào ngày mai.',
+      'AI_DAILY_BUDGET_EXCEEDED',
+    );
+  }
 }
 
 function buildClinicContextPrompt() {
@@ -190,12 +247,13 @@ async function transcribeWithGemini({ buffer, mimeType, apiKey }) {
   for (const model of configured) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    )}:generateContent`;
 
     const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
       },
       body: JSON.stringify({
         contents: [
@@ -297,6 +355,16 @@ async function transcribeAudioBuffer({ buffer, mimeType, customTranscriber = nul
       'UNSUPPORTED_AUDIO_TYPE',
     );
   }
+
+  if (!hasValidAudioMagicBytes(buffer, normalizedMime)) {
+    throw new ApiError(
+      400,
+      'Dữ liệu tệp âm thanh không hợp lệ hoặc không khớp định dạng khai báo.',
+      'INVALID_AUDIO_SIGNATURE',
+    );
+  }
+
+  await enforceAiSpeechBudgetAndPolicy();
 
   let result;
   if (typeof customTranscriber === 'function') {
@@ -493,13 +561,16 @@ async function synthesizeWithGemini({ text, apiKey }) {
   for (const model of GEMINI_TTS_MODELS) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    )}:generateContent`;
 
     const res = await fetchWithTimeout(
       endpoint,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
         body: JSON.stringify({
           contents: [{ parts: [{ text }] }],
           generationConfig: {
@@ -584,6 +655,8 @@ async function synthesizeFemaleSpeechBuffer({ text, customSynthesizer = null }) 
     }
   }
 
+  await enforceAiSpeechBudgetAndPolicy();
+
   let result;
   if (typeof customSynthesizer === 'function') {
     const custom = await customSynthesizer({ text: cappedText });
@@ -645,6 +718,7 @@ module.exports = {
   MAX_TTS_TEXT_LENGTH,
   normalizeAudioMimeType,
   isSupportedAudioMime,
+  hasValidAudioMagicBytes,
   sanitizeTranscript,
   transcribeAudioBuffer,
   wrapPcm16AsWav,

@@ -53,7 +53,8 @@ export default function ServicesSection() {
                   ))}
                 </ListGroup>
                 <NavLink
-                  to="/ai-assistant?prompt=T%C6%B0%20v%E1%BA%A5n%20d%E1%BB%8Bch%20v%E1%BB%A5%20kh%C3%A1m%20v%C3%A0%20%C4%91%E1%BA%B7t%20l%E1%BB%8Bch"
+                  to="/ai-assistant"
+                  state={{ autoPrompt: 'Tư vấn dịch vụ khám và đặt lịch' }}
                   className="services-explore-link"
                 >
                   <span>Đặt khám theo dịch vụ</span>
@@ -71,7 +72,10 @@ export default function ServicesSection() {
                       <h4 className="specialty-title mb-2">{specialty.title}</h4>
                       <p className="specialty-desc mb-3">{specialty.description}</p>
                       <NavLink
-                        to={`/ai-assistant?prompt=${encodeURIComponent(`Cho tôi xem bác sĩ và lịch trống chuyên khoa ${specialty.title}`)}`}
+                        to="/ai-assistant"
+                        state={{
+                          autoPrompt: `Cho tôi xem bác sĩ và lịch trống chuyên khoa ${specialty.title}`,
+                        }}
                         className="specialty-action-link"
                       >
                         <span>Đặt lịch chuyên khoa này</span>

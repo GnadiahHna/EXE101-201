@@ -209,9 +209,10 @@ function createScriptedMockLlm(recordedPrompts = []) {
   };
 }
 
-async function apiJson(method, path, { token, body } = {}) {
+async function apiJson(method, path, { token, body, cookie } = {}) {
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (cookie) headers.Cookie = cookie;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(`${baseUrl}${path}`, {
     method,
@@ -219,7 +220,17 @@ async function apiJson(method, path, { token, body } = {}) {
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
-  return { status: res.status, body: json };
+  const rawSetCookies =
+    typeof res.headers.getSetCookie === 'function'
+      ? res.headers.getSetCookie()
+      : res.headers.get('set-cookie')
+        ? [res.headers.get('set-cookie')]
+        : [];
+  const cookieHeader = rawSetCookies
+    .map((c) => String(c).split(';')[0].trim())
+    .filter(Boolean)
+    .join('; ');
+  return { status: res.status, body: json, cookie: cookieHeader, setCookies: rawSetCookies };
 }
 
 describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI PDF)', () => {
@@ -286,6 +297,8 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
       gender: 'Male',
       phoneNumber: '0901112222',
       dob: '1995-05-10',
+      allergies: ['DỊ_ỨNG_BÍ_MẬT_PENICILLIN'],
+      medicalHistory: ['TIỀN_SỬ_BÍ_MẬT_HEN_PHẾ_QUẢN'],
       relationship: 'Bản thân',
     });
 
@@ -408,14 +421,17 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
     assert.equal(pubRes.status, 200);
     assert.equal(pubRes.body.data.uiPayload[0].type, 'SPECIALTY_LIST');
     assert.equal(pubRes.body.data.uiPayload[0].items[0].name, 'Nội tổng quát');
+    assert.ok(pubRes.cookie.includes('ai_guest_sid='), 'Expected signed HttpOnly guest session cookie');
 
     const guestProfileRes = await apiJson('POST', '/api/ai-agent/chat', {
+      cookie: pubRes.cookie,
       body: { threadId: pubRes.body.data.threadId, message: 'Cho tôi xem hồ sơ' },
     });
     assert.equal(guestProfileRes.status, 200);
     assert.equal(guestProfileRes.body.data.uiPayload[0].type, 'REQUIRE_LOGIN');
 
     const guestBookRes = await apiJson('POST', '/api/ai-agent/chat', {
+      cookie: pubRes.cookie,
       body: { threadId: pubRes.body.data.threadId, message: 'Tôi muốn đặt lịch slot 1' },
     });
     assert.equal(guestBookRes.status, 200);
@@ -1061,7 +1077,12 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
   });
 
   it('transcribes patient/guest voice via /api/ai-agent/transcribe with validation, role checks and hallucination filtering', async () => {
+    // Valid WebM/EBML header magic bytes (1A 45 DF A3)
     const fakeAudio = Buffer.alloc(1024, 0x41);
+    fakeAudio[0] = 0x1a;
+    fakeAudio[1] = 0x45;
+    fakeAudio[2] = 0xdf;
+    fakeAudio[3] = 0xa3;
     const postVoice = async ({ buffer, filename = 'voice.webm', mime = 'audio/webm', token = null } = {}) => {
       const form = new FormData();
       if (buffer) {
@@ -1129,6 +1150,17 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
       });
       assert.equal(badMime.status, 400);
       assert.equal(badMime.body.error.code, 'UNSUPPORTED_AUDIO_TYPE');
+
+      // 7b. Spoofed MIME with non-audio binary bytes -> 400 INVALID_AUDIO_SIGNATURE (H6)
+      const spoofedPayload = Buffer.alloc(1024, 0x41);
+      const spoofedRes = await postVoice({
+        buffer: spoofedPayload,
+        filename: 'fake.webm',
+        mime: 'audio/webm',
+        token: patientAToken,
+      });
+      assert.equal(spoofedRes.status, 400);
+      assert.equal(spoofedRes.body.error.code, 'INVALID_AUDIO_SIGNATURE');
 
       // 8. Oversized audio (> 5 MB) -> 413 FILE_TOO_LARGE
       const tooBig = await postVoice({
@@ -1225,5 +1257,150 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
     assert.ok((await doctors()).some((d) => d.id === doctorUser.id));
     await User.updateOne({ id: doctorUser.id }, { $set: { isEnable: false } });
     assert.ok(!(await doctors()).some((d) => d.id === doctorUser.id));
+    await User.updateOne({ id: doctorUser.id }, { $set: { isEnable: true } });
+  });
+
+  it('Security Hardening (H5/H6/H7/M4/M1): guest session binding, PHI redaction, PDF token redaction, budgets & atomic resume lock', async () => {
+    const { AiThread, AiUsage } = require('../src/models');
+    const { sanitizeLogUrl } = require('../src/middlewares/logger.middleware');
+
+    // H5.1: Reject client-supplied unknown/attacker threadId (no thread fixation)
+    const fixationRes = await apiJson('POST', '/api/ai-agent/chat', {
+      body: { threadId: 'thr_attacker_fixed_id_12345', message: 'Xin chào' },
+    });
+    assert.equal(fixationRes.status, 404);
+    assert.equal(fixationRes.body.error.code, 'THREAD_NOT_FOUND');
+
+    // H5.2: Guest A thread cannot be hijacked by Guest B (missing cookie) or blindly adopted by Patient A without matching cookie
+    const guestA = await apiJson('POST', '/api/ai-agent/chat', {
+      body: { message: 'Xin chào từ khách A' },
+    });
+    assert.equal(guestA.status, 200);
+    assert.ok(guestA.cookie.includes('ai_guest_sid='));
+
+    const guestBHijack = await apiJson('POST', '/api/ai-agent/chat', {
+      body: { threadId: guestA.body.data.threadId, message: 'Đọc lén khách A' },
+    });
+    assert.equal(guestBHijack.status, 404);
+
+    const blindAdopt = await apiJson('POST', '/api/ai-agent/chat', {
+      token: patientAToken,
+      body: { threadId: guestA.body.data.threadId, message: 'Chiếm thread không có cookie' },
+    });
+    assert.equal(blindAdopt.status, 404);
+
+    // H5.3: Same browser (matching ai_guest_sid cookie) logging in as Patient A seamlessly adopts own thread
+    const legitAdopt = await apiJson('POST', '/api/ai-agent/chat', {
+      token: patientAToken,
+      cookie: guestA.cookie,
+      body: { threadId: guestA.body.data.threadId, message: 'Tiếp tục sau khi đăng nhập' },
+    });
+    assert.equal(legitAdopt.status, 200);
+    const adoptedDoc = await AiThread.findOne({ threadId: guestA.body.data.threadId }).lean();
+    assert.equal(adoptedDoc.userId, patientA.id);
+    assert.equal(adoptedDoc.guestSessionHash, null);
+    assert.equal(adoptedDoc.expiresAt, null);
+
+    // H7: get_patient_profiles NEVER sends sensitive PII/PHI (phoneNumber, email, dob, allergies, medicalHistory) to LLM
+    const promptBeforeProfiles = recordedLlmPrompts.length;
+    const profChat = await apiJson('POST', '/api/ai-agent/chat', {
+      token: patientAToken,
+      body: { message: 'Cho tôi xem hồ sơ' },
+    });
+    assert.equal(profChat.status, 200);
+    const uiCard = profChat.body.data.uiPayload.find((c) => c.type === 'PATIENT_PROFILES');
+    assert.ok(uiCard, 'UI card must still be delivered directly to patient browser');
+    assert.equal(uiCard.profiles[0].phoneNumber, '0901112222');
+
+    const sentToLlm = JSON.stringify(recordedLlmPrompts.slice(promptBeforeProfiles));
+    assert.equal(sentToLlm.includes('0901112222'), false, 'Phone number must NOT be sent to LLM');
+    assert.equal(sentToLlm.includes(patientA.email), false, 'Email must NOT be sent to LLM');
+    assert.equal(sentToLlm.includes('1995-05-10'), false, 'DOB must NOT be sent to LLM');
+    assert.equal(sentToLlm.includes('DỊ_ỨNG_BÍ_MẬT_PENICILLIN'), false, 'Allergies must NOT be sent to LLM');
+    assert.equal(sentToLlm.includes('TIỀN_SỬ_BÍ_MẬT_HEN_PHẾ_QUẢN'), false, 'Medical history must NOT be sent to LLM');
+
+    // M1: Persisted PDF_REPORT_CARD in MongoDB & thread detail MUST NOT expose raw downloadToken
+    const pdfTurn = await apiJson('POST', '/api/ai-agent/chat', {
+      token: patientAToken,
+      body: { message: 'Hãy xuất pdf lịch sử khám cho tôi' },
+    });
+    assert.equal(pdfTurn.status, 200);
+    const livePdfCard = pdfTurn.body.data.uiPayload.find((c) => c.type === 'PDF_REPORT_CARD');
+    assert.ok(livePdfCard?.downloadToken, 'Live response should include downloadToken');
+
+    const storedThread = await AiThread.findOne({ threadId: pdfTurn.body.data.threadId }).lean();
+    assert.equal(
+      JSON.stringify(storedThread.turns).includes(livePdfCard.downloadToken),
+      false,
+      'downloadToken must NEVER be persisted in ai_threads.turns',
+    );
+    const detailRes = await apiJson('GET', `/api/ai-agent/threads/${pdfTurn.body.data.threadId}`, {
+      token: patientAToken,
+    });
+    assert.equal(detailRes.status, 200);
+    assert.equal(
+      JSON.stringify(detailRes.body.data.turns).includes(livePdfCard.downloadToken),
+      false,
+      'Thread history API must NOT expose raw downloadToken',
+    );
+
+    // M1: Logger URL sanitizer redacts query tokens and PDF report path tokens
+    assert.equal(
+      sanitizeLogUrl('/api/ai-agent/reports/secret-token-123?foo=bar'),
+      '/api/ai-agent/reports/[REDACTED]?[REDACTED]',
+    );
+    assert.equal(sanitizeLogUrl('/oauth2/callback?code=abc&state=xyz'), '/oauth2/callback?[REDACTED]');
+
+    // M4: Atomic single-flight lock rejects concurrent double-resume on same interrupt
+    const pendingRes = await apiJson('POST', '/api/ai-agent/chat', {
+      token: patientAToken,
+      body: { message: 'Tôi muốn đặt lịch slot 1' },
+    });
+    assert.equal(pendingRes.status, 200);
+    assert.ok(pendingRes.body.data.interruptState);
+    const raceThreadId = pendingRes.body.data.threadId;
+
+    const [r1, r2] = await Promise.all([
+      apiJson('POST', '/api/ai-agent/resume', {
+        token: patientAToken,
+        body: { threadId: raceThreadId, approved: false },
+      }),
+      apiJson('POST', '/api/ai-agent/resume', {
+        token: patientAToken,
+        body: { threadId: raceThreadId, approved: false },
+      }),
+    ]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [200, 409], 'Concurrent double-resume must allow exactly one 200 and reject the duplicate with 409');
+
+    // H6: Enforce AI_PROCESSING_ENABLED=false (503 AI_DISABLED) & AI_AGENT_DAILY_BUDGET=0 (429 AI_DAILY_BUDGET_EXCEEDED)
+    const prevEnabled = process.env.AI_PROCESSING_ENABLED;
+    const prevBudget = process.env.AI_AGENT_DAILY_BUDGET;
+    try {
+      process.env.AI_PROCESSING_ENABLED = 'false';
+      const disabledRes = await apiJson('POST', '/api/ai-agent/chat', {
+        token: patientAToken,
+        body: { message: 'Xin chào khi AI đang tắt' },
+      });
+      assert.equal(disabledRes.status, 503);
+      assert.equal(disabledRes.body.error.code, 'AI_DISABLED');
+
+      process.env.AI_PROCESSING_ENABLED = 'true';
+      process.env.AI_AGENT_DAILY_BUDGET = '0';
+      const budgetRes = await apiJson('POST', '/api/ai-agent/chat', {
+        token: patientAToken,
+        body: { message: 'Xin chào khi hết ngân sách' },
+      });
+      assert.equal(budgetRes.status, 429);
+      assert.equal(budgetRes.body.error.code, 'AI_DAILY_BUDGET_EXCEEDED');
+
+      const usageDoc = await AiUsage.findOne({ purpose: 'ai_agent' }).lean();
+      assert.ok(usageDoc && usageDoc.count > 0, 'Expected ai_agent usage counter to be recorded in AiUsage');
+    } finally {
+      if (prevEnabled === undefined) delete process.env.AI_PROCESSING_ENABLED;
+      else process.env.AI_PROCESSING_ENABLED = prevEnabled;
+      if (prevBudget === undefined) delete process.env.AI_AGENT_DAILY_BUDGET;
+      else process.env.AI_AGENT_DAILY_BUDGET = prevBudget;
+    }
   });
 });

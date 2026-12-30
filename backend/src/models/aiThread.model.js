@@ -27,6 +27,11 @@ const aiThreadSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    guestSessionHash: {
+      type: String,
+      default: null,
+      index: true,
+    },
     title: {
       type: String,
       default: 'Cuộc trò chuyện mới',
@@ -51,6 +56,14 @@ const aiThreadSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: null,
     },
+    isResuming: {
+      type: Boolean,
+      default: false,
+    },
+    resumingAt: {
+      type: Date,
+      default: null,
+    },
     turns: {
       type: [aiThreadTurnSchema],
       default: [],
@@ -65,6 +78,10 @@ const aiThreadSchema = new mongoose.Schema(
       default: false,
       index: true,
     },
+    expiresAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -72,6 +89,10 @@ const aiThreadSchema = new mongoose.Schema(
 );
 
 aiThreadSchema.index({ userId: 1, isArchived: 1, updatedAt: -1 });
+aiThreadSchema.index(
+  { expiresAt: 1 },
+  { expireAfterSeconds: 0, partialFilterExpression: { expiresAt: { $type: 'date' } } },
+);
 
 aiThreadSchema.plugin(baseSchemaPlugin, {
   sequenceName: 'ai_threads',

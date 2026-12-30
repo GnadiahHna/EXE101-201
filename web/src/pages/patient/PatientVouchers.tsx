@@ -113,11 +113,11 @@ export default function PatientVouchers() {
                         size="sm"
                         className="w-100 rounded-pill"
                         onClick={() =>
-                          navigate(
-                            `/ai-assistant?prompt=${encodeURIComponent(
-                              `Tôi muốn đặt lịch khám và áp dụng mã voucher ${voucher.voucherCode}`
-                            )}`
-                          )
+                          navigate('/ai-assistant', {
+                            state: {
+                              autoPrompt: `Tôi muốn đặt lịch khám và áp dụng mã voucher ${voucher.voucherCode}`,
+                            },
+                          })
                         }
                       >
                         Dùng ngay qua Trợ lý AI

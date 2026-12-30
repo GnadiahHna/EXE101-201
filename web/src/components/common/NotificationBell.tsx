@@ -16,49 +16,64 @@ interface NotificationItem {
 function resolveNotificationTarget(
   rawLink: string | undefined,
   userType: string,
-): { internal?: string; external?: string } {
+): { internal?: string; state?: { autoPrompt?: string } } {
   if (!rawLink || !rawLink.trim()) return {};
   let candidate = rawLink.trim();
 
-  // Convert same-origin or local frontend absolute URLs into internal SPA paths
+  // Only allow same-origin absolute URLs or safe internal relative paths (prevent open redirects)
   if (candidate.startsWith('http://') || candidate.startsWith('https://')) {
     try {
       const parsed = new URL(candidate);
       const isSameOrigin = parsed.origin === window.location.origin;
       const isLocalApp =
+        !import.meta.env.PROD &&
         (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
         parsed.pathname.startsWith('/appointments');
       if (isSameOrigin || isLocalApp) {
         candidate = `${parsed.pathname}${parsed.search}${parsed.hash}`;
       } else {
-        return { external: candidate };
+        return {};
       }
     } catch {
       return {};
     }
   }
 
-  // Normalize legacy/404 patient links into AI-First routes
+  // Reject protocol-relative (//evil.com), javascript:, data:, or non-root paths
+  if (!candidate.startsWith('/') || candidate.startsWith('//')) {
+    return {};
+  }
+
+  // Normalize legacy/404 patient links into AI-First routes using React Router state
   if (userType === 'Patient' || userType === 'Guest') {
     const pathOnly = candidate.split(/[?#]/)[0].replace(/\/+$/, '') || '/';
     if (pathOnly === '/events') {
       return {
-        internal: `/ai-assistant?prompt=${encodeURIComponent('Hiện có sự kiện sức khỏe hay mã giảm giá voucher nào đang mở không?')}`,
+        internal: '/ai-assistant',
+        state: {
+          autoPrompt: 'Hiện có sự kiện sức khỏe hay mã giảm giá voucher nào đang mở không?',
+        },
       };
     }
     if (pathOnly === '/booking') {
       return {
-        internal: `/ai-assistant?prompt=${encodeURIComponent('Tôi nhận được thông báo slot trống từ danh sách chờ, hãy kiểm tra và hỗ trợ tôi đặt lịch')}`,
+        internal: '/ai-assistant',
+        state: {
+          autoPrompt:
+            'Tôi nhận được thông báo slot trống từ danh sách chờ, hãy kiểm tra và hỗ trợ tôi đặt lịch',
+        },
       };
     }
     if (pathOnly === '/appointment') {
       return {
-        internal: `/ai-assistant?prompt=${encodeURIComponent('Tôi muốn đặt lịch khám và áp dụng mã giảm giá')}`,
+        internal: '/ai-assistant',
+        state: { autoPrompt: 'Tôi muốn đặt lịch khám và áp dụng mã giảm giá' },
       };
     }
     if (pathOnly === '/patient/appointments' || /^\/appointments\/\d+$/.test(pathOnly)) {
       return {
-        internal: `/ai-assistant?prompt=${encodeURIComponent('Kiểm tra danh sách lịch hẹn sắp tới của tôi')}`,
+        internal: '/ai-assistant',
+        state: { autoPrompt: 'Kiểm tra danh sách lịch hẹn sắp tới của tôi' },
       };
     }
   }
@@ -141,10 +156,8 @@ export default function NotificationBell() {
 
   const navigateByNotificationLink = (link?: string) => {
     const target = resolveNotificationTarget(link, userType);
-    if (target.external) {
-      window.location.href = target.external;
-    } else if (target.internal) {
-      navigate(target.internal);
+    if (target.internal) {
+      navigate(target.internal, target.state ? { state: target.state } : undefined);
     }
   };
 

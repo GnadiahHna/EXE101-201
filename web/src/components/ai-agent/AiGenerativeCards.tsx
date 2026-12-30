@@ -499,9 +499,11 @@ function PdfReportDownloadCard({
 
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const secs = String(secondsLeft % 60).padStart(2, '0');
-  const isExpired = secondsLeft <= 0;
+  const hasToken = Boolean(card.downloadToken);
+  const isExpired = !hasToken || secondsLeft <= 0;
 
   const handleDownload = async () => {
+    if (!card.downloadToken) return;
     setDownloading(true);
     setDlError(null);
     try {
@@ -542,6 +544,10 @@ function PdfReportDownloadCard({
               <span className="text-success fw-semibold d-inline-flex align-items-center gap-1">
                 <CheckCircle2 size={14} aria-hidden="true" />
                 <span>Đã tải xuống thành công (token dùng 1 lần đã được hủy an toàn).</span>
+              </span>
+            ) : !hasToken ? (
+              <span className="text-muted">
+                Liên kết tải 1 lần không được lưu trong lịch sử để bảo mật. Vui lòng tạo liên kết mới.
               </span>
             ) : isExpired ? (
               <span className="text-danger">Liên kết bảo mật 5 phút đã hết hạn.</span>

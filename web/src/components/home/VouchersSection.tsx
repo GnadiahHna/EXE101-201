@@ -140,7 +140,7 @@ export default function VouchersSection() {
         setMyVouchers((prev) => [claimed, ...prev]);
       }
       const promptText = `Tôi muốn đặt lịch khám và áp dụng mã voucher ${voucher.code}`;
-      navigate(`/ai-assistant?prompt=${encodeURIComponent(promptText)}`);
+      navigate('/ai-assistant', { state: { autoPrompt: promptText } });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Không thể áp dụng voucher này.";
       setError(msg);

@@ -30,7 +30,8 @@ export default function FeaturesSection() {
                   </p>
                 </div>
                 <NavLink
-                  to="/ai-assistant?prompt=T%C3%B4i%20mu%E1%BB%91n%20%C4%91%E1%BA%B7t%20l%E1%BB%8Bch%20kh%C3%A1m%20nhanh"
+                  to="/ai-assistant"
+                  state={{ autoPrompt: 'Tôi muốn đặt lịch khám nhanh' }}
                   className="mt-4 text-decoration-none"
                 >
                   <Button variant="outline-primary" className="feature-btn w-100">
@@ -56,7 +57,8 @@ export default function FeaturesSection() {
                   </p>
                 </div>
                 <NavLink
-                  to="/ai-assistant?prompt=Cho%20t%C3%B4i%20xem%20danh%20s%C3%A1ch%20b%C3%A1c%20s%C4%A9%20%C4%91ang%20kh%C3%A1m"
+                  to="/ai-assistant"
+                  state={{ autoPrompt: 'Cho tôi xem danh sách bác sĩ đang khám' }}
                   className="mt-4 text-decoration-none"
                 >
                   <Button variant="outline-primary" className="feature-btn w-100">
@@ -82,7 +84,8 @@ export default function FeaturesSection() {
                   </p>
                 </div>
                 <NavLink
-                  to={`/ai-assistant?prompt=${encodeURIComponent('Phòng khám hiện có những chuyên khoa nào?')}`}
+                  to="/ai-assistant"
+                  state={{ autoPrompt: 'Phòng khám hiện có những chuyên khoa nào?' }}
                   className="mt-4 text-decoration-none"
                 >
                   <Button variant="outline-primary" className="feature-btn w-100">

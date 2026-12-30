@@ -251,6 +251,8 @@ export const getPatientProfilesTool = tool(
       accountOwnerHint,
     });
 
+    // Never send sensitive PII/PHI (phoneNumber, email, dob, allergies, medicalHistory) to external LLM providers.
+    // The full profile stays strictly in the direct UI card returned to the patient's browser.
     return JSON.stringify({
       ok: true,
       count: profiles.length,
@@ -258,13 +260,16 @@ export const getPatientProfilesTool = tool(
         id: p.id,
         fullName: p.fullName,
         gender: p.gender,
-        dob: p.dob,
-        phoneNumber: p.phoneNumber,
         relationship: p.relationship || 'Bản thân',
-        allergies: p.allergies || [],
-        medicalHistory: p.medicalHistory || [],
+        hasDob: Boolean(p.dob),
+        hasPhoneNumber: Boolean(p.phoneNumber),
+        hasAllergies: Array.isArray(p.allergies) && p.allergies.length > 0,
+        hasMedicalHistory: Array.isArray(p.medicalHistory) && p.medicalHistory.length > 0,
       })),
-      accountOwnerHint,
+      accountOwnerHint: {
+        fullName: auth.user.fullName || '',
+        gender: auth.user.gender || 'Other',
+      },
     });
   },
   {
@@ -353,8 +358,6 @@ export const createPatientProfileTool = tool(
           id: created.id,
           fullName: created.fullName,
           gender: created.gender,
-          dob: created.dob,
-          phoneNumber: created.phoneNumber,
           relationship: created.relationship,
         },
       });

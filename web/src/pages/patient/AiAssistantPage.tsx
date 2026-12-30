@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, Modal, Spinner } from 'react-bootstrap';
 import Markdown from 'react-markdown';
 import rehypeSanitize from 'rehype-sanitize';
@@ -111,6 +111,18 @@ function assistantError(err: unknown, confirming = false) {
   if (status === 403) return { text: 'Tài khoản của bạn không có quyền thực hiện thao tác này.', retry: false };
   if (status === 404) return { text: 'Không tìm thấy cuộc trò chuyện. Vui lòng mở cuộc trò chuyện mới.', retry: false };
   if (status === 409) return { text: 'Yêu cầu này không còn chờ xác nhận. Vui lòng kiểm tra lại lịch sử trò chuyện.', retry: false };
+  if (code === 'AI_DISABLED') {
+    return { text: 'Tính năng Trợ lý AI hiện đang tạm dừng bảo trì. Vui lòng thử lại sau.', retry: false };
+  }
+  if (code === 'AI_DAILY_BUDGET_EXCEEDED') {
+    return {
+      text: 'Trợ lý AI đã đạt giới hạn lượt phục vụ hôm nay. Vui lòng liên hệ hotline phòng khám hoặc thử lại vào ngày mai.',
+      retry: false,
+    };
+  }
+  if (code === 'RESUME_IN_PROGRESS') {
+    return { text: 'Yêu cầu xác nhận đang được xử lý. Vui lòng đợi trong giây lát.', retry: false };
+  }
   if (status === 429) return { text: 'Bạn gửi yêu cầu quá nhanh. Vui lòng đợi một chút rồi thử lại.', retry: true };
   if (code === 'VALIDATION_ERROR' || code === 'MESSAGE_TOO_LONG') {
     return { text: 'Vui lòng kiểm tra nội dung tin nhắn và giới hạn 2.000 ký tự.', retry: false };
@@ -179,6 +191,7 @@ const QUICK_SUGGESTIONS: QuickSuggestion[] = [
 
 export default function AiAssistantPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { setTheme } = useTheme();
   const { user, userType, isAuthenticated, authReady } = useAuth();
   const { showSuccess, showError } = useToast();
@@ -192,11 +205,15 @@ export default function AiAssistantPage() {
         : { label: 'Quản trị viên', dashboardPath: '/admin/dashboard' };
 
   const [searchParams, setSearchParams] = useSearchParams();
+  const navAutoPrompt = useMemo(() => {
+    const raw = (location.state as { autoPrompt?: unknown } | null)?.autoPrompt;
+    return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 2000) : null;
+  }, [location.state]);
 
   const [threads, setThreads] = useState<AiThreadSummary[]>([]);
   const [loadingThreads, setLoadingThreads] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(() =>
-    searchParams.get('prompt') ? null : sessionStorage.getItem(ACTIVE_THREAD_STORAGE_KEY),
+    navAutoPrompt ? null : sessionStorage.getItem(ACTIVE_THREAD_STORAGE_KEY),
   );
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [preview, setPreview] = useState<UiMessage | null>(null);
@@ -672,22 +689,34 @@ export default function AiAssistantPage() {
     ],
   );
 
-  // Handle ?prompt=... deep-link from Home page CTAs / Doctor cards / Vouchers
+  // Auto-send ONLY trusted in-app navigation prompts passed via React Router state
+  // (external URLs cannot forge location.state).
   useEffect(() => {
-    const promptParam = searchParams.get('prompt');
-    if (!promptParam) {
+    if (!navAutoPrompt) {
       initialPromptHandledRef.current = null;
       return;
     }
     if (!authReady || isSending || isStaffRole) return;
-    if (initialPromptHandledRef.current !== promptParam) {
-      initialPromptHandledRef.current = promptParam;
-      const next = new URLSearchParams(searchParams);
-      next.delete('prompt');
-      setSearchParams(next, { replace: true });
-      void handleSendMessage(promptParam, undefined, { startFreshThread: true });
+    if (initialPromptHandledRef.current !== navAutoPrompt) {
+      initialPromptHandledRef.current = navAutoPrompt;
+      navigate(location.pathname, { replace: true, state: null });
+      void handleSendMessage(navAutoPrompt, undefined, { startFreshThread: true });
     }
-  }, [authReady, isSending, isStaffRole, searchParams, setSearchParams, handleSendMessage]);
+  }, [authReady, isSending, isStaffRole, navAutoPrompt, location.pathname, navigate, handleSendMessage]);
+
+  // Security defense against URL prompt-injection: never auto-send untrusted ?prompt= query params.
+  // Instead, strip the query param and pre-fill the composer so the user explicitly reviews & sends.
+  useEffect(() => {
+    const promptParam = searchParams.get('prompt');
+    if (!promptParam) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('prompt');
+    setSearchParams(next, { replace: true });
+    if (!isStaffRole) {
+      setInputValue(promptParam.trim().slice(0, 2000));
+      window.setTimeout(() => textareaRef.current?.focus(), 20);
+    }
+  }, [isStaffRole, searchParams, setSearchParams]);
 
   const handleResumeConfirm = useCallback(
     async (approved: boolean, options?: { replaceErrorId?: string }) => {

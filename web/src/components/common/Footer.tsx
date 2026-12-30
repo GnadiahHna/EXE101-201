@@ -46,28 +46,40 @@ export default function Footer() {
           <ul className="link-list">
             <li>
               <Link
-                to={`/ai-assistant?prompt=${encodeURIComponent('Hướng dẫn tôi cách đặt lịch khám nhanh tại phòng khám')}`}
+                to="/ai-assistant"
+                state={{ autoPrompt: 'Hướng dẫn tôi cách đặt lịch khám nhanh tại phòng khám' }}
               >
                 Hướng dẫn đặt lịch khám
               </Link>
             </li>
             <li>
               <Link
-                to={`/ai-assistant?prompt=${encodeURIComponent('Cho tôi xem giờ mở cửa, địa chỉ, khung giá khám và quy định check-in/hủy lịch')}`}
+                to="/ai-assistant"
+                state={{
+                  autoPrompt:
+                    'Cho tôi xem giờ mở cửa, địa chỉ, khung giá khám và quy định check-in/hủy lịch',
+                }}
               >
                 Câu hỏi thường gặp (FAQ)
               </Link>
             </li>
             <li>
               <Link
-                to={`/ai-assistant?prompt=${encodeURIComponent('Cho tôi biết chính sách bảo mật hồ sơ y tế và xuất báo cáo PDF tại phòng khám')}`}
+                to="/ai-assistant"
+                state={{
+                  autoPrompt:
+                    'Cho tôi biết chính sách bảo mật hồ sơ y tế và xuất báo cáo PDF tại phòng khám',
+                }}
               >
                 Chính sách bảo mật
               </Link>
             </li>
             <li>
               <Link
-                to={`/ai-assistant?prompt=${encodeURIComponent('Cho tôi xem quy định đặt lịch, đổi giờ và hủy lịch hẹn tại phòng khám')}`}
+                to="/ai-assistant"
+                state={{
+                  autoPrompt: 'Cho tôi xem quy định đặt lịch, đổi giờ và hủy lịch hẹn tại phòng khám',
+                }}
               >
                 Điều khoản sử dụng
               </Link>

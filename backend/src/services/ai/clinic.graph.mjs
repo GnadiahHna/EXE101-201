@@ -28,6 +28,7 @@ import {
 } from './prompts.mjs';
 
 const require = createRequire(import.meta.url);
+const mongoose = require('mongoose');
 const {
   AiThread,
   Specialty,
@@ -40,9 +41,58 @@ const {
 const voucherService = require('../voucher.service');
 const { requireInPerson } = require('../appointmentMode');
 const { ROLES } = require('../../constants/enums');
+const { configService } = require('../../config/config.service');
+const { consumeDailyBudgetWithStatus } = require('../gemini.client');
 const { checkEmergencyTrigger, getEmergencyResponse } = require('../../utils/chatEmergency');
 const logger = require('../../utils/logger');
 const ApiError = require('../../utils/ApiError');
+
+const GUEST_THREAD_TTL_MS = 24 * 60 * 60 * 1000;
+const RESUME_LOCK_TTL_MS = 60 * 1000;
+
+function timingSafeHexEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Strip single-use PDF download tokens before persisting turns into MongoDB
+ * (live HTTP response still delivers the raw downloadToken to the requesting patient).
+ */
+function sanitizeUiPayloadForStorage(cards) {
+  if (!Array.isArray(cards) || cards.length === 0) return null;
+  return cards.map((card) => {
+    if (card && card.type === 'PDF_REPORT_CARD') {
+      const { downloadToken: _token, downloadUrl: _url, ...safeRest } = card;
+      return { ...safeRest, tokenRedacted: true };
+    }
+    return card;
+  });
+}
+
+async function enforceAiAgentBudgetAndPolicy() {
+  if (!configService.aiProcessingEnabled) {
+    throw new ApiError(
+      503,
+      'Tính năng Trợ lý AI hiện đang tạm dừng bảo trì. Vui lòng thử lại sau.',
+      'AI_DISABLED',
+    );
+  }
+  if (process.env.NODE_ENV === 'test' && mongoose.connection.readyState !== 1) {
+    return;
+  }
+  const budget = await consumeDailyBudgetWithStatus('ai_agent', configService.aiAgentDailyBudget);
+  if (!budget.allowed) {
+    throw new ApiError(
+      429,
+      'Trợ lý AI đã đạt giới hạn lượt phục vụ hôm nay. Vui lòng liên hệ hotline phòng khám hoặc thử lại vào ngày mai.',
+      'AI_DAILY_BUDGET_EXCEEDED',
+    );
+  }
+}
 
 export const allClinicTools = [...publicTools, ...patientTools, ...reportTools];
 const toolMap = new Map(allClinicTools.map((t) => [t.name, t]));
@@ -382,6 +432,27 @@ export function getCompiledClinicGraph() {
     }
     const useComplex = Boolean(config?.configurable?.useComplexModel);
     const customLlm = config?.configurable?.llm || null;
+    try {
+      await enforceAiAgentBudgetAndPolicy();
+    } catch (policyErr) {
+      const last = state.messages.at(-1);
+      if (last?._getType?.() === 'tool') {
+        if (config.configurable?.uiCollector?.length) {
+          return { messages: [new AIMessage('Vui lòng xem kết quả trong các thẻ bên dưới.')] };
+        }
+        if (WRITE_TOOL_NAMES.has(last.name)) {
+          return {
+            messages: [
+              new AIMessage(
+                'Thao tác đã hoàn tất. Bạn vui lòng kiểm tra lại thông tin lịch hẹn hoặc hồ sơ của mình.',
+              ),
+            ],
+          };
+        }
+      }
+      throw policyErr;
+    }
+
     let model;
     let response;
     try {
@@ -624,7 +695,12 @@ export function getCompiledClinicGraph() {
   return compiledGraphCache;
 }
 
-async function resolveAndAuthorizeThread({ threadId, user, initialTitleSeed = '' }) {
+async function resolveAndAuthorizeThread({
+  threadId,
+  user,
+  guestSessionHash = null,
+  initialTitleSeed = '',
+}) {
   const numUserId = user?.id ? Number(user.id) : null;
 
   if (user && user.userType && user.userType !== ROLES.PATIENT) {
@@ -635,40 +711,57 @@ async function resolveAndAuthorizeThread({ threadId, user, initialTitleSeed = ''
     );
   }
 
-  const cleanThreadId =
-    threadId && typeof threadId === 'string' && threadId.trim()
-      ? threadId.trim()
-      : `thr_${crypto.randomUUID()}`;
+  const requestedThreadId =
+    threadId && typeof threadId === 'string' && threadId.trim() ? threadId.trim() : null;
 
-  let threadDoc = await AiThread.findOne({ threadId: cleanThreadId, isArchived: false });
+  if (requestedThreadId) {
+    const threadDoc = await AiThread.findOne({ threadId: requestedThreadId, isArchived: false });
+    if (!threadDoc) {
+      throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
+    }
 
-  if (threadDoc) {
     if (threadDoc.userId !== null) {
       if (!numUserId || Number(threadDoc.userId) !== numUserId) {
         throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
       }
-    } else if (numUserId) {
-      // Guest logged in and continued on the same thread -> bind ownership to Patient
-      threadDoc.userId = numUserId;
-      await threadDoc.save();
+      return threadDoc;
     }
-  } else {
-    const title = initialTitleSeed
-      ? String(initialTitleSeed).trim().slice(0, 80)
-      : 'Cuộc trò chuyện mới';
-    threadDoc = await AiThread.create({
-      threadId: cleanThreadId,
-      userId: numUserId,
-      title,
-      lastMessagePreview: '',
-      messageCount: 0,
-      hasPendingInterrupt: false,
-      pendingInterrupt: null,
-      turns: [],
-    });
+
+    // Guest-owned thread: require matching signed guest session cookie to continue or adopt
+    if (!timingSafeHexEqual(threadDoc.guestSessionHash, guestSessionHash)) {
+      throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
+    }
+
+    if (numUserId) {
+      // Same browser user logged in as Patient -> bind ownership & clear guest expiry
+      threadDoc.userId = numUserId;
+      threadDoc.guestSessionHash = null;
+      threadDoc.expiresAt = null;
+      await threadDoc.save();
+    } else {
+      // Refresh guest thread sliding TTL
+      threadDoc.expiresAt = new Date(Date.now() + GUEST_THREAD_TTL_MS);
+    }
+
+    return threadDoc;
   }
 
-  return threadDoc;
+  const newThreadId = `thr_${crypto.randomUUID()}`;
+  const title = initialTitleSeed
+    ? String(initialTitleSeed).trim().slice(0, 80)
+    : 'Cuộc trò chuyện mới';
+  return AiThread.create({
+    threadId: newThreadId,
+    userId: numUserId,
+    guestSessionHash: numUserId ? null : guestSessionHash || null,
+    expiresAt: numUserId ? null : new Date(Date.now() + GUEST_THREAD_TTL_MS),
+    title,
+    lastMessagePreview: '',
+    messageCount: 0,
+    hasPendingInterrupt: false,
+    pendingInterrupt: null,
+    turns: [],
+  });
 }
 
 function buildUserSnapshot(user) {
@@ -733,6 +826,7 @@ export async function runClinicAgentChat({
   message,
   displayMessage = null,
   user = null,
+  guestSessionHash = null,
   customLlm = null,
   onProgress = null,
 }) {
@@ -752,6 +846,7 @@ export async function runClinicAgentChat({
   const threadDoc = await resolveAndAuthorizeThread({
     threadId,
     user,
+    guestSessionHash,
     initialTitleSeed: userDisplayText,
   });
 
@@ -894,7 +989,7 @@ export async function runClinicAgentChat({
       turnId: crypto.randomUUID(),
       role: 'assistant',
       text: assistantText,
-      uiPayload: uiCollector.length > 0 ? uiCollector : null,
+      uiPayload: sanitizeUiPayloadForStorage(uiCollector),
       urgency: 'normal',
       createdAt: now,
     },
@@ -940,128 +1035,164 @@ export async function resumeClinicAgent({
     throw new ApiError(400, 'Thiếu threadId cần tiếp tục', 'MISSING_THREAD_ID');
   }
 
-  const threadDoc = await AiThread.findOne({
-    threadId: threadId.trim(),
-    userId: Number(user.id),
-    isArchived: false,
-  });
+  const cleanThreadId = threadId.trim();
+  const staleCutoff = new Date(Date.now() - RESUME_LOCK_TTL_MS);
+
+  // Atomic single-flight lock prevents duplicate write tool execution on concurrent double-resume
+  const threadDoc = await AiThread.findOneAndUpdate(
+    {
+      threadId: cleanThreadId,
+      userId: Number(user.id),
+      isArchived: false,
+      hasPendingInterrupt: true,
+      $or: [{ isResuming: { $ne: true } }, { resumingAt: { $lt: staleCutoff } }],
+    },
+    {
+      $set: { isResuming: true, resumingAt: new Date() },
+    },
+    { returnDocument: 'after' },
+  );
 
   if (!threadDoc) {
-    throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
-  }
+    const existing = await AiThread.findOne({
+      threadId: cleanThreadId,
+      userId: Number(user.id),
+      isArchived: false,
+    })
+      .select('hasPendingInterrupt isResuming')
+      .lean();
 
-  if (!threadDoc.hasPendingInterrupt) {
+    if (!existing) {
+      throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
+    }
+    if (existing.hasPendingInterrupt && existing.isResuming) {
+      throw new ApiError(
+        409,
+        'Yêu cầu xác nhận đang được xử lý. Vui lòng đợi trong giây lát.',
+        'RESUME_IN_PROGRESS',
+      );
+    }
     throw new ApiError(
       409,
       'Cuộc trò chuyện này hiện không có thao tác nào đang chờ xác nhận.',
       'NO_PENDING_INTERRUPT',
     );
   }
-  // Confirmations saved before the removal of video visits may outlive a deployment.
-  if (approved) {
-    for (const item of threadDoc.pendingInterrupt?.items || []) {
-      if (item.actionType === 'CREATE_APPOINTMENT') {
-        requireInPerson(item.args?.appointmentType, item.args?.type, item.summary?.appointmentType);
+
+  try {
+    // Confirmations saved before the removal of video visits may outlive a deployment.
+    if (approved) {
+      for (const item of threadDoc.pendingInterrupt?.items || []) {
+        if (item.actionType === 'CREATE_APPOINTMENT') {
+          requireInPerson(item.args?.appointmentType, item.args?.type, item.summary?.appointmentType);
+        }
       }
     }
-  }
 
-  const graph = getCompiledClinicGraph();
-  const uiCollector = [];
-  const usageAccumulator = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
-  const executionMeta = { provider: null, model: null };
+    const graph = getCompiledClinicGraph();
+    const uiCollector = [];
+    const usageAccumulator = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+    const executionMeta = { provider: null, model: null };
 
-  const graphConfig = {
-    configurable: {
-      thread_id: threadDoc.threadId,
-      previousConfirmation: threadDoc.pendingInterrupt,
-      user: buildUserSnapshot(user),
-      uiCollector,
-      usageAccumulator,
-      executionMeta,
-      useComplexModel: false,
-      llm: customLlm,
-      onProgress,
-    },
-  };
+    const graphConfig = {
+      configurable: {
+        thread_id: threadDoc.threadId,
+        previousConfirmation: threadDoc.pendingInterrupt,
+        user: buildUserSnapshot(user),
+        uiCollector,
+        usageAccumulator,
+        executionMeta,
+        useComplexModel: false,
+        llm: customLlm,
+        onProgress,
+      },
+    };
 
-  const result = await graph.invoke(
-    new Command({
-      resume: { approved: Boolean(approved) },
-    }),
-    graphConfig,
-  );
+    const result = await graph.invoke(
+      new Command({
+        resume: { approved: Boolean(approved) },
+      }),
+      graphConfig,
+    );
 
-  const interrupts = Array.isArray(result?.__interrupt__) ? result.__interrupt__ : [];
-  const nextInterrupt = interrupts.length > 0 ? interrupts[0].value : null;
+    const interrupts = Array.isArray(result?.__interrupt__) ? result.__interrupt__ : [];
+    const nextInterrupt = interrupts.length > 0 ? interrupts[0].value : null;
 
-  let assistantText = '';
-  if (nextInterrupt) {
-    assistantText = 'Vui lòng kiểm tra và xác nhận bước tiếp theo bên dưới:';
-    uiCollector.push(nextInterrupt);
-  } else {
-    const lastMsg = result.messages[result.messages.length - 1];
-    assistantText =
-      extractAssistantText(lastMsg) ||
-      (approved
-        ? 'Thao tác đã được thực hiện thành công.'
-        : 'Đã hủy thao tác theo yêu cầu của bạn.');
-  }
+    let assistantText = '';
+    if (nextInterrupt) {
+      assistantText = 'Vui lòng kiểm tra và xác nhận bước tiếp theo bên dưới:';
+      uiCollector.push(nextInterrupt);
+    } else {
+      const lastMsg = result.messages[result.messages.length - 1];
+      assistantText =
+        extractAssistantText(lastMsg) ||
+        (approved
+          ? 'Thao tác đã được thực hiện thành công.'
+          : 'Đã hủy thao tác theo yêu cầu của bạn.');
+    }
 
-  logger.info(
-    {
-      event: 'AI_AGENT_RESUME_TURN',
-      threadId: threadDoc.threadId,
-      userId: user.id,
-      approved: Boolean(approved),
-      tokenUsage: usageAccumulator,
-    },
-    '[AiAgent] Resumed interrupted turn',
-  );
+    logger.info(
+      {
+        event: 'AI_AGENT_RESUME_TURN',
+        threadId: threadDoc.threadId,
+        userId: user.id,
+        approved: Boolean(approved),
+        tokenUsage: usageAccumulator,
+      },
+      '[AiAgent] Resumed interrupted turn',
+    );
 
-  settlePendingConfirmTurns(threadDoc, approved ? 'APPROVED' : 'CANCELLED');
+    settlePendingConfirmTurns(threadDoc, approved ? 'APPROVED' : 'CANCELLED');
 
-  const now = new Date();
-  if (userConfirmText) {
+    const now = new Date();
+    if (userConfirmText) {
+      threadDoc.turns.push({
+        turnId: crypto.randomUUID(),
+        role: 'user',
+        text: userConfirmText,
+        createdAt: now,
+      });
+      threadDoc.messageCount += 1;
+    }
+
     threadDoc.turns.push({
       turnId: crypto.randomUUID(),
-      role: 'user',
-      text: userConfirmText,
+      role: 'assistant',
+      text: assistantText,
+      uiPayload: sanitizeUiPayloadForStorage(uiCollector),
+      urgency: 'normal',
       createdAt: now,
     });
+    if (threadDoc.turns.length > 80) {
+      threadDoc.turns = threadDoc.turns.slice(-80);
+    }
     threadDoc.messageCount += 1;
-  }
+    threadDoc.lastMessagePreview = assistantText.slice(0, 200);
+    threadDoc.hasPendingInterrupt = Boolean(nextInterrupt);
+    threadDoc.pendingInterrupt = nextInterrupt || null;
+    threadDoc.isResuming = false;
+    threadDoc.resumingAt = null;
+    threadDoc.tokenUsage.inputTokens += usageAccumulator.inputTokens;
+    threadDoc.tokenUsage.outputTokens += usageAccumulator.outputTokens;
+    threadDoc.tokenUsage.cachedInputTokens += usageAccumulator.cachedInputTokens;
+    await threadDoc.save();
 
-  threadDoc.turns.push({
-    turnId: crypto.randomUUID(),
-    role: 'assistant',
-    text: assistantText,
-    uiPayload: uiCollector.length > 0 ? uiCollector : null,
-    urgency: 'normal',
-    createdAt: now,
-  });
-  if (threadDoc.turns.length > 80) {
-    threadDoc.turns = threadDoc.turns.slice(-80);
+    return {
+      threadId: threadDoc.threadId,
+      provider: executionMeta.provider,
+      model: executionMeta.model,
+      approved: Boolean(approved),
+      text: assistantText,
+      urgency: 'normal',
+      uiPayload: uiCollector,
+      interruptState: nextInterrupt,
+    };
+  } finally {
+    await AiThread.updateOne(
+      { threadId: cleanThreadId },
+      { $set: { isResuming: false, resumingAt: null } },
+    ).catch(() => {});
   }
-  threadDoc.messageCount += 1;
-  threadDoc.lastMessagePreview = assistantText.slice(0, 200);
-  threadDoc.hasPendingInterrupt = Boolean(nextInterrupt);
-  threadDoc.pendingInterrupt = nextInterrupt || null;
-  threadDoc.tokenUsage.inputTokens += usageAccumulator.inputTokens;
-  threadDoc.tokenUsage.outputTokens += usageAccumulator.outputTokens;
-  threadDoc.tokenUsage.cachedInputTokens += usageAccumulator.cachedInputTokens;
-  await threadDoc.save();
-
-  return {
-    threadId: threadDoc.threadId,
-    provider: executionMeta.provider,
-    model: executionMeta.model,
-    approved: Boolean(approved),
-    text: assistantText,
-    urgency: 'normal',
-    uiPayload: uiCollector,
-    interruptState: nextInterrupt,
-  };
 }
 
 export async function listPatientThreads(user) {
@@ -1128,7 +1259,7 @@ export async function getPatientThreadDetail(user, threadId) {
     pendingInterrupt: thread.pendingInterrupt || null,
     turns: rawTurns.map((turn, turnIdx) => {
       const normalizedPayload = Array.isArray(turn.uiPayload)
-        ? turn.uiPayload.map((card) => {
+        ? sanitizeUiPayloadForStorage(turn.uiPayload).map((card) => {
             if (card && card.type === 'CONFIRM_REQUIRED' && !card.settledStatus) {
               if (!hasPending || turnIdx !== lastUnsettledConfirmIdx) {
                 return { ...card, settledStatus: 'SUPERSEDED' };

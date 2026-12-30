@@ -1,13 +1,70 @@
+const crypto = require('crypto');
 const z = require('zod');
 const ApiError = require('../utils/ApiError');
 const { sendSuccess } = require('../utils/response');
 const { ROLES } = require('../constants/enums');
+const { configService } = require('../config/config.service');
 const { consumeAndBuildMedicalPdfBuffer } = require('../services/ai/pdfReport.service');
 const {
   MAX_TTS_TEXT_LENGTH,
   synthesizeFemaleSpeechBuffer,
   transcribeAudioBuffer,
 } = require('../services/ai/speech.service');
+
+const GUEST_SESSION_COOKIE = 'ai_guest_sid';
+const GUEST_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+function signGuestSessionId(rawId) {
+  const sig = crypto
+    .createHmac('sha256', configService.aiGuestSessionSecret)
+    .update(rawId)
+    .digest('hex')
+    .slice(0, 32);
+  return `${rawId}.${sig}`;
+}
+
+function extractVerifiedGuestSessionId(req) {
+  const rawCookie = req.cookies?.[GUEST_SESSION_COOKIE];
+  if (typeof rawCookie !== 'string' || !rawCookie.includes('.')) {
+    return null;
+  }
+  const dotIdx = rawCookie.lastIndexOf('.');
+  const rawId = rawCookie.slice(0, dotIdx);
+  const providedSig = rawCookie.slice(dotIdx + 1);
+  if (!/^gs_[a-f0-9]{48}$/.test(rawId) || !/^[a-f0-9]{32}$/.test(providedSig)) {
+    return null;
+  }
+  const expectedSig = crypto
+    .createHmac('sha256', configService.aiGuestSessionSecret)
+    .update(rawId)
+    .digest('hex')
+    .slice(0, 32);
+  const a = Buffer.from(providedSig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+  return rawId;
+}
+
+function hashGuestSessionId(rawId) {
+  return crypto.createHash('sha256').update(String(rawId)).digest('hex');
+}
+
+function resolveGuestSessionHash(req, res) {
+  let sid = extractVerifiedGuestSessionId(req);
+  if (!sid && !req.user) {
+    sid = `gs_${crypto.randomBytes(24).toString('hex')}`;
+    res.cookie(GUEST_SESSION_COOKIE, signGuestSessionId(sid), {
+      httpOnly: true,
+      secure: configService.isProduction,
+      sameSite: 'lax',
+      path: '/api/ai-agent',
+      maxAge: GUEST_SESSION_TTL_MS,
+    });
+  }
+  return sid ? hashGuestSessionId(sid) : null;
+}
 
 let graphModulePromise = null;
 function loadClinicGraphModule() {
@@ -101,12 +158,14 @@ async function chat(req, res) {
     throw new ApiError(400, firstIssue?.message || 'Dữ liệu đầu vào không hợp lệ', 'VALIDATION_ERROR');
   }
 
+  const guestSessionHash = resolveGuestSessionHash(req, res);
   const { runClinicAgentChat } = await loadClinicGraphModule();
   return respondTurn(req, res, runClinicAgentChat, {
     threadId: parsed.data.threadId || null,
     message: parsed.data.message,
     displayMessage: parsed.data.displayMessage || null,
     user: req.user || null,
+    guestSessionHash,
     customLlm: getTestCustomLlm(req),
   }, 'Trợ lý AI phản hồi thành công');
 }

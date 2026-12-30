@@ -33,6 +33,17 @@ const logger = pino({
   timestamp: pino.stdTimeFunctions.isoTime,
 });
 
+function sanitizeLogUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return '';
+  const queryIdx = rawUrl.indexOf('?');
+  const pathOnly = queryIdx >= 0 ? rawUrl.slice(0, queryIdx) : rawUrl;
+  const maskedPath = pathOnly.replace(
+    /(\/api\/ai-agent\/reports\/)[^/?#]+/i,
+    '$1[REDACTED]',
+  );
+  return queryIdx >= 0 ? `${maskedPath}?[REDACTED]` : maskedPath;
+}
+
 const httpLogger = pinoHttp({
   logger,
   genReqId: (req) => getTraceId(req),
@@ -45,7 +56,7 @@ const httpLogger = pinoHttp({
     req: (req) => ({
       id: req.id,
       method: req.method,
-      url: req.url,
+      url: sanitizeLogUrl(req.url),
       ip: req.ip,
     }),
     res: (res) => ({
@@ -57,5 +68,6 @@ const httpLogger = pinoHttp({
 module.exports = {
   logger,
   httpLogger,
+  sanitizeLogUrl,
 };
 

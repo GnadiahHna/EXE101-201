@@ -539,6 +539,18 @@ class ConfigService {
     return Math.max(1, this.getNumber('AI_AGENT_RATE_LIMIT_USER_MAX', 20));
   }
 
+  get aiAgentDailyBudget() {
+    return Math.max(0, this.getNumber('AI_AGENT_DAILY_BUDGET', 300));
+  }
+
+  get aiSpeechDailyBudget() {
+    return Math.max(0, this.getNumber('AI_SPEECH_DAILY_BUDGET', 150));
+  }
+
+  get aiGuestSessionSecret() {
+    return crypto.createHmac('sha256', this.jwtSecret).update('clinic_ai_guest_session_v3').digest('hex');
+  }
+
   /**
    * Export config snapshot object for backwards compatibility.
    */
@@ -633,6 +645,8 @@ class ConfigService {
       pdfTokenTtlSeconds: this.pdfTokenTtlSeconds,
       aiAgentRateLimitGuestMax: this.aiAgentRateLimitGuestMax,
       aiAgentRateLimitUserMax: this.aiAgentRateLimitUserMax,
+      aiAgentDailyBudget: this.aiAgentDailyBudget,
+      aiSpeechDailyBudget: this.aiSpeechDailyBudget,
     };
   }
 }

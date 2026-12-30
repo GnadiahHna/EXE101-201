@@ -156,7 +156,7 @@ export default function DoctorsSection({ title = 'Đội ngũ CHUYÊN GIA - BÁC
       setSelectedDoctorModal(null);
     }
 
-    navigate(`/ai-assistant?prompt=${encodeURIComponent(promptText)}`);
+    navigate('/ai-assistant', { state: { autoPrompt: promptText } });
   };
 
   if (!loading && items.length === 0) {

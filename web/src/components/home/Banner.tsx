@@ -67,14 +67,16 @@ export default function Banner() {
       <section className="quick-action" aria-label="Tác vụ nhanh">
         <Container className="quick-action__inner">
           <NavLink
-            to="/ai-assistant?prompt=T%C3%B4i%20mu%E1%BB%91n%20%C4%91%E1%BA%B7t%20l%E1%BB%8Bch%20kh%C3%A1m%20nhanh"
+            to="/ai-assistant"
+            state={{ autoPrompt: 'Tôi muốn đặt lịch khám nhanh' }}
             className="qa-btn qa-primary"
           >
             <CalendarPlus size={20} strokeWidth={2} className="qa-icon" aria-hidden="true" />
             <span>Trợ lý AI Đặt khám</span>
           </NavLink>
           <NavLink
-            to="/ai-assistant?prompt=Cho%20t%C3%B4i%20xem%20danh%20s%C3%A1ch%20b%C3%A1c%20s%C4%A9%20v%C3%A0%20chuy%C3%AAn%20khoa"
+            to="/ai-assistant"
+            state={{ autoPrompt: 'Cho tôi xem danh sách bác sĩ và chuyên khoa' }}
             className="qa-btn qa-outline"
           >
             <Stethoscope size={20} strokeWidth={2} className="qa-icon" aria-hidden="true" />

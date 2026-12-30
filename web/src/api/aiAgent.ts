@@ -142,8 +142,9 @@ export type AiUiCard =
       profileName?: string | null;
       fromDate?: string | null;
       toDate?: string | null;
-      downloadToken: string;
-      downloadUrl: string;
+      downloadToken?: string;
+      downloadUrl?: string;
+      tokenRedacted?: boolean;
       expiresAt: string;
       ttlSeconds: number;
     }
