@@ -1,7 +1,6 @@
 const Appointment = require('../models/appointment.model');
 const PaymentTransaction = require('../models/paymentTransaction.model');
 const DoctorShift = require('../models/doctorShift.model');
-const UserVoucher = require('../models/userVoucher.model');
 const { appointmentStateService } = require('../services/appointmentState.service');
 const appointmentSlotService = require('../services/appointmentSlot.service');
 const voucherRedemptionService = require('../services/voucherRedemption.service');
@@ -100,7 +99,7 @@ const runOnce = async () => {
 
           // Transition sang EXPIRED
           await appointmentStateService.transition({
-            appointmentId: appt.id,
+            appointmentId: appt.id ?? String(appt._id),
             fromStatus: APPOINTMENT_STATUSES.PENDING_PAYMENT,
             toStatus: APPOINTMENT_STATUSES.EXPIRED,
             actor: { role: 'SYSTEM' },
@@ -127,22 +126,7 @@ const runOnce = async () => {
             }
           }
 
-          // Release voucher nếu có voucher đang gắn và đang được dùng cho appointment này
-          const txWithVoucher = await PaymentTransaction.findOne({
-            appointmentId: appt.id,
-            userVoucherId: { $ne: null },
-          });
-          if (txWithVoucher && txWithVoucher.userVoucherId) {
-            const uv = await UserVoucher.findOne({ id: txWithVoucher.userVoucherId });
-            if (uv && uv.used && uv.appointmentId === appt.id) {
-              await voucherRedemptionService.release(
-                txWithVoucher.userVoucherId,
-                appt.id,
-              ).catch((vErr) => {
-                console.error(`[paymentMaintenance] Failed to release voucher for appointment ${appt.appointmentNo}:`, vErr.message);
-              });
-            }
-          }
+          await voucherRedemptionService.releaseForAppointment(appt);
 
           // Audit
           await auditService.log({
@@ -172,7 +156,7 @@ const runOnce = async () => {
             console.error(`[paymentMaintenance] Failed to record outbox event for ${appt.appointmentNo}:`, outErr.message);
           });
         } catch (itemErr) {
-          console.error(`[paymentMaintenance] Error expiring appointment ${appt.appointmentNo || appt.id}:`, itemErr.message);
+          console.error(`[paymentMaintenance] Error expiring appointment ${appt.appointmentNo || appt.id || appt._id}:`, itemErr.message);
         }
       }
     } catch (errB) {
@@ -193,7 +177,9 @@ const runOnce = async () => {
             continue;
           }
 
-          const targetState = env.paymentSuccessTargetStateOnline || APPOINTMENT_STATUSES.CONFIRMED;
+          // Retired visits require staff review, never automatic confirmation.
+          if (appt.type === 'ONLINE') continue;
+          const targetState = env.paymentSuccessTargetStateOffline || APPOINTMENT_STATUSES.PENDING_CONFIRMATION;
 
           if (appt.status === targetState) {
             tx.needsReconcile = false;

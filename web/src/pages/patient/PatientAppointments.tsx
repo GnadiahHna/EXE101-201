@@ -55,7 +55,7 @@ function formatClinicTime(iso?: string | null): string {
   }).format(dt);
 }
 
-const statusOrder: UiStatus[] = ["PENDING_CONFIRM", "CONFIRMED", "CHECK_IN", "EXPIRED", "COMPLETED", "CANCELLED"];
+const statusOrder: UiStatus[] = ["PENDING_PAYMENT", "PENDING_CONFIRM", "CONFIRMED", "CHECK_IN", "EXPIRED", "COMPLETED", "CANCELLED"];
 
 const STATUS_META: Partial<
   Record<
@@ -69,6 +69,13 @@ const STATUS_META: Partial<
     }
   >
 > = {
+  PENDING_PAYMENT: {
+    title: "Chờ thanh toán",
+    description: "Lịch hẹn đang đợi hoàn tất thanh toán.",
+    tone: "blue",
+    badge: "Chờ thanh toán",
+    defaultReason: "Lịch hẹn chờ thanh toán",
+  },
   PENDING_CONFIRM: {
     title: "Chờ xác nhận",
     description: "Lịch hẹn đang đợi phòng khám phê duyệt.",
@@ -163,7 +170,7 @@ export default function PatientAppointments() {
     try {
       setCancelling(true);
       setCancelError(null);
-      const res = await cancelAppointment(selectedAppt.id);
+      const res = await cancelAppointment(selectedAppt.id, cancelReason.trim() || undefined);
       if (res.ok) {
         setCancelModalOpen(false);
         await loadAppointments();
@@ -301,8 +308,8 @@ export default function PatientAppointments() {
             <h1>Lịch hẹn của tôi</h1>
             <p>Theo dõi các cuộc hẹn sắp tới và chuẩn bị cho buổi khám.</p>
           </div>
-          <Link to="/appointment" className="btn btn-primary">
-            Đặt lịch khám mới
+          <Link to="/ai-assistant" className="btn btn-primary">
+            ✨ Đặt lịch qua Trợ lý AI
           </Link>
         </div>
         {error && !loading && (
@@ -354,31 +361,39 @@ export default function PatientAppointments() {
             const list = grouped[status] ?? [];
             if (!list.length) return null;
             const info = formatStatusInfo(status);
+            const active = ["PENDING_PAYMENT", "PENDING_CONFIRM", "CONFIRMED", "CHECK_IN"].includes(status);
+            const retiredOnly = active && list.every((item) => item.type === "ONLINE");
             return (
               <div key={status} className="patient-card">
                 <div className="patient-card__header">
                   <div>
-                    <h2 className="patient-card__title mb-0">{info.title}</h2>
-                    {info.description && <p className="patient-card__subtitle">{info.description}</p>}
+                    <h2 className="patient-card__title mb-0">{retiredOnly ? "Lịch hẹn cũ" : info.title}</h2>
+                    {!retiredOnly && info.description && <p className="patient-card__subtitle">{info.description}</p>}
                   </div>
-                  <div className={`patient-status-chip tone-${info.tone}`}>
-                    <span className="patient-status-chip__dot" />
-                    {info.badge}
-                  </div>
+                  {!retiredOnly && (
+                    <div className={`patient-status-chip tone-${info.tone}`}>
+                      <span className="patient-status-chip__dot" />
+                      {info.badge}
+                    </div>
+                  )}
                 </div>
                 <div className="patient-appointment-list">
                   {list.map((item) => (
                     <div key={item.id} className="patient-appointment-item">
                       <div className="d-flex justify-content-between align-items-start mb-2">
                         <div className="patient-appointment-title">
-                          {item.reason?.trim() || info.defaultReason || "Khám định kỳ"}
+                          {item.reason?.trim() || (item.type === "ONLINE" ? `Lịch hẹn #${item.appointmentNo || item.id}` : info.defaultReason || "Khám định kỳ")}
                         </div>
-                        {item.type && (
-                          <span className={`badge ${item.type === "ONLINE" ? "bg-info" : "bg-secondary"}`}>
-                            {item.type === "ONLINE" ? "Online" : "Offline"}
-                          </span>
+                        {item.type === "ONLINE" && (
+                          <span className="badge bg-secondary">Dịch vụ đã ngừng</span>
                         )}
                       </div>
+                      {active && item.type === "ONLINE" && (
+                        <Alert variant="secondary" className="small mb-3">
+                          Lịch này không còn áp dụng. Vui lòng liên hệ lễ tân để được hỗ trợ
+                          về khoản đã thanh toán hoặc đặt lịch mới tại phòng khám.
+                        </Alert>
+                      )}
                       <div className="patient-appointment-grid">
                         <div className="patient-appointment-field">
                           <span className="patient-appointment-label">Ngày</span>
@@ -461,13 +476,7 @@ export default function PatientAppointments() {
                                       <span className="badge bg-primary px-2 py-1 fs-6">
                                         {pTime}
                                       </span>
-                                      {isOnline ? (
-                                        canHaveQrStatus ? (
-                                          <span className="text-muted small">
-                                            Khám trực tuyến — không cần quét QR tại quầy
-                                          </span>
-                                        ) : null
-                                      ) : isPatientCheckedIn ? (
+                                      {isOnline ? null : isPatientCheckedIn ? (
                                         <span className="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">
                                           Đã check-in{checkedInTime ? ` lúc ${checkedInTime}` : ""}
                                         </span>

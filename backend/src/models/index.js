@@ -60,5 +60,7 @@ module.exports = {
   ImprovementDraft: require('./improvementDraft.model'),
   Notification: require('./notification.model'),
   Waitlist: require('./waitlist.model'),
+  AiThread: require('./aiThread.model'),
+  PdfReportToken: require('./pdfReportToken.model'),
 };
 

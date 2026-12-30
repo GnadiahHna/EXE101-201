@@ -34,6 +34,7 @@ async function runNoShowScan() {
     let pendingLastId = 0;
     for (let batchIdx = 0; batchIdx < MAX_BATCHES_PER_RUN; batchIdx += 1) {
       const pendingQuery = {
+        type: { $ne: 'ONLINE' },
         status: APPOINTMENT_STATUSES.PENDING_CONFIRMATION,
         $or: [
           { appointmentDate: { $lt: todayStr } },
@@ -50,16 +51,17 @@ async function runNoShowScan() {
       pendingLastId = pendingExpiredList[pendingExpiredList.length - 1].id || pendingLastId;
 
       for (const appt of pendingExpiredList) {
+        const apptIdentifier = appt.id ?? String(appt._id);
         try {
           await stateService.transition({
-            appointmentId: appt.id,
+            appointmentId: apptIdentifier,
             fromStatuses: [APPOINTMENT_STATUSES.PENDING_CONFIRMATION],
             toStatus: APPOINTMENT_STATUSES.EXPIRED,
             actor: { id: 0, role: 'SYSTEM' },
             extraFields: { note: 'Tự động chuyển sang Quá hạn do qua giờ/ngày hẹn mà chưa được xác nhận' },
           });
         } catch (err) {
-          console.warn(`[noShowScan] Lỗi chuyển trạng thái EXPIRED cho lịch #${appt.id}:`, err.message);
+          console.warn(`[noShowScan] Lỗi chuyển trạng thái EXPIRED cho lịch #${apptIdentifier}:`, err.message);
         }
       }
 
@@ -70,6 +72,7 @@ async function runNoShowScan() {
     let confirmedLastId = 0;
     for (let batchIdx = 0; batchIdx < MAX_BATCHES_PER_RUN; batchIdx += 1) {
       const confirmedQuery = {
+        type: { $ne: 'ONLINE' },
         status: APPOINTMENT_STATUSES.CONFIRMED,
         appointmentDate: { $lt: todayStr },
       };
@@ -83,16 +86,17 @@ async function runNoShowScan() {
       confirmedLastId = confirmedPassedList[confirmedPassedList.length - 1].id || confirmedLastId;
 
       for (const appt of confirmedPassedList) {
+        const apptIdentifier = appt.id ?? String(appt._id);
         try {
           await stateService.transition({
-            appointmentId: appt.id,
+            appointmentId: apptIdentifier,
             fromStatuses: [APPOINTMENT_STATUSES.CONFIRMED],
             toStatus: APPOINTMENT_STATUSES.COMPLETED,
             actor: { id: 0, role: 'SYSTEM' },
             extraFields: { note: 'Tự động chuyển sang Đã xong do lịch hẹn đã xác nhận và đã qua ngày khám' },
           });
         } catch (err) {
-          console.warn(`[noShowScan] Lỗi chuyển trạng thái COMPLETED cho lịch #${appt.id}:`, err.message);
+          console.warn(`[noShowScan] Lỗi chuyển trạng thái COMPLETED cho lịch #${apptIdentifier}:`, err.message);
         }
       }
 
@@ -103,6 +107,7 @@ async function runNoShowScan() {
     let todayLastId = 0;
     for (let batchIdx = 0; batchIdx < MAX_BATCHES_PER_RUN; batchIdx += 1) {
       const todayQuery = {
+        type: { $ne: 'ONLINE' },
         status: APPOINTMENT_STATUSES.CONFIRMED,
         appointmentDate: todayStr,
         checkedIn: false,
@@ -132,9 +137,10 @@ async function runNoShowScan() {
         const gracePeriodMs = 30 * 60 * 1000;
         if (now.getTime() > shiftEndUtc.getTime() + gracePeriodMs) {
           // Transition to NO_SHOW via State Machine
+          const apptIdentifier = appt.id ?? String(appt._id);
           try {
             await stateService.transition({
-              appointmentId: appt.id,
+              appointmentId: apptIdentifier,
               fromStatuses: [APPOINTMENT_STATUSES.CONFIRMED],
               toStatus: APPOINTMENT_STATUSES.NO_SHOW,
               actor: { id: 0, role: 'SYSTEM' },
@@ -165,7 +171,7 @@ async function runNoShowScan() {
               await patientUser.save();
             }
           } catch (transErr) {
-            console.warn(`[noShowScan] Lỗi chuyển trạng thái NO_SHOW cho lịch #${appt.id}:`, transErr.message);
+            console.warn(`[noShowScan] Lỗi chuyển trạng thái NO_SHOW cho lịch #${apptIdentifier}:`, transErr.message);
           }
         }
       }

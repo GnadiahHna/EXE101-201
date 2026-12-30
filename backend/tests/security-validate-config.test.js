@@ -6,7 +6,6 @@ describe('Security Config Validation (Fail-Fast)', () => {
   it('Production boot fails if JWT_SECRET is missing', () => {
     const invalidEnv = {
       NODE_ENV: 'production',
-      JOIN_TOKEN_SECRET: 'a'.repeat(35),
       VNP_TMN_CODE: 'TMNCODE',
       VNP_HASH_SECRET: 'HASHSECRET',
       VNP_RETURN_URL: 'https://example.com/return',
@@ -39,7 +38,6 @@ describe('Security Config Validation (Fail-Fast)', () => {
     const invalidEnv = {
       NODE_ENV: 'production',
       JWT_SECRET: 'super_secret_jwt_key_that_is_long_enough_123',
-      JOIN_TOKEN_SECRET: 'a'.repeat(35),
       VNP_TMN_CODE: 'TMNCODE',
       // VNP_HASH_SECRET missing
       VNP_RETURN_URL: 'https://example.com/return',
@@ -71,7 +69,6 @@ describe('Security Config Validation (Fail-Fast)', () => {
     const invalidEnv = {
       NODE_ENV: 'production',
       JWT_SECRET: 'super_secret_jwt_key_that_is_long_enough_123',
-      JOIN_TOKEN_SECRET: 'different_super_secret_key_long_enough_456',
       VNP_TMN_CODE: 'TMNCODE',
       VNP_HASH_SECRET: 'HASHSECRET',
       VNP_RETURN_URL: 'https://example.com/return',
@@ -103,7 +100,6 @@ describe('Security Config Validation (Fail-Fast)', () => {
     const validEnv = {
       NODE_ENV: 'production',
       JWT_SECRET: 'super_secure_production_jwt_secret_key_1234567890',
-      JOIN_TOKEN_SECRET: 'completely_different_join_token_secret_0987654321',
       VNP_TMN_CODE: 'TMNCODE_PROD',
       VNP_HASH_SECRET: 'HASHSECRET_PROD_123456',
       VNP_RETURN_URL: 'https://clinic.example.com/payment/return',

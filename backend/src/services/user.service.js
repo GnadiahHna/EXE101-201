@@ -27,8 +27,40 @@ const {
 const { resolveSpecialty } = require('./specialty.service');
 const { validatePasswordStrength } = require('../utils/passwordSecurity');
 const env = require('../config/env');
+const { clock } = require('./clock.service');
 const { recordAudit, buildAuditDiff, sanitizeSnapshot } = require('./audit.service');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
+
+/**
+ * Compute live booking-lock status (auto-expires once bookingLockedUntil <= now).
+ */
+function computeBookingLockState(u, now = clock.now()) {
+  if (!u) {
+    return {
+      isBookingLocked: false,
+      bookingLockedAt: null,
+      bookingLockedUntil: null,
+      bookingLockedReason: null,
+    };
+  }
+  const lockDurationHours = env.bookingLockDurationHours || 24;
+  let effectiveUntil = null;
+  if (u.bookingLockedUntil) {
+    const dt = new Date(u.bookingLockedUntil);
+    if (!Number.isNaN(dt.getTime())) effectiveUntil = dt;
+  } else if (u.isBookingLocked && u.bookingLockedAt) {
+    const dt = new Date(new Date(u.bookingLockedAt).getTime() + lockDurationHours * 3600 * 1000);
+    if (!Number.isNaN(dt.getTime())) effectiveUntil = dt;
+  }
+
+  const active = Boolean(effectiveUntil && effectiveUntil > now);
+  return {
+    isBookingLocked: active,
+    bookingLockedAt: active ? u.bookingLockedAt || null : null,
+    bookingLockedUntil: active ? effectiveUntil : null,
+    bookingLockedReason: active ? u.bookingLockedReason || null : null,
+  };
+}
 
 /**
  * Batch-enrich user DTOs with `specialtyName` (avoids N+1 queries on list endpoints).
@@ -52,8 +84,10 @@ async function enrichUsersWithSpecialty(userDocs) {
     specialtyMap = new Map(specialties.map((sp) => [sp.id, sp.name]));
   }
 
+  const now = clock.now();
   return plainUsers.map((u) => ({
     ...u,
+    ...computeBookingLockState(u, now),
     specialtyName: u.specialtyId ? specialtyMap.get(u.specialtyId) || null : null,
   }));
 }
@@ -222,8 +256,23 @@ async function listUsers({
     filter.userType = normalizeRole(role);
   }
 
+  const andConditions = [];
+
   if (onlyDisabled) {
-    filter.isEnable = false;
+    const now = clock.now();
+    const lockDurationHours = env.bookingLockDurationHours || 24;
+    const lockCutoff = new Date(now.getTime() - lockDurationHours * 3600 * 1000);
+    andConditions.push({
+      $or: [
+        { isEnable: false },
+        { bookingLockedUntil: { $gt: now } },
+        {
+          isBookingLocked: true,
+          bookingLockedUntil: null,
+          bookingLockedAt: { $gt: lockCutoff },
+        },
+      ],
+    });
   } else if (!includeDisabled) {
     filter.isEnable = true;
   }
@@ -236,14 +285,22 @@ async function listUsers({
     const safeRegex = new RegExp(escapeRegex(keyword.trim()), 'i');
     // If query is for public doctor listing, do NOT filter by email or phoneNumber
     if (role === ROLES.DOCTOR && !actor) {
-      filter.$or = [{ fullName: safeRegex }];
+      andConditions.push({ $or: [{ fullName: safeRegex }] });
     } else {
-      filter.$or = [
-        { fullName: safeRegex },
-        { email: safeRegex },
-        { phoneNumber: safeRegex },
-      ];
+      andConditions.push({
+        $or: [
+          { fullName: safeRegex },
+          { email: safeRegex },
+          { phoneNumber: safeRegex },
+        ],
+      });
     }
+  }
+
+  if (andConditions.length === 1) {
+    Object.assign(filter, andConditions[0]);
+  } else if (andConditions.length > 1) {
+    filter.$and = andConditions;
   }
 
   const paging = parsePagination({ page, limit }, { defaultLimit: 100, maxLimit: 100 });
@@ -585,15 +642,26 @@ async function unlockUser(actor, targetId, { reason = null, req = null } = {}) {
   }
 
   const beforeSnap = await enrichSingleUser(user);
+  const wasBookingLocked = Boolean(beforeSnap.isBookingLocked);
   const resolvedReason =
     typeof reason === 'string' && reason.trim()
       ? reason.trim()
-      : 'Mở khóa tài khoản bởi quản trị viên';
+      : actor.userType === ROLES.RECEPTIONIST
+        ? 'Mở khóa tài khoản bởi lễ tân'
+        : 'Mở khóa tài khoản bởi quản trị viên';
 
   user.isEnable = true;
   user.disabledAt = null;
   user.disabledBy = null;
   user.disabledReason = null;
+
+  if (wasBookingLocked || user.isBookingLocked) {
+    user.isBookingLocked = false;
+    user.bookingLockedAt = null;
+    user.bookingLockedUntil = null;
+    user.bookingLockedReason = null;
+    user.bookingUnlockedAt = clock.now();
+  }
   await user.save();
 
   const afterSnap = await enrichSingleUser(user);
@@ -610,9 +678,99 @@ async function unlockUser(actor, targetId, { reason = null, req = null } = {}) {
       'disabledAt',
       'disabledBy',
       'disabledReason',
+      'isBookingLocked',
+      'bookingLockedAt',
+      'bookingLockedUntil',
+      'bookingLockedReason',
     ]),
     req,
   });
+
+  if (wasBookingLocked && user.userType === ROLES.PATIENT) {
+    try {
+      const { notificationService } = require('./notification.service');
+      await notificationService.notifyUser({
+        userId: user.id,
+        title: 'Đã mở khóa quyền đặt lịch khám',
+        message:
+          'Quyền đặt lịch khám mới của tài khoản bạn đã được phòng khám mở khóa. Bạn có thể đặt lịch khám bình thường ngay bây giờ.',
+        type: 'SYSTEM',
+        link: '/ai-assistant',
+        metadata: { unlockedBy: actor.id, unlockedByRole: actor.userType },
+        sendEmail: true,
+      });
+    } catch (notifErr) {
+      console.warn('[userService.unlockUser] Failed to notify unlocked patient:', notifErr.message);
+    }
+  }
+
+  return afterSnap;
+}
+
+/**
+ * Unlock temporary 24h booking lock for a Patient account (Admin & Receptionist).
+ */
+async function unlockBookingLock(actor, targetId, { reason = null, req = null } = {}) {
+  const numericId = parsePositiveInt(targetId, 'userId');
+  const user = await User.findOne({ id: numericId });
+  if (!user) {
+    throw new ApiError(404, `Không tìm thấy người dùng với ID #${numericId}`);
+  }
+
+  if (actor.userType === ROLES.RECEPTIONIST && user.userType !== ROLES.PATIENT) {
+    throw new ApiError(403, 'Lễ tân chỉ được phép mở khóa đặt lịch cho tài khoản Bệnh nhân');
+  }
+
+  const beforeSnap = await enrichSingleUser(user);
+  const now = clock.now();
+  const resolvedReason =
+    typeof reason === 'string' && reason.trim()
+      ? reason.trim()
+      : actor.userType === ROLES.RECEPTIONIST
+        ? 'Mở khóa quyền đặt lịch bởi lễ tân'
+        : 'Mở khóa quyền đặt lịch bởi quản trị viên';
+
+  user.isBookingLocked = false;
+  user.bookingLockedAt = null;
+  user.bookingLockedUntil = null;
+  user.bookingLockedReason = null;
+  user.bookingUnlockedAt = now;
+  await user.save();
+
+  const afterSnap = await enrichSingleUser(user);
+
+  await recordAudit({
+    actor,
+    action: AUDIT_ACTIONS.BOOKING_UNLOCK,
+    targetType: 'User',
+    targetId: user.id,
+    reason: resolvedReason,
+    changes: buildAuditDiff(beforeSnap, afterSnap, [
+      'isBookingLocked',
+      'bookingLockedAt',
+      'bookingLockedUntil',
+      'bookingLockedReason',
+    ]),
+    req,
+  });
+
+  if (user.userType === ROLES.PATIENT) {
+    try {
+      const { notificationService } = require('./notification.service');
+      await notificationService.notifyUser({
+        userId: user.id,
+        title: 'Đã mở khóa quyền đặt lịch khám',
+        message:
+          'Quyền đặt lịch khám mới của tài khoản bạn đã được phòng khám mở khóa. Bạn có thể đặt lịch khám bình thường ngay bây giờ.',
+        type: 'SYSTEM',
+        link: '/ai-assistant',
+        metadata: { unlockedBy: actor.id, unlockedByRole: actor.userType },
+        sendEmail: true,
+      });
+    } catch (notifErr) {
+      console.warn('[userService.unlockBookingLock] Failed to notify patient:', notifErr.message);
+    }
+  }
 
   return afterSnap;
 }
@@ -801,6 +959,7 @@ module.exports = {
   updateUser,
   lockUser,
   unlockUser,
+  unlockBookingLock,
   deleteStaff,
   updateOwnProfile,
   searchUsers,

@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { requireInPerson } = require('./appointmentMode');
 const {
   PaymentTransaction,
   Appointment,
@@ -151,6 +152,7 @@ class PaymentService {
     if (!appointment || appointment.patientId !== numUserId) {
       throw new ApiError(404, 'Không tìm thấy lịch hẹn hoặc lịch hẹn không thuộc về bạn', 'APPOINTMENT_NOT_FOUND');
     }
+    requireInPerson(appointment.type);
 
     // 2. Kiểm tra trạng thái lịch hẹn: phải là PENDING_PAYMENT
     if (appointment.status !== APPOINTMENT_STATUSES.PENDING_PAYMENT) {
@@ -190,21 +192,49 @@ class PaymentService {
     const patientCount = Array.isArray(appointment.patients) && appointment.patients.length > 0
       ? appointment.patients.length
       : 1;
-    const totalAmount = consultationFee * patientCount;
+    const totalAmount = appointment.appliedVouchers?.length && appointment.originalAmount != null
+      ? appointment.originalAmount : consultationFee * patientCount;
 
-    // 5. Áp dụng voucher (nếu có userVoucherId)
+    // 5. Áp dụng voucher (nếu có userVoucherId hoặc đã gắn sẵn trên lịch hẹn)
     let discountAmount = 0;
     let appliedVoucherId = null;
 
-    if (userVoucherId !== undefined && userVoucherId !== null && userVoucherId !== '') {
+    const existingUserVoucherId = appointment.userVoucherId ? Number(appointment.userVoucherId) : null;
+    const hasNewVoucherParam =
+      userVoucherId !== undefined && userVoucherId !== null && userVoucherId !== '';
+
+    // Booking vouchers belong to the appointment, not to a single payment attempt.
+    // A failed/expired transaction must only release a voucher redeemed for that attempt.
+    if (appointment.appliedVouchers?.length) {
+      if (hasNewVoucherParam && !appointment.appliedVouchers.some((v) => v.userVoucherId === Number(userVoucherId))) {
+        throw new ApiError(409, 'Vui lòng áp ưu đãi vào lịch hẹn trước khi thanh toán.', 'VOUCHER_ALREADY_APPLIED');
+      }
+      discountAmount = Math.min(totalAmount, Math.max(0, Number(appointment.discountAmount) || 0));
+    } else if (hasNewVoucherParam) {
       const numVoucherId = Number(userVoucherId);
-      const redeemRes = await voucherRedemptionService.redeem(user, numVoucherId, {
-        appointmentId: appointment.id,
-        totalAmount,
-        req,
-      });
-      discountAmount = redeemRes.discountAmount || 0;
-      appliedVoucherId = numVoucherId;
+      if (existingUserVoucherId && existingUserVoucherId !== numVoucherId) {
+        throw new ApiError(
+          409,
+          'Lịch hẹn này đã áp dụng một mã voucher khác',
+          'VOUCHER_ALREADY_APPLIED',
+        );
+      }
+      if (existingUserVoucherId && existingUserVoucherId === numVoucherId) {
+        discountAmount = Math.min(totalAmount, Math.max(0, Number(appointment.discountAmount) || 0));
+        appliedVoucherId = existingUserVoucherId;
+      } else {
+        const redeemRes = await voucherRedemptionService.redeem(user, numVoucherId, {
+          forPayment: true,
+          appointmentId: appointment.id,
+          totalAmount,
+          req,
+        });
+        discountAmount = redeemRes.discountAmount || 0;
+        appliedVoucherId = numVoucherId;
+      }
+    } else if (existingUserVoucherId && Number(appointment.discountAmount) > 0) {
+      discountAmount = Math.min(totalAmount, Number(appointment.discountAmount));
+      appliedVoucherId = existingUserVoucherId;
     }
 
     try {
@@ -428,8 +458,9 @@ class PaymentService {
       // 6. Chuyển trạng thái Appointment qua appointmentStateService
       const appointment = await Appointment.findOne({ id: transaction.appointmentId });
       if (appointment) {
-        // Nếu lịch đã CANCELLED hoặc EXPIRED khi tiền về: đánh dấu needsReconcile và refundRequired=true trên lịch, audit, không cố CONFIRMED
+        // Never confirm an obsolete visit when a previously issued payment link settles late.
         if (
+          appointment.type === 'ONLINE' ||
           appointment.status === APPOINTMENT_STATUSES.CANCELLED ||
           appointment.status === APPOINTMENT_STATUSES.EXPIRED
         ) {
@@ -462,10 +493,7 @@ class PaymentService {
             req,
           });
         } else {
-          const isOnline = appointment.type === 'ONLINE';
-          const targetState = isOnline
-            ? env.paymentSuccessTargetStateOnline || 'CONFIRMED'
-            : env.paymentSuccessTargetStateOffline || 'PENDING_CONFIRMATION';
+          const targetState = env.paymentSuccessTargetStateOffline || APPOINTMENT_STATUSES.PENDING_CONFIRMATION;
 
           if (appointment.status !== targetState) {
             try {

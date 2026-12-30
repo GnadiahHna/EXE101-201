@@ -1,9 +1,18 @@
+import { useState } from 'react';
 import { Carousel, Container } from 'react-bootstrap';
 import { NavLink } from 'react-router-dom';
+import { CalendarPlus, Info, Pause, Play, Stethoscope } from 'lucide-react';
 import { carouselData } from '../../data/carouselData';
 import '../../styles/banner.css';
 
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export default function Banner() {
+  const [isPaused, setIsPaused] = useState<boolean>(prefersReducedMotion);
+
   return (
     <>
       <section className="banner" aria-label="Banner nổi bật">
@@ -11,50 +20,70 @@ export default function Banner() {
           controls
           indicators
           pause="hover"
-          interval={5000}   // ms (null để tắt auto)
-          fade              // bỏ nếu muốn slide ngang
+          interval={isPaused ? null : 5000}
+          fade
           touch
           keyboard
         >
           {carouselData.map((s, i) => (
-            <Carousel.Item key={i}>
-              <img className="d-block w-100 banner-img" src={s.src} alt={s.alt} />
+            <Carousel.Item key={s.src}>
+              <img
+                className="d-block w-100 banner-img"
+                src={s.src}
+                alt={s.alt}
+                loading={i === 0 ? 'eager' : 'lazy'}
+                decoding="async"
+                fetchPriority={i === 0 ? 'high' : 'auto'}
+              />
             </Carousel.Item>
           ))}
         </Carousel>
+
+        {carouselData.length > 1 && (
+          <button
+            type="button"
+            className="banner-pause-btn"
+            onClick={() => setIsPaused((prev) => !prev)}
+            aria-pressed={isPaused}
+            aria-label={isPaused ? 'Tiếp tục trình chiếu banner' : 'Tạm dừng trình chiếu banner'}
+            title={isPaused ? 'Tiếp tục trình chiếu' : 'Tạm dừng trình chiếu'}
+          >
+            {isPaused ? (
+              <>
+                <Play size={16} strokeWidth={2} aria-hidden="true" />
+                <span className="banner-pause-btn__label">Phát</span>
+              </>
+            ) : (
+              <>
+                <Pause size={16} strokeWidth={2} aria-hidden="true" />
+                <span className="banner-pause-btn__label">Tạm dừng</span>
+              </>
+            )}
+          </button>
+        )}
       </section>
 
-      {/* Quick actions đè lên cạnh dưới của banner */}
+      {/* Quick actions chồng lên cạnh dưới của banner */}
       <section className="quick-action" aria-label="Tác vụ nhanh">
         <Container className="quick-action__inner">
-          <NavLink to="/appointment" className="qa-btn qa-primary">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="qa-icon" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
-              <line x1="16" y1="2" x2="16" y2="6"/>
-              <line x1="8" y1="2" x2="8" y2="6"/>
-              <line x1="3" y1="10" x2="21" y2="10"/>
-              <line x1="12" y1="14" x2="12" y2="18"/>
-              <line x1="10" y1="16" x2="14" y2="16"/>
-            </svg>
-            <span>Đăng ký ngay</span>
+          <NavLink
+            to="/ai-assistant?prompt=T%C3%B4i%20mu%E1%BB%91n%20%C4%91%E1%BA%B7t%20l%E1%BB%8Bch%20kh%C3%A1m%20nhanh"
+            className="qa-btn qa-primary"
+          >
+            <CalendarPlus size={20} strokeWidth={2} className="qa-icon" aria-hidden="true" />
+            <span>Trợ lý AI Đặt khám</span>
           </NavLink>
-          <NavLink to="/doctors" className="qa-btn qa-outline">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="qa-icon" aria-hidden="true">
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
-              <circle cx="9" cy="7" r="4"/>
-              <circle cx="19" cy="11" r="2"/>
-              <path d="M19 13v1a2 2 0 0 1-2 2"/>
-            </svg>
-            <span>Tìm bác sĩ</span>
+          <NavLink
+            to="/ai-assistant?prompt=Cho%20t%C3%B4i%20xem%20danh%20s%C3%A1ch%20b%C3%A1c%20s%C4%A9%20v%C3%A0%20chuy%C3%AAn%20khoa"
+            className="qa-btn qa-outline"
+          >
+            <Stethoscope size={20} strokeWidth={2} className="qa-icon" aria-hidden="true" />
+            <span>Tra cứu Bác sĩ qua AI</span>
           </NavLink>
-          <NavLink to="/about" className="qa-btn qa-light">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="qa-icon" aria-hidden="true">
-              <circle cx="12" cy="12" r="10"/>
-              <line x1="12" y1="16" x2="12" y2="12"/>
-              <line x1="12" y1="8" x2="12.01" y2="8"/>
-            </svg>
-            <span>Tìm hiểu thêm</span>
-          </NavLink>
+          <a href="#gioi-thieu" className="qa-btn qa-light">
+            <Info size={20} strokeWidth={2} className="qa-icon" aria-hidden="true" />
+            <span>Giới thiệu Phòng khám</span>
+          </a>
         </Container>
       </section>
     </>

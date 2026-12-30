@@ -84,6 +84,20 @@ const sendConfirmationEmail = async (req, res) => {
   });
 };
 
+const applyVoucher = async (req, res) => {
+  const result = await patientAppointmentService.applyVoucherToAppointment(
+    req.user,
+    req.params.id,
+    req.body,
+    req,
+  );
+  return sendSuccess(res, {
+    statusCode: 200,
+    message: 'Áp dụng mã giảm giá thành công',
+    data: result,
+  });
+};
+
 module.exports = {
   createAppointment,
   getMyUpcomingAppointments,
@@ -91,4 +105,5 @@ module.exports = {
   getAppointmentDetail,
   cancelAppointment,
   sendConfirmationEmail,
+  applyVoucher,
 };

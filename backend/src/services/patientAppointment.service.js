@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { requireInPerson } = require('./appointmentMode');
 const {
   Appointment,
   DoctorShift,
@@ -6,7 +7,6 @@ const {
   Specialty,
   PatientProfile,
   Prescription,
-  UserVoucher,
 } = require('../models');
 const { ROLES, APPOINTMENT_STATUSES, AUDIT_ACTIONS } = require('../constants/enums');
 const { recordAudit } = require('./audit.service');
@@ -40,10 +40,42 @@ const getCurrentTimeString = () =>
     hourCycle: 'h23',
   }).format(clock.now());
 
-const generateAppointmentNo = (type = 'OFFLINE') => {
+const formatClinicDateTimeVi = (date, timeZone = env.clinicTimeZone) => {
+  if (!date) return '';
+  const dt = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(dt.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(dt);
+  const values = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${values.hour}:${values.minute} ngày ${values.day}/${values.month}/${values.year}`;
+};
+
+const getEffectiveBookingLockedUntil = (patientUser) => {
+  if (!patientUser) return null;
+  if (patientUser.bookingLockedUntil) {
+    const dt = new Date(patientUser.bookingLockedUntil);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+  if (patientUser.isBookingLocked && patientUser.bookingLockedAt) {
+    const dt = new Date(
+      new Date(patientUser.bookingLockedAt).getTime() +
+        (env.bookingLockDurationHours || 24) * 3600 * 1000,
+    );
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+  return null;
+};
+
+const generateAppointmentNo = () => {
   const randomHex = crypto.randomBytes(4).toString('hex').toUpperCase();
-  const prefix = String(type).toUpperCase() === 'ONLINE' ? 'ONL' : 'OFF';
-  return `${prefix}${randomHex}`;
+  return `OFF${randomHex}`;
 };
 
 /**
@@ -53,24 +85,36 @@ async function bookAppointment(user, query = {}, body = {}) {
   if (!user || user.userType !== ROLES.PATIENT) {
     throw new ApiError(403, 'Chỉ bệnh nhân mới có quyền đặt lịch khám');
   }
+  requireInPerson(
+    body.appointment?.type,
+    body.appointment?.appointmentType,
+    body.type,
+    body.appointmentType,
+    query.type,
+    query.appointmentType,
+  );
 
   // 0. Check cancellation lock policy (BR-03, A6)
   const patientUser = await User.findOne({ id: user.id }).lean();
   const checkTime = clock.now();
 
   // Restriction lasts 24 hours: expires automatically when bookingLockedUntil <= now
-  const isLockActive = Boolean(
-    patientUser?.bookingLockedUntil
-      ? new Date(patientUser.bookingLockedUntil) > checkTime
-      : patientUser?.isBookingLocked && patientUser?.bookingLockedAt
-        ? new Date(patientUser.bookingLockedAt).getTime() + (env.bookingLockDurationHours || 24) * 3600 * 1000 > checkTime.getTime()
-        : false,
-  );
+  const effectiveLockedUntil = getEffectiveBookingLockedUntil(patientUser);
+  const isLockActive = Boolean(effectiveLockedUntil && effectiveLockedUntil > checkTime);
 
   if (isLockActive) {
+    const unlockAtText = formatClinicDateTimeVi(effectiveLockedUntil, env.clinicTimeZone);
+    const hotline = env.clinicHotline || '1900 6868';
     throw new ApiError(
       403,
-      `Tài khoản của bạn đã bị khóa quyền đặt lịch mới do đạt ngưỡng ${env.cancelLockThreshold} lần hủy lịch khám`,
+      `Tài khoản của bạn đang bị tạm khóa quyền đặt lịch mới do đạt ngưỡng ${env.cancelLockThreshold} lần hủy lịch khám. Hệ thống sẽ tự động mở khóa vào lúc ${unlockAtText} (hoặc liên hệ hotline ${hotline} để lễ tân hỗ trợ mở khóa sớm).`,
+      'BOOKING_LOCKED',
+      {
+        bookingLockedUntil: effectiveLockedUntil.toISOString(),
+        bookingLockedUntilDisplay: unlockAtText,
+        cancelLockThreshold: env.cancelLockThreshold,
+        bookingLockDurationHours: env.bookingLockDurationHours || 24,
+      },
     );
   }
 
@@ -91,6 +135,7 @@ async function bookAppointment(user, query = {}, body = {}) {
   if (shift.status !== 'ACTIVE') {
     throw new ApiError(400, 'Ca trực không còn khả dụng hoặc đã bị hủy');
   }
+  requireInPerson(shift.type);
 
   // 3. Validate Doctor
   let doctorId = shift.doctorId;
@@ -150,6 +195,7 @@ async function bookAppointment(user, query = {}, body = {}) {
   const maxPending = env.maxPendingAppointmentsPerPatient || 5;
   const pendingCount = await Appointment.countDocuments({
     patientId: user.id,
+    type: { $ne: 'ONLINE' },
     status: { $in: ['PENDING_CONFIRMATION', 'PENDING_PAYMENT'] },
   });
 
@@ -301,28 +347,14 @@ async function bookAppointment(user, query = {}, body = {}) {
   }
 
   const requestedSlotsCount = snapshotPatients.length;
-  const rawType = body.appointment?.type || body.type || query.type || shift.type;
-  const appointmentType = String(rawType).toUpperCase() === 'ONLINE' ? 'ONLINE' : 'OFFLINE';
   const reason =
     typeof body.appointment?.reason === 'string' ? body.appointment.reason.trim() : null;
 
   // 7.5. Calculate fee and validate/consume optional voucher before holding slots
   const baseFeePerPatient = 200000;
-  const onlineSurchargePerPatient = appointmentType === 'ONLINE' ? 50000 : 0;
-  const totalAmount = (baseFeePerPatient + onlineSurchargePerPatient) * requestedSlotsCount;
+  const totalAmount = baseFeePerPatient * requestedSlotsCount;
 
-  const requestedVoucherId = body.voucherId ?? body.appointment?.voucherId ?? null;
-  const requestedVoucherCode = body.voucherCode ?? body.appointment?.voucherCode ?? null;
-
-  let consumedVoucherInfo = null;
-  if (requestedVoucherId || requestedVoucherCode) {
-    consumedVoucherInfo = await voucherService.consumeVoucherForBooking({
-      userId: user.id,
-      voucherId: requestedVoucherId,
-      voucherCode: requestedVoucherCode,
-      totalAmount,
-    });
-  }
+  const { fields: pricing, newIds } = await voucherService.consumeBookingVouchers(user.id, body, totalAmount);
 
   // 8. Atomic slot reservation loop (max 3 retries on concurrency collision)
   let reservedSlotIds = [];
@@ -411,26 +443,9 @@ async function bookAppointment(user, query = {}, body = {}) {
       }
     }
   } catch (slotReserveErr) {
-    if (consumedVoucherInfo?.userVoucher?.id) {
-      await voucherService.releaseConsumedUserVoucher(consumedVoucherInfo.userVoucher.id);
-    }
+    await voucherService.rollbackBookingVouchers(newIds);
     throw slotReserveErr;
   }
-
-  // Xác định phí khám và chính sách thanh toán cho lịch hẹn
-  const doctorFee = (doctor && Number.isFinite(Number(doctor.consultationFee)))
-    ? Math.max(0, Math.floor(Number(doctor.consultationFee)))
-    : 0;
-  const totalConsultationFee = doctorFee * requestedSlotsCount;
-  const requiresPayment = Boolean(
-    appointmentType === 'ONLINE' &&
-    env.onlineRequirePaymentBeforeJoin &&
-    totalConsultationFee > 0,
-  );
-  const initialStatus = requiresPayment
-    ? APPOINTMENT_STATUSES.PENDING_PAYMENT
-    : APPOINTMENT_STATUSES.PENDING_CONFIRMATION;
-  const initialPaymentStatus = requiresPayment ? 'PENDING' : null;
 
   // 9. Create Appointment record with retry on unique appointmentNo (max 3 times)
   let appointment = null;
@@ -484,7 +499,7 @@ async function bookAppointment(user, query = {}, body = {}) {
   };
 
   for (let attempt = 1; attempt <= 3; attempt += 1) {
-    const appointmentNo = generateAppointmentNo(appointmentType);
+    const appointmentNo = generateAppointmentNo();
     try {
       appointment = await Appointment.create({
         appointmentNo,
@@ -495,19 +510,14 @@ async function bookAppointment(user, query = {}, body = {}) {
         slotIds: reservedSlotIds,
         appointmentDate: shift.date,
         appointmentTime: firstSlotTime,
-        type: appointmentType,
-        status: initialStatus,
-        paymentStatus: initialPaymentStatus,
+        type: 'OFFLINE',
+        status: APPOINTMENT_STATUSES.PENDING_CONFIRMATION,
+        paymentStatus: null,
         reason,
         intake: intakeData,
         patients: snapshotPatients,
         createdAt: clock.now(),
-        voucherId: consumedVoucherInfo?.voucher?.id ?? null,
-        voucherCode: consumedVoucherInfo?.voucher?.code ?? null,
-        userVoucherId: consumedVoucherInfo?.userVoucher?.id ?? null,
-        discountAmount: consumedVoucherInfo?.discountAmount ?? 0,
-        originalAmount: totalAmount,
-        finalAmount: consumedVoucherInfo ? consumedVoucherInfo.finalAmount : totalAmount,
+        ...pricing,
       });
       break;
     } catch (err) {
@@ -521,9 +531,7 @@ async function bookAppointment(user, query = {}, body = {}) {
 
   // Compensate / Rollback slots ONLY IF Appointment was NOT created
   if (!appointment) {
-    if (consumedVoucherInfo?.userVoucher?.id) {
-      await voucherService.releaseConsumedUserVoucher(consumedVoucherInfo.userVoucher.id);
-    }
+    await voucherService.rollbackBookingVouchers(newIds);
     if (reservationHeld) {
       try {
         await DoctorShift.updateOne(
@@ -565,16 +573,10 @@ async function bookAppointment(user, query = {}, body = {}) {
     console.error('Failed to update slot bookingRef to appointmentNo:', updateRefErr);
   }
 
-  // Link appointmentId onto consumed UserVoucher (best-effort)
-  if (consumedVoucherInfo?.userVoucher?.id) {
-    try {
-      await UserVoucher.updateOne(
-        { id: consumedVoucherInfo.userVoucher.id },
-        { $set: { appointmentId: appointment.id } },
-      );
-    } catch (linkVoucherErr) {
-      console.error('Failed to link appointmentId to userVoucher:', linkVoucherErr);
-    }
+  try {
+    await voucherService.linkBookingVouchers(newIds, appointment.id);
+  } catch (err) {
+    console.error('Failed to link appointment vouchers:', err);
   }
 
   // 10. Best-effort auto-save new patient profiles (failures will not roll back appointment)
@@ -614,30 +616,39 @@ async function bookAppointment(user, query = {}, body = {}) {
     }
   }
 
-  // Tính thời hạn thanh toán nếu cần thanh toán
-  const holdMinutes = env.paymentAppointmentHoldMinutes || 30;
-  const createdAtDate = appointment.createdAt ? new Date(appointment.createdAt) : clock.now();
-  const paymentDueAt = requiresPayment
-    ? new Date(createdAtDate.getTime() + holdMinutes * 60 * 1000).toISOString()
-    : undefined;
-
-  // 10.1 Gửi thông báo In-App Notification (nhảy chuông thông báo) và email xác nhận
+  // 10.1 Gửi thông báo In-App Notification (nhảy chuông thông báo) và email xác nhận HTML đầy đủ qua Outbox
   try {
     const { notificationService } = require('./notification.service');
     const doctorName = formatDoctorDisplayName(doctor, 'Bác sĩ');
     const dateFormatted = appointment.appointmentDate;
     const timeFormatted = appointment.appointmentTime || firstSlotTime || '';
+    const notifLink = `/ai-assistant?prompt=${encodeURIComponent(`Kiểm tra lịch hẹn #${appointment.appointmentNo} của tôi`)}`;
+    const patientsList =
+      Array.isArray(snapshotPatients) && snapshotPatients.length > 0
+        ? snapshotPatients.map((p) => p.fullName).filter(Boolean).join(', ')
+        : user.fullName || 'Quý khách';
+    const bookingHtml = emailService.buildAppointmentHtml({
+      patientName: user.fullName || patientUser?.fullName || 'Quý khách',
+      appointment,
+      doctorName,
+      specialtyName: specialty.name,
+      patientsList,
+      actionLink: notifLink,
+    });
+
     await notificationService.notifyUser({
       userId: user.id,
       title: 'Đặt lịch khám thành công',
       message: `Lịch hẹn #${appointment.appointmentNo} với ${doctorName} vào lúc ${timeFormatted} ngày ${dateFormatted} đã được ghi nhận.`,
       type: 'STATUS_CHANGE',
-      link: '/patient/appointments',
+      link: notifLink,
       metadata: {
         appointmentId: appointment.id,
         appointmentNo: appointment.appointmentNo,
       },
       sendEmail: true,
+      emailSubject: `[Nano Clinic] Xác nhận đặt lịch khám thành công - Mã #${appointment.appointmentNo}`,
+      emailHtml: bookingHtml,
     });
   } catch (notifErr) {
     console.warn('[patientAppointment] Failed to dispatch in-app notification:', notifErr.message);
@@ -662,10 +673,10 @@ async function bookAppointment(user, query = {}, body = {}) {
     reason: appointment.reason,
     patients: appointment.patients,
     paymentStatus: appointment.paymentStatus || undefined,
-    requiresPayment,
-    paymentDueAt,
+    requiresPayment: false,
     voucherId: appointment.voucherId ?? undefined,
     voucherCode: appointment.voucherCode ?? undefined,
+    appliedVouchers: appointment.appliedVouchers,
     discountAmount: appointment.discountAmount ?? 0,
     originalAmount: appointment.originalAmount ?? totalAmount,
     finalAmount: appointment.finalAmount ?? totalAmount,
@@ -778,9 +789,11 @@ function serializePatientAppointment(
     type: appointment.type || 'OFFLINE',
     voucherId: appointment.voucherId || undefined,
     voucherCode: appointment.voucherCode || undefined,
-    discountAmount: appointment.discountAmount || undefined,
-    originalAmount: appointment.originalAmount || undefined,
-    finalAmount: appointment.finalAmount || undefined,
+    appliedVouchers: appointment.appliedVouchers,
+    paymentStatus: appointment.paymentStatus ?? undefined,
+    discountAmount: appointment.discountAmount ?? undefined,
+    originalAmount: appointment.originalAmount ?? undefined,
+    finalAmount: appointment.finalAmount ?? undefined,
     patients: (appointment.patients || []).map((p, idx) => {
       const slotId = Array.isArray(appointment.slotIds) ? appointment.slotIds[idx] : null;
       const matchedSlot = slotId != null ? shiftSlotMap.get(slotId) : null;
@@ -1011,11 +1024,30 @@ function getAppointmentStartDateTime(dateStr, timeStr, timeZone = env.clinicTime
 /**
  * Best-effort cancellation notification helper (A10).
  */
-async function sendCancellationNotification(patient, appointment) {
+async function sendCancellationNotification(
+  patient,
+  appointment,
+  { isLockActivated = false, lockedUntil = null } = {},
+) {
   try {
-    console.log(
-      `[Notification] Cancellation notification dispatched for appointment ${appointment.appointmentNo} (Patient: ${patient.id})`,
-    );
+    const { notificationService } = require('./notification.service');
+    const unlockText =
+      isLockActivated && lockedUntil
+        ? ` Lưu ý: Tài khoản tạm khóa đặt lịch mới do đạt ngưỡng ${env.cancelLockThreshold || 3} lần hủy, hệ thống sẽ tự động mở khóa vào lúc ${formatClinicDateTimeVi(lockedUntil)}.`
+        : '';
+    await notificationService.notifyUser({
+      userId: patient.id,
+      title: 'Đã hủy lịch hẹn thành công',
+      message: `Lịch hẹn #${appointment.appointmentNo} ngày ${emailService.formatDateVi(appointment.appointmentDate)} lúc ${appointment.appointmentTime || ''} đã được hủy theo yêu cầu của bạn.${unlockText}`,
+      type: 'STATUS_CHANGE',
+      link: `/ai-assistant?prompt=${encodeURIComponent('Kiểm tra danh sách lịch hẹn của tôi')}`,
+      metadata: {
+        appointmentId: appointment.id,
+        appointmentNo: appointment.appointmentNo,
+        ...(isLockActivated && lockedUntil ? { bookingLockedUntil: lockedUntil.toISOString() } : {}),
+      },
+      sendEmail: true,
+    });
     return { sent: true };
   } catch (err) {
     console.error(
@@ -1213,23 +1245,16 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
 
   // 7.1 Giải phóng voucher đang giữ cho lịch hẹn (nếu có)
   try {
-    const heldVoucher = await UserVoucher.findOne({
-      appointmentId: appointment.id,
-      used: true,
-    }).lean();
-    if (heldVoucher) {
-      await voucherRedemptionService.release(heldVoucher.id, appointment.id, user, req);
-    } else if (appointment.userVoucherId) {
-      await voucherService.releaseConsumedUserVoucher(appointment.userVoucherId);
-    }
+    await voucherRedemptionService.releaseForAppointment(appointment, user, req);
   } catch (voucherErr) {
     console.error(`[cancelPatientAppointment] Không thể giải phóng voucher cho lịch hẹn ${appointment.id}:`, voucherErr);
   }
 
   // 8. Enforce 3-cancellation booking lock policy for 24 hours (BR-03, A6)
   // Only cancellations initiated by the Patient count against their lock threshold.
-  // Cancellations initiated by clinic staff (Receptionist/Admin) do not penalize the Patient.
-  const totalCancelled = await Appointment.countDocuments({
+  // If Receptionist/Admin manually unlocked the patient earlier (`bookingUnlockedAt`), count cancellations after that timestamp.
+  const patientLockRecord = await User.findOne({ id: user.id }).select('bookingUnlockedAt').lean();
+  const cancelCountFilter = {
     patientId: user.id,
     status: APPOINTMENT_STATUSES.CANCELLED,
     $or: [
@@ -1237,7 +1262,11 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
       { cancelledBy: user.id },
       { cancelledBy: String(user.id) },
     ],
-  });
+  };
+  if (patientLockRecord?.bookingUnlockedAt) {
+    cancelCountFilter.cancelledAt = { $gt: new Date(patientLockRecord.bookingUnlockedAt) };
+  }
+  const totalCancelled = await Appointment.countDocuments(cancelCountFilter);
 
   const lockThreshold = env.cancelLockThreshold || 3;
   const lockDurationHours = env.bookingLockDurationHours || 24;
@@ -1247,6 +1276,7 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
   if (totalCancelled >= lockThreshold) {
     isLockActivated = true;
     lockedUntil = new Date(now.getTime() + lockDurationHours * 3600 * 1000);
+    const unlockAtText = formatClinicDateTimeVi(lockedUntil, env.clinicTimeZone);
 
     await User.updateOne(
       { id: user.id },
@@ -1255,7 +1285,7 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
           isBookingLocked: true,
           bookingLockedAt: now,
           bookingLockedUntil: lockedUntil,
-          bookingLockedReason: `Đạt ngưỡng ${lockThreshold} lần hủy lịch khám (khóa quyền đặt lịch trong ${lockDurationHours} giờ)`,
+          bookingLockedReason: `Đạt ngưỡng ${lockThreshold} lần hủy lịch khám (tạm khóa ${lockDurationHours} giờ, tự mở khóa lúc ${unlockAtText})`,
         },
       },
     );
@@ -1285,7 +1315,7 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
   }
 
   // 10. Best-effort notification (Main Flow 13, A10)
-  await sendCancellationNotification(user, updatedAppointment);
+  await sendCancellationNotification(user, updatedAppointment, { isLockActivated, lockedUntil });
 
   // 11. Serialize and return response (Main Flow 14)
   const [doctor, specialty] = await Promise.all([
@@ -1320,6 +1350,7 @@ async function sendAppointmentConfirmationEmail(user, appointmentNoOrId) {
   if (!appointment) {
     throw new ApiError(404, 'Không tìm thấy thông tin lịch hẹn');
   }
+  requireInPerson(appointment.type);
 
   const [doctor, specialty, patientUser] = await Promise.all([
     User.findOne({ id: appointment.doctorId }).select('id fullName').lean(),
@@ -1393,11 +1424,16 @@ async function validatePatientCancelPolicy(user, appointmentId) {
     );
   }
 
-  const currentCancelledCount = await Appointment.countDocuments({
+  const patientLockRecord = await User.findOne({ id: Number(user.id) }).select('bookingUnlockedAt').lean();
+  const cancelCountQuery = {
     patientId: Number(user.id),
     status: APPOINTMENT_STATUSES.CANCELLED,
     $or: [{ cancelledBy: null }, { cancelledBy: Number(user.id) }, { cancelledBy: String(user.id) }],
-  });
+  };
+  if (patientLockRecord?.bookingUnlockedAt) {
+    cancelCountQuery.cancelledAt = { $gt: new Date(patientLockRecord.bookingUnlockedAt) };
+  }
+  const currentCancelledCount = await Appointment.countDocuments(cancelCountQuery);
   const lockThreshold = env.cancelLockThreshold || 3;
 
   return {
@@ -1423,6 +1459,7 @@ async function validatePatientReschedulePolicy(user, appointmentId, newShiftId, 
   if (!oldAppointment) {
     throw new ApiError(404, 'Không tìm thấy lịch hẹn hoặc không thuộc về bạn', 'APPOINTMENT_NOT_FOUND');
   }
+  requireInPerson(oldAppointment.type);
 
   const reschedulableStatuses = [
     APPOINTMENT_STATUSES.PENDING_CONFIRMATION,
@@ -1606,6 +1643,164 @@ async function rescheduleAppointmentByPatient(
   });
 }
 
+/**
+ * Apply one or both voucher types retroactively to an existing upcoming/unpaid Patient appointment.
+ */
+async function applyVoucherToAppointment(
+  user,
+  appointmentIdentifier,
+  payload = {},
+  req = null,
+  options = {},
+) {
+  if (!user || user.userType !== ROLES.PATIENT) {
+    throw new ApiError(403, 'Chỉ bệnh nhân mới có quyền áp dụng mã giảm giá cho lịch hẹn');
+  }
+
+  const rawIdentifier =
+    appointmentIdentifier === null || appointmentIdentifier === undefined
+      ? ''
+      : String(appointmentIdentifier).trim();
+  if (!rawIdentifier) {
+    throw new ApiError(400, 'Thiếu định danh lịch hẹn');
+  }
+
+  const numId = Number(rawIdentifier);
+  const queryFilter =
+    Number.isSafeInteger(numId) && numId > 0 && /^\d+$/.test(rawIdentifier)
+      ? { id: numId }
+      : { appointmentNo: rawIdentifier.toUpperCase() };
+
+  const appointment = await Appointment.findOne(queryFilter).lean();
+  if (!appointment) {
+    throw new ApiError(404, 'Không tìm thấy lịch hẹn', 'APPOINTMENT_NOT_FOUND');
+  }
+
+  if (Number(appointment.patientId) !== Number(user.id)) {
+    throw new ApiError(403, 'Bạn không có quyền truy cập hoặc áp dụng mã giảm giá cho lịch hẹn này', 'FORBIDDEN');
+  }
+  requireInPerson(appointment.type);
+
+  const allowedStatuses = [
+    APPOINTMENT_STATUSES.PENDING_CONFIRMATION,
+    APPOINTMENT_STATUSES.CONFIRMED,
+    APPOINTMENT_STATUSES.PENDING_PAYMENT,
+  ];
+  if (!allowedStatuses.includes(appointment.status)) {
+    throw new ApiError(
+      409,
+      `Không thể áp dụng mã giảm giá cho lịch hẹn ở trạng thái ${appointment.status}`,
+      'INVALID_APPOINTMENT_STATE',
+    );
+  }
+
+  const { PaymentTransaction } = require('../models');
+  const paidTx = await PaymentTransaction.findOne({
+    appointmentId: appointment.id,
+    $or: [{ status: 'SUCCESS' }, { responseCode: '00' }, { transactionStatus: '00' }],
+  }).lean();
+  if (paidTx || ['SUCCESS', 'PAID'].includes(appointment.paymentStatus)) {
+    throw new ApiError(
+      409,
+      'Lịch hẹn này đã thanh toán thành công, không thể áp dụng thêm mã giảm giá',
+      'ALREADY_PAID',
+    );
+  }
+
+  if (await PaymentTransaction.exists({ appointmentId: appointment.id, status: 'PENDING', expiresAt: { $gt: clock.now() } })) {
+    throw new ApiError(409, 'Vui lòng đợi giao dịch thanh toán hiện tại hết hạn trước khi áp mã.', 'PAYMENT_IN_PROGRESS');
+  }
+
+  const patientCount = Math.max(
+    1,
+    Array.isArray(appointment.patients) && appointment.patients.length > 0
+      ? appointment.patients.length
+      : Array.isArray(appointment.slotIds) && appointment.slotIds.length > 0
+        ? appointment.slotIds.length
+        : 1,
+  );
+  const originalAmount =
+    Number.isFinite(Number(appointment.originalAmount)) && Number(appointment.originalAmount) > 0
+      ? Number(appointment.originalAmount)
+      : 200000 * patientCount;
+
+  const { fields: pricing, newIds } = await voucherService.consumeBookingVouchers(
+    user.id, payload, originalAmount, appointment,
+  );
+
+  let updated = null;
+  try {
+    updated = await Appointment.findOneAndUpdate(
+      {
+        id: appointment.id,
+        patientId: user.id,
+        status: { $in: allowedStatuses },
+        // Compare the exact prior selection so two concurrent requests cannot overwrite each other.
+        voucherId: appointment.voucherId ?? null,
+        voucherCode: appointment.voucherCode ?? null,
+        userVoucherId: appointment.userVoucherId ?? null,
+        'appliedVouchers.1': { $exists: false },
+        paymentStatus: { $nin: ['SUCCESS', 'PAID'] },
+      },
+      { $set: pricing },
+      { returnDocument: 'after' },
+    ).lean();
+  } catch (updateErr) {
+    await voucherService.rollbackBookingVouchers(newIds);
+    throw updateErr;
+  }
+
+  if (!updated) {
+    await voucherService.rollbackBookingVouchers(newIds);
+    throw new ApiError(
+      409,
+      'Không thể áp dụng voucher do lịch hẹn vừa thay đổi trạng thái hoặc đã có voucher',
+      'VOUCHER_APPLY_CONFLICT',
+    );
+  }
+
+  try {
+    await voucherService.linkBookingVouchers(newIds, updated.id);
+  } catch (linkErr) {
+    console.error('[applyVoucherToAppointment] Failed to link appointmentId to userVoucher:', linkErr);
+  }
+
+  const actionSource = options?.actionSource || 'web';
+  const actorType = options?.actorType || null;
+  const actorWithMeta = actorType
+    ? { ...(user.toObject ? user.toObject() : user), actorType }
+    : user;
+
+  try {
+    await recordAudit({
+      actor: actorWithMeta,
+      action: AUDIT_ACTIONS.REDEEM_VOUCHER,
+      targetType: 'APPOINTMENT',
+      targetId: updated.id,
+      reason: `Áp dụng ưu đãi ${pricing.appliedVouchers.map((v) => v.code).join(' + ')} cho lịch hẹn #${updated.appointmentNo} (${actionSource})`,
+      changes: {
+        ...pricing,
+        source: actionSource,
+      },
+      req,
+    });
+  } catch (auditErr) {
+    console.error('[applyVoucherToAppointment] Failed to record AuditLog:', auditErr);
+  }
+
+  const [doctor, specialty, shift] = await Promise.all([
+    updated.doctorId ? User.findOne({ id: updated.doctorId }).select('id fullName degree').lean() : null,
+    updated.specialtyId ? Specialty.findOne({ id: updated.specialtyId }).select('id name').lean() : null,
+    updated.shiftId ? DoctorShift.findOne({ id: updated.shiftId }).select('id slots').lean() : null,
+  ]);
+
+  const doctorMap = new Map([[updated.doctorId, doctor ? formatDoctorDisplayName(doctor) : 'N/A']]);
+  const specialtyMap = new Map([[updated.specialtyId, specialty?.name || 'N/A']]);
+  const shiftMap = shift ? new Map([[shift.id, shift]]) : null;
+
+  return serializePatientAppointment(updated, doctorMap, specialtyMap, null, shiftMap);
+}
+
 module.exports = {
   bookAppointment,
   reconcileOrphanSlots,
@@ -1618,7 +1813,9 @@ module.exports = {
   validatePatientReschedulePolicy,
   rescheduleAppointmentByPatient,
   cancelPatientAppointment,
+  applyVoucherToAppointment,
   getAppointmentStartDateTime,
+  formatClinicDateTimeVi,
   sendAppointmentConfirmationEmail,
 };
 

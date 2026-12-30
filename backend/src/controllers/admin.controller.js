@@ -165,6 +165,18 @@ const unlockUser = async (req, res) => {
   });
 };
 
+const unlockBookingLock = async (req, res) => {
+  const reason = req.body?.reason || req.query?.reason || null;
+  const unlocked = await userService.unlockBookingLock(req.user, req.params.userId, {
+    reason,
+    req,
+  });
+  return sendSuccess(res, {
+    message: 'Đã mở khóa quyền đặt lịch thành công',
+    data: unlocked,
+  });
+};
+
 const setUserStatus = async (req, res) => {
   const rawStatus =
     req.body?.isEnable !== undefined ? req.body.isEnable : req.body?.isEnabled;
@@ -254,6 +266,7 @@ module.exports = {
   updateDoctor,
   lockUser,
   unlockUser,
+  unlockBookingLock,
   deleteOrLockUser,
   deleteStaff,
   deleteDoctor,

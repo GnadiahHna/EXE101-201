@@ -111,6 +111,10 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    bookingUnlockedAt: {
+      type: Date,
+      default: null,
+    },
     authProvider: {
       type: String,
       enum: Object.values(AUTH_PROVIDERS),
@@ -175,6 +179,7 @@ userSchema.plugin(baseSchemaPlugin, {
   },
 });
 
+require('../services/ai/catalogCache').invalidateCatalogOnWrite(userSchema);
 const User = mongoose.model('User', userSchema, 'users');
 
 module.exports = User;

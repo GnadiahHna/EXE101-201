@@ -100,7 +100,7 @@ class AppointmentStateService {
    * @param {string[]} fromStatuses - Array of acceptable current statuses
    * @param {string} toStatus - Desired target status
    * @param {object} actor - Principal executing the transition ({ userId, role, email })
-   * @param {object} [extraFields={}] - Optional metadata (reason, meetingUrl, notes, etc.)
+   * @param {object} [extraFields={}] - Optional metadata (reason, notes, etc.)
    * @param {object} [options={}] - Options e.g. { session, skipAudit, skipOutbox }
    * @returns {Promise<{ appointment: object, changed: boolean, idempotent: boolean }>}
    */
@@ -123,7 +123,7 @@ class AppointmentStateService {
       appointmentIdOrParams &&
       typeof appointmentIdOrParams === 'object' &&
       !Array.isArray(appointmentIdOrParams) &&
-      appointmentIdOrParams.appointmentId !== undefined
+      ('appointmentId' in appointmentIdOrParams || 'toStatus' in appointmentIdOrParams)
     ) {
       appointmentId = appointmentIdOrParams.appointmentId;
       actualFromStatuses = appointmentIdOrParams.fromStatuses || appointmentIdOrParams.fromStatus;

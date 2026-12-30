@@ -18,6 +18,7 @@
     "import:doctors": "node scripts/import-doctors-from-dump.js",
     "test": "node --require ./tests/hermetic.setup.js --test --test-concurrency=4 --test-timeout=120000 tests/*.test.js",
     "test:p0": "node --test tests/p0-*.test.js",
+    "test:smtp": "node scripts/test-smtp.js",
     "lint": "eslint src/ tests/",
     "lint:syntax": "node --check src/server.js src/app.js src/config/*.js src/services/*.js src/middlewares/*.js src/models/*.js src/utils/*.js src/controllers/*.js src/routes/*.js src/routes/features/*.js",
     "build": "node -e \"console.log('[Build] Verification passed: ClinicBooking Modular Monolith Backend')\""
@@ -38,6 +39,11 @@
   },
   "homepage": "https://github.com/Nguyenhung15/ClinicBooking#readme",
   "dependencies": {
+    "@langchain/core": "^1.5.6",
+    "@langchain/google-genai": "^2.3.12",
+    "@langchain/langgraph": "^1.8.1",
+    "@langchain/langgraph-checkpoint-mongodb": "^2.0.0",
+    "@langchain/openai": "^1.9.0",
     "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
@@ -49,6 +55,7 @@
     "mongoose": "^9.12.2",
     "multer": "^2.5.0",
     "nodemailer": "^10.4.0",
+    "pdfkit": "^0.21.0",
     "pino": "^9.6.0",
     "pino-http": "^10.4.0",
     "sharp": "^0.35.5",

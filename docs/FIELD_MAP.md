@@ -19,11 +19,10 @@
 | `appointmentTime` | `appointmentTime` | `String` (`HH:mm`) | Giờ bắt đầu slot khám |
 | `actualStartTime` | `actualStartTime` | `String` / `null` | Giờ bác sĩ bấm khám |
 | `actualEndTime` | `actualEndTime` | `String` / `null` | Giờ kết thúc |
-| `type` | `type` | `String` (`'OFFLINE'` / `'ONLINE'`) | Hình thức khám |
+| `type` | `type` | `String` | Lịch mới dùng `OFFLINE`. Giữ `ONLINE` để đọc dữ liệu cũ. |
 | `status` | `status` | `String` (Enum) | `PENDING_PAYMENT`, `PENDING_CONFIRMATION`, `CONFIRMED`, `CHECKED_IN`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED`, `RESCHEDULED`, `EXPIRED`, `NO_SHOW` |
 | `paymentStatus` | `paymentStatus` | `String` / `null` | Trạng thái thanh toán (`PAYMENT_STATUSES`) |
 | `refundRequired` | `refundRequired` | `Boolean` (default `false`) | Đánh dấu cần hoàn tiền nếu đã thanh toán mà hủy |
-| `meeting` | `meeting` | `Object` `{ url, code, createdAt }` | Thông tin phòng họp khám online (cũ là `meetingUrl`, `joinCode`) |
 | `confirmedBy` | `confirmedBy` | `Mixed` (`Number`/`String`) | ID nhân viên xác nhận lịch |
 | `confirmedAt` | `confirmedAt` | `Date` (UTC) | Thời điểm xác nhận |
 | `checkedInBy` | `checkedInBy` | `Mixed` (`Number`/`String`) | ID nhân viên check-in |

@@ -6,10 +6,8 @@ const crypto = require('crypto');
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'fix_1_test_jwt_secret_key_12345';
-process.env.JOIN_TOKEN_SECRET = 'fix_1_test_join_token_secret_32chars_long';
 process.env.VNP_TMN_CODE = 'TEST_TMN_CODE';
 process.env.VNP_HASH_SECRET = 'TEST_HASH_SECRET_1234567890';
-process.env.ONLINE_REQUIRE_PAYMENT_BEFORE_JOIN = 'true';
 process.env.PAYMENT_APPOINTMENT_HOLD_MINUTES = '30';
 process.env.PAYMENT_PENDING_TTL_MINUTES = '15';
 
@@ -186,14 +184,13 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
     fakeClock.setNow(new Date('2026-11-05T01:00:00.000Z'));
   });
 
-  it('1. Đặt lịch ONLINE có phí -> PENDING_PAYMENT, requiresPayment = true, paymentDueAt, slot BOOKED', async () => {
+  it('1. Từ chối lịch ONLINE trước khi giữ chỗ hoặc tạo giao dịch', async () => {
     const shift = await DoctorShift.create({
       doctorId: doctorWithFee.id,
       date: '2026-11-05',
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '11:30',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 101, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
@@ -209,29 +206,21 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       },
     });
 
-    assert.equal(res.status, 201);
-    assert.equal(res.body.success, true);
-    const data = res.body.data;
-    assert.equal(data.status, APPOINTMENT_STATUSES.PENDING_PAYMENT);
-    assert.equal(data.paymentStatus, 'PENDING');
-    assert.equal(data.requiresPayment, true);
-    assert.ok(data.paymentDueAt);
-
-    // Slot phải ở trạng thái BOOKED với bookingRef
+    assert.equal(res.status, 409);
+    assert.equal(res.body.error.code, 'IN_PERSON_ONLY');
+    assert.equal(await Appointment.countDocuments(), 0);
+    assert.equal(await PaymentTransaction.countDocuments(), 0);
     const updatedShift = await DoctorShift.findOne({ id: shift.id });
-    const slot = updatedShift.slots.find((s) => s.id === 101);
-    assert.equal(slot.status, 'BOOKED');
-    assert.equal(slot.bookingRef, data.appointmentNo);
+    assert.equal(updatedShift.slots[0].status, 'AVAILABLE');
   });
 
-  it('2. Đặt lịch ONLINE phí 0 -> PENDING_CONFIRMATION, requiresPayment = false', async () => {
+  it('2. Không truyền hình thức khám, phí 0 -> OFFLINE, chờ xác nhận', async () => {
     const shift = await DoctorShift.create({
       doctorId: doctorZeroFee.id,
       date: '2026-11-05',
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '11:30',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 102, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
@@ -242,13 +231,13 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       token: patient1Token,
       body: {
         shiftId: shift.id,
-        appointment: { type: 'ONLINE' },
         patients: [{ fullName: 'Nguyen Free', dateOfBirth: '1990-01-01', gender: 'Male', reason: 'Kham mien phi' }],
       },
     });
 
     assert.equal(res.status, 201);
     assert.equal(res.body.success, true);
+    assert.equal(res.body.data.type, 'OFFLINE');
     assert.equal(res.body.data.status, APPOINTMENT_STATUSES.PENDING_CONFIRMATION);
     assert.equal(res.body.data.requiresPayment, false);
   });
@@ -280,9 +269,64 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
     assert.equal(res.body.success, true);
     assert.equal(res.body.data.status, APPOINTMENT_STATUSES.PENDING_CONFIRMATION);
     assert.equal(res.body.data.requiresPayment, false);
+    assert.equal(res.body.data.type, 'OFFLINE');
+    assert.match(res.body.data.appointmentNo, /^OFF/);
+    assert.equal(res.body.data.finalAmount, 200000);
+    assert.equal(res.body.data.paymentDueAt, undefined);
   });
 
-  it('4. Luồng đầy đủ: Đặt -> Tạo thanh toán -> IPN hợp lệ -> CONFIRMED -> join-online thành công', async () => {
+  // Payment tests start with an existing unpaid record. New bookings go straight to reception.
+  async function createPendingPayment(shift) {
+    const res = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}`, {
+      token: patient1Token,
+      body: {
+        shiftId: shift.id,
+        patients: [{ fullName: 'Payment fixture', dateOfBirth: '1990-01-01', gender: 'Male' }],
+      },
+    });
+    assert.equal(res.status, 201);
+    const booking = res.body.data;
+    await Appointment.updateOne({ id: booking.id }, {
+      $set: {
+        status: APPOINTMENT_STATUSES.PENDING_PAYMENT,
+        paymentStatus: 'PENDING',
+        paymentDueAt: new Date(fakeClock.now().getTime() + 30 * 60000),
+      },
+    });
+    return booking;
+  }
+
+  it('charges the discounted appointment total and releases both codes when the payment hold expires', async () => {
+    const shift = await DoctorShift.create({
+      doctorId: doctorWithFee.id, date: '2026-11-05', shift: 'MORNING',
+      startTime: '08:30', endTime: '09:00', status: 'ACTIVE',
+      slots: [{ id: 117, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' }],
+    });
+    const { id } = await createPendingPayment(shift);
+    await Voucher.create({ code: 'PAIR20', type: 'DISCOUNT', discountValue: 20 });
+    await Voucher.create({ code: 'PAIR50', type: 'SERVICE_TICKET', discountValue: 50 });
+    const applied = await apiRequest('POST', `/appointments/${id}/apply-voucher`, {
+      token: patient1Token, body: { voucherCodes: ['PAIR50', 'PAIR20'] },
+    });
+    assert.equal(applied.status, 200);
+    assert.equal(applied.body.data.finalAmount, 110000);
+    for (let i = 0; i < 2; i++) {
+      const pay = await apiRequest('POST', '/payment/create', {
+        token: patient1Token, body: { appointmentId: id },
+      });
+      assert.equal(pay.status, 200);
+      const tx = await PaymentTransaction.findOne({ transactionNo: pay.body.data.transactionNo });
+      assert.equal(tx.amount, 110000);
+      assert.equal(tx.discountAmount, 90000);
+      assert.equal(await UserVoucher.countDocuments({ appointmentId: id, used: true }), 2);
+    }
+    fakeClock.setNow(new Date('2026-11-05T01:36:00.000Z'));
+    await paymentMaintenanceJob.runOnce();
+    assert.equal((await Appointment.findOne({ id })).status, APPOINTMENT_STATUSES.EXPIRED);
+    assert.equal(await UserVoucher.countDocuments({ userId: patient1.id, used: false }), 2);
+  });
+
+  it('4. IPN thành công cho lịch trực tiếp chờ thanh toán -> chờ lễ tân xác nhận', async () => {
     // 4.1 Đặt lịch
     const shift = await DoctorShift.create({
       doctorId: doctorWithFee.id,
@@ -290,24 +334,13 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '09:00',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 104, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
       ],
     });
 
-    const createRes = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}`, {
-      token: patient1Token,
-      body: {
-        shiftId: shift.id,
-        appointment: { type: 'ONLINE' },
-        patients: [{ fullName: 'Flow Test', dateOfBirth: '1990-01-01', gender: 'Male', reason: 'Kham online' }],
-      },
-    });
-    assert.equal(createRes.status, 201);
-    const apptId = createRes.body.data.id;
-    const apptNo = createRes.body.data.appointmentNo;
+    const { id: apptId, appointmentNo: apptNo } = await createPendingPayment(shift);
 
     // 4.2 Tạo thanh toán VNPay
     const payRes = await apiRequest('POST', '/payment/create', {
@@ -337,74 +370,39 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
     assert.equal(ipnRes.status, 200);
     assert.equal(ipnRes.body.RspCode, '00');
 
-    // 4.4 Kiểm tra lịch đã thành CONFIRMED và paymentStatus = PAID
     const verifiedAppt = await Appointment.findOne({ id: apptId });
-    assert.equal(verifiedAppt.status, APPOINTMENT_STATUSES.CONFIRMED);
+    assert.equal(verifiedAppt.status, APPOINTMENT_STATUSES.PENDING_CONFIRMATION);
     assert.equal(verifiedAppt.paymentStatus, 'PAID');
-
-    // 4.5 Patient vào phòng khám trong cửa sổ khám: 08:35 GMT+7 = 01:35 UTC
-    fakeClock.setNow(new Date('2026-11-05T01:35:00.000Z'));
-    const joinRes = await apiRequest('POST', `/appointments/${apptId}/join-online`, {
-      token: patient1Token,
-    });
-    assert.equal(joinRes.status, 200);
-    assert.equal(joinRes.body.ok, true);
-    assert.ok(joinRes.body.meetingUrl);
   });
 
-  it('5. Chưa thanh toán: join-online bị từ chối 409 PAYMENT_REQUIRED kèm paymentUrl', async () => {
+  it('5. Từ chối cả các tham số cũ, kể cả khi gửi kèm OFFLINE', async () => {
+    for (const [query, body] of [
+      ['&type=ONLINE', {}], ['&appointmentType=ONLINE', {}],
+      ['', { type: 'ONLINE' }], ['', { appointmentType: 'online' }],
+      ['', { appointment: { appointmentType: 'ONLINE' } }],
+    ]) {
+      const res = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}${query}`, {
+        token: patient1Token,
+        body: { shiftId: 1, appointment: { type: 'OFFLINE' }, ...body, patients: [{ fullName: 'Test' }] },
+      });
+      assert.equal(res.status, 409);
+      assert.equal(res.body.error.code, 'IN_PERSON_ONLY');
+    }
+  });
+
+  it('6. Lịch ONLINE cũ còn lưu nhưng không thể thanh toán hoặc lấy link khám', async () => {
     const shift = await DoctorShift.create({
       doctorId: doctorWithFee.id,
       date: '2026-11-05',
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '09:00',
-      type: 'ONLINE',
-      status: 'ACTIVE',
-      slots: [
-        { id: 105, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
-      ],
-    });
-
-    const createRes = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}`, {
-      token: patient1Token,
-      body: {
-        shiftId: shift.id,
-        appointment: { type: 'ONLINE' },
-        patients: [{ fullName: 'Unpaid Flow', dateOfBirth: '1990-01-01', gender: 'Male', reason: 'Kham' }],
-      },
-    });
-    const apptId = createRes.body.data.id;
-
-    // Đặt lịch lúc 01:00 UTC. Đến 01:10 UTC (sau 10 phút, còn trong hold 30 phút và trong window khám)
-    fakeClock.setNow(new Date('2026-11-05T01:10:00.000Z'));
-    const joinRes = await apiRequest('POST', `/appointments/${apptId}/join-online`, {
-      token: patient1Token,
-    });
-
-    assert.equal(joinRes.status, 409);
-    assert.equal(joinRes.body.error?.code, 'PAYMENT_REQUIRED');
-    // Check paymentUrl from details or body
-    const details = joinRes.body.error?.details || [];
-    const hasPaymentUrl = details.some((d) => d.paymentUrl) || joinRes.body.paymentUrl;
-    assert.ok(hasPaymentUrl);
-  });
-
-  it('6. Lịch ONLINE cũ không có paymentStatus vẫn join được (backward compatibility)', async () => {
-    const shift = await DoctorShift.create({
-      doctorId: doctorWithFee.id,
-      date: '2026-11-05',
-      shift: 'MORNING',
-      startTime: '08:30',
-      endTime: '09:00',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 106, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'BOOKED' },
       ],
     });
 
-    // Lịch legacy: CONFIRMED, không có paymentStatus
     const legacyAppt = await Appointment.create({
       appointmentNo: 'ONLLEGACY1',
       patientId: patient1.id,
@@ -415,19 +413,24 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       appointmentDate: '2026-11-05',
       appointmentTime: '08:30',
       type: 'ONLINE',
-      status: APPOINTMENT_STATUSES.CONFIRMED,
+      status: APPOINTMENT_STATUSES.PENDING_PAYMENT,
       patients: [{ fullName: 'Legacy Patient' }],
     });
 
-    // 08:35 GMT+7 = 01:35 UTC
-    fakeClock.setNow(new Date('2026-11-05T01:35:00.000Z'));
-    const joinRes = await apiRequest('POST', `/appointments/${legacyAppt.id}/join-online`, {
+    const pay = await apiRequest('POST', '/payment/create', {
+      token: patient1Token,
+      body: { appointmentId: legacyAppt.id },
+    });
+    assert.equal(pay.status, 409);
+    assert.equal(pay.body.error.code, 'IN_PERSON_ONLY');
+    const join = await apiRequest('POST', `/appointments/${legacyAppt.id}/join-online`, { token: patient1Token });
+    assert.equal(join.status, 403);
+    const email = await apiRequest('POST', `/appointments/${legacyAppt.appointmentNo}/send-confirmation`, {
       token: patient1Token,
     });
-
-    assert.equal(joinRes.status, 200);
-    assert.equal(joinRes.body.ok, true);
-    assert.ok(joinRes.body.meetingUrl);
+    assert.equal(email.status, 409);
+    assert.equal(email.body.error.code, 'IN_PERSON_ONLY');
+    assert.equal((await Appointment.findOne({ id: legacyAppt.id })).type, 'ONLINE');
   });
 
   it('7. Patient hủy lịch PENDING_PAYMENT -> giải phóng slot (AVAILABLE) và release voucher', async () => {
@@ -437,22 +440,13 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '09:00',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 107, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
       ],
     });
 
-    const createRes = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}`, {
-      token: patient1Token,
-      body: {
-        shiftId: shift.id,
-        appointment: { type: 'ONLINE' },
-        patients: [{ fullName: 'Cancel Me', dateOfBirth: '1990-01-01', gender: 'Male', reason: 'Kham' }],
-      },
-    });
-    const apptId = createRes.body.data.id;
+    const { id: apptId } = await createPendingPayment(shift);
 
     // Tạo voucher và giữ cho appointment này
     const voucher = await Voucher.create({
@@ -497,22 +491,13 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '09:00',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 108, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
       ],
     });
 
-    const createRes = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}`, {
-      token: patient1Token,
-      body: {
-        shiftId: shift.id,
-        appointment: { type: 'ONLINE' },
-        patients: [{ fullName: 'Pending Rec', dateOfBirth: '1990-01-01', gender: 'Male', reason: 'Kham' }],
-      },
-    });
-    const apptId = createRes.body.data.id;
+    const { id: apptId } = await createPendingPayment(shift);
 
     // Lễ tân xác nhận: PUT /appointments/confirm/:id
     const confirmRes = await apiRequest('PUT', `/appointments/confirm/${apptId}`, {
@@ -531,22 +516,13 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '09:00',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 109, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
       ],
     });
 
-    const createRes = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}`, {
-      token: patient1Token,
-      body: {
-        shiftId: shift.id,
-        appointment: { type: 'ONLINE' },
-        patients: [{ fullName: 'Voucher Fail', dateOfBirth: '1990-01-01', gender: 'Male', reason: 'Kham' }],
-      },
-    });
-    const apptId = createRes.body.data.id;
+    const { id: apptId } = await createPendingPayment(shift);
 
     const voucher = await Voucher.create({
       code: 'VOUCHERROLLBACK',
@@ -624,23 +600,13 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '09:00',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 110, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
       ],
     });
 
-    const createRes = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}`, {
-      token: patient1Token,
-      body: {
-        shiftId: shift.id,
-        appointment: { type: 'ONLINE' },
-        patients: [{ fullName: 'Transition Fail', dateOfBirth: '1990-01-01', gender: 'Male', reason: 'Kham' }],
-      },
-    });
-    const apptId = createRes.body.data.id;
-    const apptNo = createRes.body.data.appointmentNo;
+    const { id: apptId, appointmentNo: apptNo } = await createPendingPayment(shift);
 
     const payRes = await apiRequest('POST', '/payment/create', {
       token: patient1Token,
@@ -696,7 +662,7 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       assert.equal(reconciledTx.needsReconcile, false);
 
       const reconciledAppt = await Appointment.findOne({ id: apptId });
-      assert.equal(reconciledAppt.status, APPOINTMENT_STATUSES.CONFIRMED);
+    assert.equal(reconciledAppt.status, APPOINTMENT_STATUSES.PENDING_CONFIRMATION);
 
       // Audit PAYMENT_RECONCILED phải được ghi
       const auditReconciled = await AuditLog.findOne({ action: AUDIT_ACTIONS.PAYMENT_RECONCILED });
@@ -713,23 +679,13 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '09:00',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 111, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
       ],
     });
 
-    const createRes = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}`, {
-      token: patient1Token,
-      body: {
-        shiftId: shift.id,
-        appointment: { type: 'ONLINE' },
-        patients: [{ fullName: 'Late Money', dateOfBirth: '1990-01-01', gender: 'Male', reason: 'Kham' }],
-      },
-    });
-    const apptId = createRes.body.data.id;
-    const apptNo = createRes.body.data.appointmentNo;
+    const { id: apptId, appointmentNo: apptNo } = await createPendingPayment(shift);
 
     const payRes = await apiRequest('POST', '/payment/create', {
       token: patient1Token,
@@ -775,22 +731,13 @@ describe('FIX-1: Payment flow overhaul & reconciliation tests', () => {
       shift: 'MORNING',
       startTime: '08:30',
       endTime: '09:00',
-      type: 'ONLINE',
       status: 'ACTIVE',
       slots: [
         { id: 112, slotNumber: 1, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
       ],
     });
 
-    const createRes = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1.id}&doctorId=${doctorWithFee.id}`, {
-      token: patient1Token,
-      body: {
-        shiftId: shift.id,
-        appointment: { type: 'ONLINE' },
-        patients: [{ fullName: 'Auto Expire', dateOfBirth: '1990-01-01', gender: 'Male', reason: 'Kham' }],
-      },
-    });
-    const apptId = createRes.body.data.id;
+    const { id: apptId } = await createPendingPayment(shift);
 
     const voucher = await Voucher.create({
       code: 'VOUCHEREXPIRE',

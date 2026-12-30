@@ -53,19 +53,19 @@ export default function DifferenceSection() {
         {/* Trust Stats Bar */}
         <div className="difference-stats">
           <div className="difference-stat-card">
-            <div className="difference-stat-number">50,000+</div>
+            <div className="difference-stat-number tabular-nums">50,000+</div>
             <div className="difference-stat-label">Lượt khám an tâm</div>
           </div>
           <div className="difference-stat-card">
-            <div className="difference-stat-number">100+</div>
+            <div className="difference-stat-number tabular-nums">100+</div>
             <div className="difference-stat-label">Bác sĩ chuyên khoa</div>
           </div>
           <div className="difference-stat-card">
-            <div className="difference-stat-number">15+</div>
+            <div className="difference-stat-number tabular-nums">15+</div>
             <div className="difference-stat-label">Năm kinh nghiệm</div>
           </div>
           <div className="difference-stat-card">
-            <div className="difference-stat-number">99.2%</div>
+            <div className="difference-stat-number tabular-nums">99.2%</div>
             <div className="difference-stat-label">Tỷ lệ hài lòng</div>
           </div>
         </div>
@@ -93,6 +93,8 @@ export default function DifferenceSection() {
                               alt={`Hình ảnh phòng khám ${slideIndex * VISIBLE_COUNT + imgIndex + 1}`}
                               className="img-fluid rounded shadow-sm"
                               style={{ width: '100%', height: '300px', objectFit: 'cover' }}
+                              loading="lazy"
+                              decoding="async"
                             />
                           </div>
                         </Col>

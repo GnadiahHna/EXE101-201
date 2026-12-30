@@ -25,6 +25,7 @@ const receptionRoutes = require('./reception.routes');
 const feedbackRoutes = require('./feedback.routes');
 const chatRoutes = require('./chat.routes');
 const aiReceptionistRoutes = require('./aiReceptionist.routes');
+const aiAgentRoutes = require('./aiAgent.routes');
 
 const router = Router();
 
@@ -86,6 +87,7 @@ router.use('/events', eventRoutes);
 router.use('/reception', receptionRoutes);
 router.use('/feedbacks', feedbackRoutes);
 router.use('/chat', chatRoutes);
+router.use('/ai-agent', aiAgentRoutes);
 router.use('/notifications', require('./notification.routes'));
 router.use('/waitlist', require('./waitlist.routes'));
 

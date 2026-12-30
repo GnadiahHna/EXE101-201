@@ -47,6 +47,11 @@ router.post(
   authorize(ROLES.ADMIN, ROLES.RECEPTIONIST),
   adminController.unlockUser,
 );
+router.post(
+  '/users/:userId/unlock-booking',
+  authorize(ROLES.ADMIN, ROLES.RECEPTIONIST),
+  adminController.unlockBookingLock,
+);
 
 // Strictly Admin-only routes (UC-ADM-01 full user & role & audit management)
 router.get(

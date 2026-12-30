@@ -208,7 +208,7 @@ const DEFAULT_BOOKING_STEPS = [
   'Chọn chuyên khoa hoặc bác sĩ theo triệu chứng hay nhu cầu khám.',
   'Chọn ngày và khung giờ còn trống phù hợp.',
   'Điền thông tin bệnh nhân, lý do khám và mã ưu đãi (nếu có).',
-  'Thanh toán qua cổng VNPay (QR Pay, thẻ nội địa/quốc tế) khi đặt khám Online hoặc tại quầy lễ tân khi khám Offline.',
+  'Đặt lịch trên web và đến khám trực tiếp tại phòng khám. Vui lòng liên hệ quầy lễ tân để được hỗ trợ thanh toán.',
 ];
 
 const DEFAULT_PAYMENT_METHODS = [
@@ -262,8 +262,7 @@ async function resolveDynamicBookingGuide() {
 
   if (configService.clinicBookingSteps.length === 0) {
     const guideKb = await KnowledgeEntry.findOne({
-      isActive: true,
-      requiresApproval: { $ne: true },
+      ...KnowledgeEntry.patientFilter(),
       tags: { $in: ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'cac buoc dat lich'] },
     })
       .select('id answer')
@@ -283,8 +282,7 @@ async function resolveDynamicBookingGuide() {
 
   if (configService.clinicPaymentMethods.length === 0) {
     const payKb = await KnowledgeEntry.findOne({
-      isActive: true,
-      requiresApproval: { $ne: true },
+      ...KnowledgeEntry.patientFilter(),
       tags: { $in: ['vnpay', 'hinh thuc thanh toan', 'thanh toan'] },
     })
       .select('id answer')

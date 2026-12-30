@@ -4,7 +4,6 @@ import { Link } from "react-router-dom";
 import { useAppt, type SelectedVoucherInfo } from "../../../contexts/AppointmentContext";
 import { bookAppointment, type Appointment } from "../../../api/appointment";
 import {
-  claimVoucher,
   fetchMyVouchers,
   fetchPublicVouchers,
   type UserVoucher,
@@ -15,10 +14,13 @@ import { http } from "../../../api/http";
 import { useAuth } from "../../../hooks/useAuth";
 
 const DEPOSIT_AMOUNT = 20000; // 20k VNĐ tiền cọc
-const CLINIC_BANK_ID = "BIDV"; // BIDV
-const CLINIC_BANK_NAME = "BIDV (Ngân hàng TMCP Đầu tư và Phát triển Việt Nam)";
-const CLINIC_ACCOUNT_NO = "8881528121";
-const CLINIC_ACCOUNT_NAME = "NGUYEN HOANG QUOC HUY";
+const CLINIC_BANK_ID = import.meta.env.VITE_CLINIC_BANK_ID || "BIDV";
+const CLINIC_BANK_NAME =
+  import.meta.env.VITE_CLINIC_BANK_NAME ||
+  "BIDV (Ngân hàng TMCP Đầu tư và Phát triển Việt Nam)";
+const CLINIC_ACCOUNT_NO = import.meta.env.VITE_CLINIC_BANK_ACCOUNT_NO || "190068680001";
+const CLINIC_ACCOUNT_NAME =
+  import.meta.env.VITE_CLINIC_BANK_ACCOUNT_NAME || "PHONG KHAM DA KHOA QUOC TE NANO CLINIC";
 
 const formatCurrency = (value: number) =>
   value.toLocaleString("vi-VN", { style: "currency", currency: "VND" });
@@ -67,8 +69,10 @@ export default function Step4Review() {
     ])
       .then(([mine, pub]) => {
         if (!mounted) return;
-        setMyVouchers(mine);
-        setPublicVouchers(pub);
+        const now = Date.now();
+        const active = (v: UserVoucher | VoucherItem) => !v.expiryDate || new Date(v.expiryDate).getTime() > now;
+        setMyVouchers(mine.filter(active));
+        setPublicVouchers(pub.filter(active));
       })
       .finally(() => {
         if (mounted) setLoadingVouchers(false);
@@ -131,23 +135,15 @@ export default function Step4Review() {
   const patientCount = state.patientSelections.length;
   const billedPatients = Math.max(1, patientCount);
   const baseFeePerPatient = 200_000;
-  const onlineSurchargePerPatient = state.appointmentType === "ONLINE" ? 50_000 : 0;
-  const subtotal = baseFeePerPatient * billedPatients;
-  const surcharge = onlineSurchargePerPatient * billedPatients;
-  const originalTotalAmount = subtotal + surcharge;
+  const originalTotalAmount = baseFeePerPatient * billedPatients;
 
-  const discountAmount = useMemo(() => {
-    const v = state.selectedVoucher;
-    if (!v || !v.discountValue || v.discountValue <= 0) return 0;
-    if (v.type === "DISCOUNT") {
-      const pct = Math.min(100, Math.max(0, v.discountValue));
-      return Math.round((originalTotalAmount * pct) / 100);
-    }
-    const monetary = v.discountValue < 1000 ? v.discountValue * 1000 : v.discountValue;
-    return Math.min(originalTotalAmount, Math.round(monetary));
-  }, [state.selectedVoucher, originalTotalAmount]);
-
-  const totalAmount = Math.max(0, originalTotalAmount - discountAmount);
+  const discount = state.selectedVouchers.find((v) => v.type === "DISCOUNT");
+  const ticket = state.selectedVouchers.find((v) => v.type === "SERVICE_TICKET");
+  const percentage = Math.min(100, Math.max(0, Number(discount?.discountValue) || 0));
+  const percentAmount = Math.round(originalTotalAmount * percentage / 100);
+  const value = Math.max(0, Number(ticket?.discountValue) || 0);
+  const ticketAmount = Math.min(originalTotalAmount - percentAmount, Math.round(value < 1000 ? value * 1000 : value));
+  const totalAmount = originalTotalAmount - percentAmount - ticketAmount;
   const totalLabel = useMemo(
     () => (totalAmount > 0 ? formatCurrency(totalAmount) : "Miễn phí"),
     [totalAmount]
@@ -190,9 +186,6 @@ export default function Step4Review() {
     setMessage(null);
     setSubmitting(true);
     setPaymentStatus("PROCESSING");
-
-    const appointmentType =
-      state.appointmentType === "ONLINE" ? "ONLINE" : "OFFLINE";
 
     const appointmentReason =
       state.patientSelections
@@ -237,28 +230,18 @@ export default function Step4Review() {
       : undefined;
 
     try {
-      // 1. Claim voucher nếu có
-      if (state.selectedVoucher) {
-        try {
-          await claimVoucher(state.selectedVoucher.voucherId);
-        } catch {
-          // Backend handles auto-claim
-        }
-      }
-
       const res = await bookAppointment(
         {
           appointment: {
             reason: appointmentReason,
-            type: appointmentType,
+            type: "OFFLINE",
           },
           intake: intakePayload,
           shiftId: state.shiftId ?? undefined,
           slotId: state.slotId ?? undefined,
           appointmentTime: state.slotStartTime ?? undefined,
           patients: patientsPayload,
-          voucherId: state.selectedVoucher?.voucherId ?? null,
-          voucherCode: state.selectedVoucher?.code ?? null,
+          voucherCodes: state.selectedVouchers.map((v) => v.code),
         },
         {
           specialtyId: state.specialtyId,
@@ -429,8 +412,11 @@ export default function Step4Review() {
             </div>
           </div>
 
-          <div className="d-flex justify-content-center gap-3 mt-4">
-            <Link to="/patient/appointments" className="btn btn-primary px-4 py-2 fw-semibold">
+          <div className="d-flex flex-wrap justify-content-center gap-3 mt-4">
+            <Link to="/ai-assistant" className="btn btn-primary px-4 py-2 fw-semibold">
+              ✨ Mở Trợ lý AI
+            </Link>
+            <Link to="/patient/appointments" className="btn btn-outline-primary px-4 py-2 fw-semibold">
               Xem lịch hẹn của tôi
             </Link>
             <Link to="/" className="btn btn-outline-secondary px-4 py-2">
@@ -484,7 +470,7 @@ export default function Step4Review() {
                   )}
                   <div>
                     <strong>Hình thức:</strong>{" "}
-                    {state.appointmentType === "ONLINE" ? "Khám Online" : "Khám tại phòng khám"}
+                    Tại phòng khám
                   </div>
                 </div>
               </Col>
@@ -522,36 +508,36 @@ export default function Step4Review() {
               <div className="text-muted small">Bạn chưa có voucher nào khả dụng.</div>
             ) : (
               <div className="vstack gap-2">
-                <Form.Select
-                  value={state.selectedVoucher?.voucherId ?? 0}
-                  onChange={(e) => {
-                    const vid = Number(e.target.value);
-                    if (vid === 0) {
-                      dispatch({ type: "SET_VOUCHER", value: null });
-                    } else {
-                      const found = availableVoucherChoices.find((c) => c.voucherId === vid);
-                      if (found) {
-                        dispatch({ type: "SET_VOUCHER", value: found });
-                      }
-                    }
-                  }}
-                  disabled={paymentStatus === "SUCCESS" || submitting}
-                >
-                  <option value={0}>-- Không áp dụng voucher --</option>
-                  {availableVoucherChoices.map((v) => (
-                    <option key={v.voucherId} value={v.voucherId}>
-                      {v.code} - {v.name || "Ưu đãi"} (
-                      {v.type === "DISCOUNT"
-                        ? `Giảm ${v.discountValue}%`
-                        : `Giảm ${formatCurrency(
-                            v.discountValue && v.discountValue < 1000
-                              ? v.discountValue * 1000
-                              : v.discountValue || 0
-                          )}`}
-                      )
-                    </option>
-                  ))}
-                </Form.Select>
+                {(["DISCOUNT", "SERVICE_TICKET"] as const).map((kind) => {
+                  const label = kind === "DISCOUNT" ? "Mã giảm giá" : "Vé dịch vụ";
+                  const options = availableVoucherChoices.filter((v) => v.type === kind);
+                  const selected = state.selectedVouchers.find((v) => v.type === kind);
+                  return (
+                    <Form.Group key={kind} controlId={`offer-${kind}`}>
+                      <Form.Label>{label}</Form.Label>
+                      <Form.Select
+                        value={selected?.voucherId ?? 0}
+                        onChange={(e) => dispatch({
+                          type: "SET_VOUCHER", kind,
+                          value: options.find((v) => v.voucherId === Number(e.target.value)) ?? null,
+                        })}
+                        disabled={paymentStatus === "SUCCESS" || submitting}
+                      >
+                        <option value={0}>Không dùng {label.toLowerCase()}</option>
+                        {options.map((v) => {
+                          const amount = v.discountValue || 0;
+                          return (
+                            <option key={v.voucherId} value={v.voucherId}>
+                              {v.code} • {v.name || label} ({kind === "DISCOUNT" ? `${amount}%` :
+                                formatCurrency(amount < 1000 ? amount * 1000 : amount)})
+                            </option>
+                          );
+                        })}
+                      </Form.Select>
+                    </Form.Group>
+                  );
+                })}
+                <small className="text-muted">Có thể dùng cả hai. Phòng khám giảm theo % trước, sau đó trừ giá trị vé.</small>
               </div>
             )}
           </Card>
@@ -566,12 +552,12 @@ export default function Step4Review() {
                   {formatCurrency(baseFeePerPatient)} x {billedPatients}
                 </span>
               </div>
-              {discountAmount > 0 && state.selectedVoucher && (
-                <div className="payment-summary__row text-success">
-                  <span>Voucher giảm giá ({state.selectedVoucher.code})</span>
-                  <span>-{formatCurrency(discountAmount)}</span>
+              {[discount, ticket].map((v) => v && (
+                <div key={v.type} className="payment-summary__row text-success">
+                  <span>{v.type === "DISCOUNT" ? "Mã giảm giá" : "Vé dịch vụ"} ({v.code})</span>
+                  <span>-{formatCurrency(v.type === "DISCOUNT" ? percentAmount : ticketAmount)}</span>
                 </div>
-              )}
+              ))}
               <div className="payment-summary__row text-primary fw-bold">
                 <span>Tiền cọc giữ chỗ (Thanh toán qua QR)</span>
                 <span>{formatCurrency(DEPOSIT_AMOUNT)}</span>
@@ -776,21 +762,6 @@ export default function Step4Review() {
             </Button>
 
             <div className="d-flex gap-2">
-              <Button
-                variant="outline-success"
-                disabled={isCheckingPayment}
-                onClick={handleConfirmQrPayment}
-                className="d-flex align-items-center gap-2"
-              >
-                {isCheckingPayment ? (
-                  <>
-                    <Spinner animation="border" size="sm" /> Đang kiểm tra...
-                  </>
-                ) : (
-                  "⚡ Mô phỏng thanh toán thành công (Test)"
-                )}
-              </Button>
-
               <Button
                 variant="primary"
                 disabled={isCheckingPayment}

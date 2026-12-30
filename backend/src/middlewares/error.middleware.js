@@ -102,7 +102,7 @@ const errorHandler = (err, req, res, _next) => {
       traceId,
     },
     message,
-    ...(env.isProduction ? {} : { stack: err.stack }),
+    ...(env.isProduction || req.originalUrl?.startsWith('/api/ai-agent/') ? {} : { stack: err.stack }),
   });
 };
 

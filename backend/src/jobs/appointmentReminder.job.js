@@ -47,13 +47,14 @@ async function runReminderScan() {
     const now = clock.now();
     const tz = env.clinicTimeZone || 'Asia/Ho_Chi_Minh';
 
-    // Find CONFIRMED appointments in a bounded window covering T-24h / T-2h + timezone drift
+    // Find CONFIRMED in-person appointments in a bounded window covering T-24h / T-2h + timezone drift
     const todayStr = now.toISOString().slice(0, 10);
     const maxDateStr = new Date(now.getTime() + 3 * 24 * 3600 * 1000).toISOString().slice(0, 10);
     let lastId = 0;
 
     for (let batchIdx = 0; batchIdx < MAX_BATCHES_PER_RUN; batchIdx += 1) {
       const query = {
+        type: { $ne: 'ONLINE' },
         status: APPOINTMENT_STATUSES.CONFIRMED,
         appointmentDate: { $gte: todayStr, $lte: maxDateStr },
       };
@@ -149,7 +150,7 @@ async function sendReminder(appt, reminderType, preloadedPatient = null) {
     title,
     message: `${message} Bạn có thể xác nhận lại lịch hoặc hủy nếu có việc đột xuất.`,
     type: 'REMINDER',
-    link: confirmLink,
+    link: `/ai-assistant?prompt=${encodeURIComponent(`Kiểm tra chi tiết lịch hẹn sắp tới #${appt.appointmentNo} của tôi`)}`,
     metadata: {
       appointmentId: appt.id,
       reminderType,

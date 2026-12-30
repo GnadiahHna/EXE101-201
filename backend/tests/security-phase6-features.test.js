@@ -22,7 +22,6 @@ const { checkDrugAllergies } = require('../src/utils/drugAllergyChecker');
 const { runReminderScan, generateReminderActionToken } = require('../src/jobs/appointmentReminder.job');
 const { runNoShowScan } = require('../src/jobs/noShow.job');
 const { addToWaitlist, processWaitlistForReleasedSlot } = require('../src/services/waitlist.service');
-const { defaultVideoProvider } = require('../src/services/videoProvider.service');
 
 test.describe('Phase 6: Advanced Clinic Features & Safety Suite', () => {
   let server;
@@ -215,40 +214,13 @@ test.describe('Phase 6: Advanced Clinic Features & Safety Suite', () => {
     assert.ok(notif, 'Patient should receive notification about held waitlist slot');
   });
 
-  test.test('4. Video consultation: Access verification & Jitsi HMAC room name', async () => {
-    const meetingCode = 'TESTMEETING123';
-    const room1 = defaultVideoProvider.generateRoomName(meetingCode);
-    const room2 = defaultVideoProvider.generateRoomName(meetingCode);
-    assert.equal(room1, room2, 'HMAC room name must be deterministic');
-    assert.ok(room1.startsWith('NanoClinic_'));
-
-    // Test API endpoint rejecting unauthorized caller
-    const videoApptNo = `VIDEO_${Date.now()}`;
-    const appt = await Appointment.create({
-      appointmentNo: videoApptNo,
-      patientId: testPatient.id,
-      doctorId: testDoctor.id,
-      specialtyId: 1,
-      shiftId: 101,
-      appointmentDate: '2026-11-12',
-      appointmentTime: '10:00',
-      type: 'ONLINE',
-      status: APPOINTMENT_STATUSES.CONFIRMED,
-      meeting: { code: meetingCode },
-    });
-
-    const resNoToken = await apiRequest('GET', `/api/appointments/${appt.id}/video-room`, {
-      headers: { Authorization: `Bearer ${patientToken}` },
-    });
-    assert.equal(resNoToken.status, 401, 'Should reject when joinToken is missing');
-
-    const joinSecret = env.joinTokenSecret || 'ci_test_join_token_secret_min_32_chars_12345';
-    const validJoinToken = jwt.sign({ appointmentId: appt.id }, joinSecret);
-    const resValid = await apiRequest('GET', `/api/appointments/${appt.id}/video-room?joinToken=${validJoinToken}`, {
-      headers: { Authorization: `Bearer ${patientToken}` },
-    });
-    assert.equal(resValid.status, 200);
-    assert.equal(resValid.body.data.roomName, room1);
+  test.test('4. Retired video routes are not mounted', async () => {
+    // Unmatched patient routes reach the doctor router guard. A doctor should get a plain 404.
+    const headers = { Authorization: `Bearer ${doctorToken}` };
+    const room = await apiRequest('GET', '/api/appointments/1/video-room', { headers });
+    const join = await apiRequest('POST', '/api/appointments/1/join-online', { headers });
+    assert.equal(room.status, 404);
+    assert.equal(join.status, 404);
   });
 
   test.test('5. Prescription Allergy Safety: Rejects cross-reactive drug without override', () => {

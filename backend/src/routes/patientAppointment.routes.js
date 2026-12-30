@@ -51,6 +51,13 @@ router.put(
   },
 );
 
+router.post(
+  '/:id/apply-voucher',
+  authenticate,
+  authorize(ROLES.PATIENT),
+  patientAppointmentController.applyVoucher,
+);
+
 const RESERVED_APPOINTMENT_SUBPATHS = new Set([
   'schedule',
   'by-date',

@@ -253,7 +253,7 @@ export default function CheckinQrModal({
           <>
             <div className="d-flex justify-content-center my-3">
               <div
-                className="p-2 border rounded shadow-sm bg-white"
+                className="p-2 border rounded shadow-sm bg-white qr-code-frame"
                 style={{ display: "inline-block" }}
               >
                 <svg

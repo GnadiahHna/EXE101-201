@@ -214,7 +214,7 @@ describe('PHASE 3: Authorization (IDOR) & Public Data Leakage Security Suite', (
     await Appointment.deleteOne({ id: apptA.id });
   });
 
-  it('5. Telehealth IDOR: Patient A cannot join online consultation of Patient B', async () => {
+  it('5. Removed consultation route denies patient access for other appointments', async () => {
     const apptB = await Appointment.create({
       appointmentNo: `APPT-TELE-${Date.now()}`,
       patientId: patientB.id,
@@ -228,7 +228,7 @@ describe('PHASE 3: Authorization (IDOR) & Public Data Leakage Security Suite', (
     });
 
     const joinRes = await apiRequest('POST', `/appointments/${apptB.id}/join-online`, { token: tokenPatientA });
-    assert.equal(joinRes.status, 404, 'Patient A joining Patient B online room must return 404');
+    assert.equal(joinRes.status, 403);
 
     await Appointment.deleteOne({ id: apptB.id });
   });

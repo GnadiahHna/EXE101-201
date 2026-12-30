@@ -1,6 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useReducer } from "react";
 
-export type AppointmentType = "ONSITE" | "ONLINE" | "";
 export type ShiftName = "MORNING" | "AFTERNOON" | "EVENING";
 
 export type PatientSelection = {
@@ -39,7 +38,6 @@ type State = {
   doctorExperience?: string;
   doctorAvatarUrl?: string;
   doctorDescription?: string;
-  appointmentType: AppointmentType;
   dateISO: string;
   shiftId: number | null;
   shiftName?: ShiftName;
@@ -52,7 +50,7 @@ type State = {
   slotNumber?: number;
   queueOrder?: number;
   patientSelections: PatientSelection[];
-  selectedVoucher: SelectedVoucherInfo | null;
+  selectedVouchers: SelectedVoucherInfo[];
 };
 
 type Action =
@@ -79,7 +77,6 @@ type Action =
       doctorAvatarUrl?: string;
       doctorDescription?: string;
     }
-  | { type: "SET_APPOINTMENT_TYPE"; value: AppointmentType }
   | { type: "SET_DATE"; value: string }
   | {
       type: "SET_SHIFT";
@@ -97,18 +94,17 @@ type Action =
       queueOrder?: number;
     }
   | { type: "SET_PATIENT_SELECTIONS"; value: PatientSelection[] }
-  | { type: "SET_VOUCHER"; value: SelectedVoucherInfo | null }
+  | { type: "SET_VOUCHER"; value: SelectedVoucherInfo | null; kind?: SelectedVoucherInfo["type"] }
   | { type: "RESET" };
 
 const initial: State = {
   step: 1,
   specialtyId: null,
   doctorId: null,
-  appointmentType: "",
   dateISO: "",
   shiftId: null,
   patientSelections: [],
-  selectedVoucher: null,
+  selectedVouchers: [],
 };
 
 function reducer(state: State, a: Action): State {
@@ -122,7 +118,6 @@ function reducer(state: State, a: Action): State {
           ...state,
           specialtyId: a.id,
           specialtyName: a.name,
-          appointmentType: "",
           dateISO: "",
           shiftId: null,
           shiftLabel: undefined,
@@ -142,7 +137,6 @@ function reducer(state: State, a: Action): State {
         doctorExperience: undefined,
         doctorAvatarUrl: undefined,
         doctorDescription: undefined,
-        appointmentType: "",
         dateISO: "",
         shiftId: null,
         shiftLabel: undefined,
@@ -167,7 +161,6 @@ function reducer(state: State, a: Action): State {
         doctorExperience: a.doctorExperience,
         doctorAvatarUrl: a.doctorAvatarUrl,
         doctorDescription: a.doctorDescription,
-        appointmentType: "",
         dateISO: "",
         shiftId: null,
         shiftLabel: undefined,
@@ -186,7 +179,6 @@ function reducer(state: State, a: Action): State {
         doctorAvatarUrl: a.avatarUrl,
         doctorDescription: a.description,
         specialtyName: a.specialtyName ?? state.specialtyName,
-        appointmentType: "",
         dateISO: "",
         shiftId: null,
         shiftLabel: undefined,
@@ -195,8 +187,6 @@ function reducer(state: State, a: Action): State {
         shiftTotalSlots: undefined,
         patientSelections: [],
       };
-    case "SET_APPOINTMENT_TYPE":
-      return { ...state, appointmentType: a.value };
     case "SET_DATE":
       return {
         ...state,
@@ -227,8 +217,11 @@ function reducer(state: State, a: Action): State {
       };
     case "SET_PATIENT_SELECTIONS":
       return { ...state, patientSelections: a.value };
-    case "SET_VOUCHER":
-      return { ...state, selectedVoucher: a.value };
+    case "SET_VOUCHER": {
+      const kind = a.value?.type ?? a.kind;
+      const other = kind ? state.selectedVouchers.filter((v) => v.type !== kind) : [];
+      return { ...state, selectedVouchers: a.value ? [...other, a.value] : other };
+    }
     case "RESET":
       return initial;
     default:
@@ -253,10 +246,16 @@ export function AppointmentProvider({ children }: { children: React.ReactNode })
   const initializer = () => {
     if (!saved) return initial;
     try {
-      const parsed = JSON.parse(saved) as Partial<State>;
+      const parsed = JSON.parse(saved) as Partial<State> & { appointmentType?: string; selectedVoucher?: SelectedVoucherInfo };
+      const selectedVouchers = parsed.selectedVouchers ?? (parsed.selectedVoucher ? [parsed.selectedVoucher] : []);
+      delete parsed.selectedVoucher;
+      // Never silently turn a saved remote consultation into an in-person visit.
+      if (parsed.appointmentType === "ONLINE") return initial;
+      delete parsed.appointmentType;
       return {
         ...initial,
         ...parsed,
+        selectedVouchers,
         patientSelections: parsed?.patientSelections ?? [],
       };
     } catch {

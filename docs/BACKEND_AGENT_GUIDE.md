@@ -170,8 +170,8 @@ DoctorShiftSchema.index({ doctorId: 1, date: 1, shift: 1 }, { unique: true });
   status: {
     type: String,
     enum: [
-      'PENDING_PAYMENT',      // Lịch ONLINE vừa tạo, chờ thanh toán VNPay
-      'PENDING_CONFIRMATION', // Lịch OFFLINE vừa tạo (hoặc ONLINE đã thanh toán), chờ lễ tân xác nhận
+      'PENDING_PAYMENT',      // Giao dịch đang chờ thanh toán
+      'PENDING_CONFIRMATION', // Lịch mới tại phòng khám, chờ lễ tân xác nhận
       'CONFIRMED',            // Lễ tân đã xác nhận
       'CHECKED_IN',           // Bệnh nhân đã đến quầy check-in
       'IN_PROGRESS',          // Bác sĩ đang khám
@@ -186,8 +186,6 @@ DoctorShiftSchema.index({ doctorId: 1, date: 1, shift: 1 }, { unique: true });
   checkedIn: { type: Boolean, default: false },
   confirmedBy: { type: Number, default: null }, // User.id của Lễ tân
   reason: { type: String, default: null },
-  joinCode: { type: String, default: null },    // Dùng cho khám ONLINE
-  meetingUrl: { type: String, default: null },  // Dùng cho khám ONLINE
   patients: [{                                  // Snapshot danh sách người khám (1..4 người)
     id: Number,
     fullName: String,
@@ -198,8 +196,7 @@ DoctorShiftSchema.index({ doctorId: 1, date: 1, shift: 1 }, { unique: true });
   }],
 }
 ```
-- **Quy tắc sinh `appointmentNo` (khớp dữ liệu thật trong SQL dump):**
-  `const prefix = type === 'ONLINE' ? 'ONL' : 'OFF';` + `crypto.randomBytes(4).toString('hex').toUpperCase()` → Ví dụ: `OFF60E56958`, `ONL3F92A1B0`.
+- Lịch mới dùng `OFF` làm tiền tố của `appointmentNo`, ví dụ `OFF60E56958`. Chỉ giữ `ONLINE` để đọc lịch cũ.
 - **Khi trả JSON `Appointment` ra cho FE:** Populate/join nhẹ thông tin tên để trả kèm `patientName` (`patients[0]?.fullName` hoặc tên tài khoản đặt), `doctorName`, `specialtyName` ngay ở top-level của object `Appointment` (xem `normalizeAppointment` trong `web/src/api/appointment.ts` L80–145).
 
 ---
@@ -280,7 +277,7 @@ Ngoài Models và CRUD Controllers, một Backend hoàn chỉnh cho dự án nà
 ### 4.1. Cron Job / Background Worker xử lý lịch hẹn quá hạn (`EXPIRED`)
 - Trong `Dump20261029.sql` có nhiều bản ghi mang `status = 'EXPIRED'`.
 - Cần cài `node-cron` chạy mỗi 5 phút (`*/5 * * * *`) để:
-  1. Tìm các lịch `ONLINE` có `status === 'PENDING_PAYMENT'` tạo quá **15 phút** mà chưa thanh toán → chuyển sang `'EXPIRED'` và mở lại `slot.status = 'AVAILABLE'`.
+  1. Khi hết thời hạn giữ chỗ, chuyển lịch `PENDING_PAYMENT` chưa thanh toán sang `EXPIRED` và trả lại khung giờ trống.
   2. Tìm các lịch `PENDING_CONFIRMATION` đã quá ngày khám (`appointmentDate < today`) → chuyển sang `'EXPIRED'` và giải phóng slot.
 
 ### 4.2. Quản lý Giao dịch Slot Nguyên tử (Atomic Slot Reservation & Release)

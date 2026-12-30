@@ -145,7 +145,7 @@ async function syncCorpusEmbeddings({ maxNewEmbeds = 25, customExamples = null }
   const modelVersion = modelInfo.model;
 
   const customList = Array.isArray(customExamples) ? customExamples : await loadActiveCustomScopeExamples();
-  const kbList = await KnowledgeEntry.find({ isActive: true, requiresApproval: { $ne: true } })
+  const kbList = await KnowledgeEntry.find(KnowledgeEntry.patientFilter())
     .select('id title specialtyId')
     .lean()
     .catch(() => []);

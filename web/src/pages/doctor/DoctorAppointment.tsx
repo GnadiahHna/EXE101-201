@@ -485,13 +485,7 @@ export default function DoctorAppointment() {
                 </div>
               )}
               <Detail label="Hình thức">
-                {viewItem.type ? (
-                  <span className={`badge ${viewItem.type === "ONLINE" ? "bg-info" : "bg-secondary"}`}>
-                    {viewItem.type === "ONLINE" ? "Online" : "Offline"}
-                  </span>
-                ) : (
-                  "—"
-                )}
+                {viewItem.type === "ONLINE" ? "Dịch vụ đã ngừng" : "Tại phòng khám"}
               </Detail>
               <Detail label="Trạng thái">
                 <AppointmentStatus status={normStatus(viewItem.status)} withBadge={false} />
@@ -685,6 +679,7 @@ export default function DoctorAppointment() {
                   <>
                     <Button
                       variant="outline-secondary"
+                      disabled={viewItem.type === "ONLINE"}
                       onClick={() => handleOpenReschedule(viewItem.id)}
                     >
                       Đổi lịch hẹn
@@ -701,9 +696,12 @@ export default function DoctorAppointment() {
                 {/* CHECK_IN -> Start examination or Reschedule/Cancel */}
                 {normStatus(viewItem.status) === "CHECK_IN" && (
                   <>
-                    <Button onClick={() => startAppointment(viewItem.id)}>Bắt đầu khám</Button>
+                    {viewItem.type !== "ONLINE" && (
+                      <Button onClick={() => startAppointment(viewItem.id)}>Bắt đầu khám</Button>
+                    )}
                     <Button
                       variant="outline-secondary"
+                      disabled={viewItem.type === "ONLINE"}
                       onClick={() => handleOpenReschedule(viewItem.id)}
                     >
                       Đổi lịch hẹn

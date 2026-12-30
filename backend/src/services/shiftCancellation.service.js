@@ -451,7 +451,7 @@ const approveRequest = async (actor, requestId, options = {}) => {
           title: 'Ca trực bác sĩ có thay đổi đột xuất',
           message: `Lịch hẹn #${appt.appointmentNo} vào ngày ${shift.date} bị ảnh hưởng do bác sĩ hủy ca trực. Phòng khám sẽ liên hệ để hỗ trợ sắp xếp lại lịch khám sớm nhất cho bạn.`,
           type: 'STATUS_CHANGE',
-          link: '/patient/appointments',
+          link: `/ai-assistant?prompt=${encodeURIComponent(`Lịch hẹn #${appt.appointmentNo} của tôi bị ảnh hưởng do bác sĩ hủy ca, hãy kiểm tra lịch hẹn và gợi ý khung giờ thay thế`)}`,
           metadata: {
             appointmentId: appt.id,
             appointmentNo: appt.appointmentNo,

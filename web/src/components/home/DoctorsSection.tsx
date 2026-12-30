@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Card, Carousel, Col, Container, Row, Spinner, Modal, Badge } from 'react-bootstrap';
+import { Mail, Phone } from 'lucide-react';
 import { fetchDoctorsAll, fetchDoctorById as fetchDoctorByIdApi, type Doctor as ApiDoctor } from '../../api/doctor';
 import { getDoctorImagePathWithFallback } from '../../utils/doctorImage';
+import { useToast } from '../common/ToastProvider';
 import '../../styles/doctors-section.css';
 
 export type DoctorCard = {
@@ -48,11 +50,13 @@ function mapApiDoctorToCard(doctor: ApiDoctor): DoctorCard {
 
 export default function DoctorsSection({ title = 'Đội ngũ CHUYÊN GIA - BÁC SĨ', doctors, fetchDoctorById }: DoctorsSectionProps) {
   const navigate = useNavigate();
+  const { showError } = useToast();
 
   const [fetchedDoctors, setFetchedDoctors] = useState<DoctorCard[]>([]);
   const [loading, setLoading] = useState(false);
   const [bookingDoctorId, setBookingDoctorId] = useState<number | string | null>(null);
   const [selectedDoctorModal, setSelectedDoctorModal] = useState<DoctorCard | null>(null);
+  const [modalAvatarFailed, setModalAvatarFailed] = useState(false);
 
   // Use provided doctors or fetch from API
   const items = useMemo<DoctorCard[]>(() => {
@@ -137,7 +141,7 @@ export default function DoctorsSection({ title = 'Đội ngũ CHUYÊN GIA - BÁC
         detail = await fetcher(Number(numericId));
       } catch (err) {
         console.error(err);
-        window.alert('Không thể lấy thông tin bác sĩ đã chọn');
+        showError('Không thể lấy chi tiết bác sĩ đã chọn, đang mở Trợ lý AI với thông tin cơ bản.');
       } finally {
         setBookingDoctorId(null);
       }
@@ -145,21 +149,14 @@ export default function DoctorsSection({ title = 'Đội ngũ CHUYÊN GIA - BÁC
 
     const specialtyId = (detail as ApiDoctor).specialtyId ?? undefined;
 
-    const params = new URLSearchParams();
-    params.set('doctorId', String(targetId));
-    if (specialtyId) {
-      params.set('specialtyId', String(specialtyId));
-    }
+    const docLabel = `${(detail as ApiDoctor).degree || 'BS'} ${(detail as ApiDoctor).fullName || ''}`.trim();
+    const promptText = `Xem các khung giờ còn trống và đặt lịch khám với ${docLabel} (doctorId=${targetId}${specialtyId ? `, specialtyId=${specialtyId}` : ''})`;
 
     if (selectedDoctorModal) {
       setSelectedDoctorModal(null);
     }
 
-    navigate(`/appointment?${params.toString()}`, {
-      state: {
-        doctor: detail,
-      },
-    });
+    navigate(`/ai-assistant?prompt=${encodeURIComponent(promptText)}`);
   };
 
   if (!loading && items.length === 0) {
@@ -226,6 +223,8 @@ export default function DoctorsSection({ title = 'Đội ngũ CHUYÊN GIA - BÁC
                               src={d.avatarUrl}
                               alt={d.fullName}
                               className="doctors-section__image"
+                              loading="lazy"
+                              decoding="async"
                               onError={(e) => {
                                 const target = e.target as HTMLImageElement;
                                 target.style.display = 'none';
@@ -291,7 +290,10 @@ export default function DoctorsSection({ title = 'Đội ngũ CHUYÊN GIA - BÁC
                           <div className="doctors-section__actions">
                             <button
                               type="button"
-                              onClick={() => setSelectedDoctorModal(d)}
+                              onClick={() => {
+                                setModalAvatarFailed(false);
+                                setSelectedDoctorModal(d);
+                              }}
                               className="doctors-section__view-btn"
                               title="Xem chi tiết hồ sơ bác sĩ"
                             >
@@ -345,14 +347,14 @@ export default function DoctorsSection({ title = 'Đội ngũ CHUYÊN GIA - BÁC
             <Row className="g-4 align-items-center">
               <Col md={4} className="text-center">
                 <div className="doctor-modal__avatar-wrap mx-auto">
-                  {selectedDoctorModal.avatarUrl ? (
+                  {selectedDoctorModal.avatarUrl && !modalAvatarFailed ? (
                     <img
                       src={selectedDoctorModal.avatarUrl}
                       alt={selectedDoctorModal.fullName}
                       className="doctor-modal__avatar"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = '/img/doctor-placeholder.jpg';
-                      }}
+                      loading="lazy"
+                      decoding="async"
+                      onError={() => setModalAvatarFailed(true)}
                     />
                   ) : (
                     <div className="doctor-modal__placeholder">
@@ -388,9 +390,19 @@ export default function DoctorsSection({ title = 'Đội ngũ CHUYÊN GIA - BÁC
                 )}
 
                 {(selectedDoctorModal.email || selectedDoctorModal.phoneNumber) && (
-                  <div className="p-3 bg-light rounded-3 mb-2 small text-muted">
-                    {selectedDoctorModal.email && <div>✉ {selectedDoctorModal.email}</div>}
-                    {selectedDoctorModal.phoneNumber && <div>☎ {selectedDoctorModal.phoneNumber}</div>}
+                  <div className="p-3 bg-light rounded-3 mb-2 small text-muted vstack gap-1">
+                    {selectedDoctorModal.email && (
+                      <div className="d-flex align-items-center gap-2">
+                        <Mail size={14} strokeWidth={1.85} aria-hidden="true" />
+                        <span>{selectedDoctorModal.email}</span>
+                      </div>
+                    )}
+                    {selectedDoctorModal.phoneNumber && (
+                      <div className="d-flex align-items-center gap-2 tabular-nums">
+                        <Phone size={14} strokeWidth={1.85} aria-hidden="true" />
+                        <span>{selectedDoctorModal.phoneNumber}</span>
+                      </div>
+                    )}
                   </div>
                 )}
               </Col>

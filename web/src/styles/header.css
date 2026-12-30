@@ -48,10 +48,10 @@ body.lamp-off .public-header-wrapper {
   height: 80px;
   background: linear-gradient(
     90deg,
-    var(--header-grad-from, #2D7EC8) 0%,
-    var(--header-grad-to, #B3E6F9) 100%
+    var(--header-grad-from, #004e7a) 0%,
+    var(--header-grad-to, #0077b6) 100%
   );
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 4px 20px rgba(0, 56, 89, 0.14);
 }
 
 /* ========== LAYOUT ========== */
@@ -139,29 +139,44 @@ body.lamp-off .public-header-wrapper {
   text-decoration: none !important;
 }
 .btn.login {
-  background: var(--header-pill, #0D3B57);
-  color: #fff;
+  background: var(--header-pill, #003859);
+  color: #ffffff;
   padding: 9px 18px;
+  min-height: 40px;
   border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.72);
   font-size: 14px;
   font-weight: 600;
+  box-shadow: none;
   transition: transform 0.15s ease, filter 0.15s ease, background 0.15s ease;
 }
 .btn.login:hover {
-  filter: brightness(1.15);
+  filter: brightness(1.12);
   transform: translateY(-1px);
+  color: #ffffff;
 }
 .btn.login.login--ghost {
-  background: rgba(255, 255, 255, 0.15);
+  background: rgba(0, 42, 68, 0.36);
   color: #ffffff;
-  padding: 9px 18px;
+  padding: 8px 16px;
+  min-height: 40px;
   border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.55);
 }
 .btn.login.login--ghost:hover {
-  background: rgba(255, 255, 255, 0.28);
+  background: rgba(0, 42, 68, 0.56);
+  border-color: rgba(255, 255, 255, 0.85);
   transform: translateY(-1px);
+  color: #ffffff;
+}
+
+.btn.login.login--ghost .dropdown-toggle {
+  color: #ffffff;
+  padding: 0;
+  background: transparent;
+  border: none;
+  font-weight: 600;
+  font-size: 14px;
 }
 
 /* ========== DROPDOWN (react-bootstrap) ========== */
@@ -192,16 +207,23 @@ body.lamp-off .public-header-wrapper {
 }
 
 /* ========== HAMBURGER BUTTON (MOBILE) ========== */
+.header-mobile-actions {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  justify-self: end;
+}
+
 .hamburger {
   display: none;
   flex-direction: column;
   justify-content: center;
   align-items: center;
   gap: 5px;
-  width: 42px;
-  height: 42px;
-  border: none;
-  background: rgba(255, 255, 255, 0.15);
+  width: 44px;
+  height: 44px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.14);
   cursor: pointer;
   padding: 8px;
   border-radius: 10px;
@@ -353,6 +375,16 @@ details[open] .mobile-summary::after {
   gap: 8px;
 }
 
+.mobile-logout-btn {
+  border-color: rgba(254, 202, 202, 0.7) !important;
+  color: #fecaca !important;
+}
+.mobile-logout-btn:hover {
+  background: rgba(220, 38, 38, 0.28) !important;
+  border-color: #fca5a5 !important;
+  color: #ffffff !important;
+}
+
 /* ========== RESPONSIVE ========== */
 @media (max-width: 960px) {
   .nav {
@@ -368,6 +400,9 @@ details[open] .mobile-summary::after {
   }
   .login-wrap--desktop {
     display: none !important;
+  }
+  .header-mobile-actions {
+    display: flex;
   }
   .hamburger {
     display: flex;

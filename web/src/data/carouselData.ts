@@ -7,7 +7,7 @@ export type Slide = {
 export const carouselData: Slide[] = [
   {
     src: '/picture/banner/bannertrangchu.jpg',
-    alt: 'Đặt lịch khám trực tuyến - Phòng khám chất lượng cao'
+    alt: 'Đặt lịch hẹn tại phòng khám'
   },
   {
     src: '/picture/banner/bannertrangchu2.png',

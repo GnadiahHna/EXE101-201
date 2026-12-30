@@ -163,7 +163,7 @@ const createVoucher = async (actor, payload, req) => {
       title: `Ưu đãi mới: Mã giảm giá ${voucher.code}`,
       message: `Nhận ngay ưu đãi giảm ${discountText} cho lịch khám của bạn. Nhập mã ${voucher.code} khi thanh toán đặt lịch.`,
       type: 'VOUCHER',
-      link: '/appointment',
+      link: `/ai-assistant?prompt=${encodeURIComponent(`Tôi muốn xem và sử dụng mã giảm giá ${voucher.code}`)}`,
       metadata: {
         voucherId: voucher.id,
         code: voucher.code,
@@ -700,20 +700,7 @@ const calculateVoucherDiscount = (voucher, totalAmount) => {
   return { discountAmount, finalAmount };
 };
 
-/**
- * Validate and atomically consume a voucher during patient appointment booking.
- */
-const consumeVoucherForBooking = async ({
-  userId,
-  voucherId,
-  voucherCode,
-  totalAmount,
-}) => {
-  if (!voucherId && !voucherCode) {
-    return null;
-  }
-
-  const now = clock.now();
+async function findBookingVoucher({ voucherId, voucherCode }) {
   let voucher = null;
 
   if (voucherId) {
@@ -727,22 +714,33 @@ const consumeVoucherForBooking = async ({
   }
 
   if (!voucher) {
-    throw new ApiError(404, 'Mã voucher không tồn tại');
+    throw new ApiError(404, 'Mã voucher không tồn tại', 'VOUCHER_NOT_FOUND');
   }
+  return voucher;
+}
+
+function checkBookingVoucher(voucher, now) {
   if (!voucher.enable) {
-    throw new ApiError(400, 'Voucher này hiện không còn hoạt động');
+    throw new ApiError(400, 'Voucher này hiện không còn hoạt động', 'VOUCHER_DISABLED');
   }
   if (voucher.expiryDate && new Date(voucher.expiryDate) <= now) {
-    throw new ApiError(400, 'Voucher này đã hết hạn sử dụng');
+    throw new ApiError(400, 'Voucher này đã hết hạn sử dụng', 'VOUCHER_EXPIRED');
   }
+}
 
+async function consumeResolvedVoucher(userId, voucher, totalAmount) {
+  const now = clock.now();
+  checkBookingVoucher(voucher, now);
   let userVoucher = await UserVoucher.findOne({
     userId,
     voucherId: voucher.id,
   });
 
+  if (userVoucher?.expiryDate && new Date(userVoucher.expiryDate) <= now) {
+    throw new ApiError(409, 'Voucher này đã hết hạn sử dụng', 'VOUCHER_EXPIRED');
+  }
   if (userVoucher && userVoucher.used) {
-    throw new ApiError(409, `Bạn đã sử dụng mã voucher '${voucher.code}' trước đó`);
+    throw new ApiError(409, `Bạn đã sử dụng mã voucher '${voucher.code}' trước đó`, 'VOUCHER_ALREADY_USED');
   }
 
   if (!userVoucher) {
@@ -762,7 +760,7 @@ const consumeVoucherForBooking = async ({
           { returnDocument: 'after' },
         );
         if (!consumed) {
-          throw new ApiError(409, `Mã voucher '${voucher.code}' đã được sử dụng`);
+          throw new ApiError(409, `Mã voucher '${voucher.code}' đã được sử dụng`, 'VOUCHER_ALREADY_USED');
         }
         userVoucher = consumed;
       } else {
@@ -776,7 +774,7 @@ const consumeVoucherForBooking = async ({
       { returnDocument: 'after' },
     );
     if (!consumed) {
-      throw new ApiError(409, `Mã voucher '${voucher.code}' đã được sử dụng`);
+      throw new ApiError(409, `Mã voucher '${voucher.code}' đã được sử dụng`, 'VOUCHER_ALREADY_USED');
     }
     userVoucher = consumed;
   }
@@ -791,6 +789,103 @@ const consumeVoucherForBooking = async ({
     finalAmount,
   };
 };
+
+async function consumeVoucherForBooking({ userId, voucherId, voucherCode, totalAmount }) {
+  if (!voucherId && !voucherCode) return null;
+  const voucher = await findBookingVoucher({ voucherId, voucherCode });
+  return consumeResolvedVoucher(userId, voucher, totalAmount);
+}
+
+function bookingVoucherRequests(input) {
+  const voucherId = input.voucherId ?? input.appointment?.voucherId;
+  const voucherCode = input.voucherCode ?? input.appointment?.voucherCode;
+  const codes = input.voucherCodes ?? input.appointment?.voucherCodes;
+  if (codes == null) return voucherId || voucherCode ? [{ voucherId, voucherCode }] : [];
+  if (voucherCode || voucherId || !Array.isArray(codes) || codes.length > 2 ||
+      codes.some((c) => typeof c !== 'string' || !c.trim() || c.trim().length > 50)) {
+    throw new ApiError(400, 'Chỉ chọn tối đa một mã giảm giá và một vé dịch vụ.', 'INVALID_VOUCHER_SELECTION');
+  }
+  return codes.map((code) => ({ voucherCode: code }));
+}
+
+async function existingVouchers(appointment) {
+  if (appointment?.appliedVouchers?.length) return appointment.appliedVouchers;
+  if (!appointment?.voucherId && !appointment?.voucherCode && !appointment?.userVoucherId) return [];
+  // Old bookings only stored the first code. Preserve the actual amount already granted.
+  const voucher = await findBookingVoucher(appointment);
+  const saved = appointment.discountAmount;
+  return [{
+    voucherId: voucher.id, userVoucherId: appointment.userVoucherId, code: voucher.code,
+    type: voucher.type, discountValue: voucher.discountValue, discountAmount: saved,
+  }];
+}
+
+// Preview and commit share ordering and rounding, regardless of the order selected.
+async function prepareBookingVouchers(input, totalAmount, appointment = null) {
+  const requests = bookingVoucherRequests(input);
+  if (!requests.length && appointment) {
+    throw new ApiError(400, 'Vui lòng cung cấp mã ưu đãi.', 'MISSING_VOUCHER');
+  }
+  const prior = await existingVouchers(appointment);
+  const vouchers = await Promise.all(requests.map(findBookingVoucher));
+  const items = [...prior, ...vouchers.map((v) => ({
+    voucherId: v.id, code: v.code, type: v.type, discountValue: v.discountValue,
+  }))];
+  const types = new Set(items.map((v) => v.type));
+  if (types.size !== items.length || items.some((v) => !Object.values(VOUCHER_TYPES).includes(v.type))) {
+    throw new ApiError(409, 'Mỗi lịch hẹn chỉ dùng được một mã giảm giá và một vé dịch vụ.',
+      prior.length ? 'VOUCHER_ALREADY_APPLIED' : 'VOUCHER_TYPE_CONFLICT');
+  }
+  for (const voucher of vouchers) checkBookingVoucher(voucher, clock.now());
+  items.sort((a, b) => Number(a.type === VOUCHER_TYPES.SERVICE_TICKET) - Number(b.type === VOUCHER_TYPES.SERVICE_TICKET));
+  let finalAmount = totalAmount;
+  const appliedVouchers = items.map((item) => {
+    const discountAmount = item.discountAmount != null
+      ? Math.min(finalAmount, item.discountAmount)
+      : calculateVoucherDiscount(item, finalAmount).discountAmount;
+    finalAmount -= discountAmount;
+    return { ...item, discountAmount };
+  });
+  return {
+    vouchers,
+    fields: {
+      appliedVouchers, originalAmount: totalAmount, discountAmount: totalAmount - finalAmount, finalAmount,
+    },
+  };
+}
+
+async function consumeBookingVouchers(userId, input, totalAmount, appointment = null) {
+  const { vouchers, fields } = await prepareBookingVouchers(input, totalAmount, appointment);
+  const newIds = [];
+  try {
+    for (const voucher of vouchers) {
+      const { userVoucher } = await consumeResolvedVoucher(userId, voucher, totalAmount);
+      newIds.push(userVoucher.id);
+      fields.appliedVouchers.find((v) => v.voucherId === voucher.id).userVoucherId = userVoucher.id;
+    }
+    // Keep the scalar fields readable by older clients.
+    const first = fields.appliedVouchers[0];
+    fields.voucherId = first?.voucherId ?? null;
+    fields.voucherCode = first?.code ?? null;
+    fields.userVoucherId = first?.userVoucherId ?? null;
+    return { fields, newIds };
+  } catch (err) {
+    await rollbackBookingVouchers(newIds);
+    throw err;
+  }
+}
+
+async function rollbackBookingVouchers(ids) {
+  await Promise.all(ids.map((id) => releaseConsumedUserVoucher(id)));
+}
+
+async function linkBookingVouchers(ids, appointmentId) {
+  if (!ids.length) return;
+  await UserVoucher.updateMany(
+    { id: { $in: ids }, used: true, appointmentId: null },
+    { $set: { appointmentId } },
+  );
+}
 
 /**
  * Rollback a consumed UserVoucher if appointment creation fails or is cancelled.
@@ -825,6 +920,10 @@ module.exports = {
   useVoucherInternal,
   markVoucherUsedForUser: useVoucher,
   calculateVoucherDiscount,
+  prepareBookingVouchers,
+  consumeBookingVouchers,
+  rollbackBookingVouchers,
+  linkBookingVouchers,
   consumeVoucherForBooking,
   releaseConsumedUserVoucher,
   serializeVoucher,

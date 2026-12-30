@@ -218,6 +218,23 @@ async function redeem(actor, userVoucherId, options = {}) {
     if (invalidStatuses.includes(appt.status)) {
       throw new ApiError(409, `Không thể áp dụng voucher cho lịch hẹn ở trạng thái ${appt.status}`, 'INVALID_APPOINTMENT_STATE');
     }
+    // Wallet redemptions for priced visits use the appointment's actual total.
+    // Temporary payment holds use the existing transaction flow.
+    if (!options.forPayment && (appt.originalAmount != null || appt.voucherId || appt.voucherCode)) {
+      const { applyVoucherToAppointment } = require('./patientAppointment.service');
+      const updated = await applyVoucherToAppointment(
+        { id: numUserId, userType: ROLES.PATIENT, email: actor.email, fullName: actor.fullName },
+        numAppointmentId, { voucherId: existingUserVoucher.voucherId }, req,
+      );
+      return {
+        success: true, userVoucherId: numUserVoucherId, appointmentId: numAppointmentId,
+        voucherCode: parentVoucher?.code ?? existingUserVoucher.voucherCode,
+        voucherName: parentVoucher?.name ?? existingUserVoucher.voucherName,
+        totalAmount: updated.originalAmount, discountAmount: updated.discountAmount,
+        finalAmount: updated.finalAmount, appliedVouchers: updated.appliedVouchers,
+        used: true, usedAt: now.toISOString(),
+      };
+    }
   }
 
   // 5. Cập nhật nguyên tử (Atomic conditional update)
@@ -383,9 +400,18 @@ async function release(userVoucherId, appointmentId, actor = null, req = null) {
   };
 }
 
+async function releaseForAppointment(appointment, actor = null, req = null) {
+  if ([PAYMENT_STATUSES.SUCCESS, 'PAID'].includes(appointment.paymentStatus)) return;
+  const held = await UserVoucher.find({
+    userId: appointment.patientId, appointmentId: appointment.id, used: true,
+  }).select('id').lean();
+  await Promise.all(held.map(({ id }) => release(id, appointment.id, actor, req)));
+}
+
 module.exports = {
   getMyVouchers,
   redeem,
   release,
+  releaseForAppointment,
   calculateDiscount,
 };

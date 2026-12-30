@@ -441,22 +441,6 @@
   text-align: center;
 }
 
-/* Appointment type cards */
-.select-type {
-  border: 1px solid #e6e8ee;
-  border-radius: 16px;
-  background: #fff;
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease, border-color 0.25s ease, background-color 0.25s ease !important;
-  cursor: pointer;
-}
-.select-type:hover {
-  box-shadow: 0 0 0 3px rgba(14, 130, 253, 0.12);
-}
-.select-type.active {
-  background: #eef5ff;
-  border-color: #0e82fd;
-}
-
 /* Calendar */
 .appt-calendar {
   border: 1px solid #e6e8ee;

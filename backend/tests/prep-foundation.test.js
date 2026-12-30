@@ -26,7 +26,6 @@ test('PREP: Baseline verification for UC-PAT-07..12 preparation', async (t) => {
       'PAYMENT_SUCCESS',
       'PAYMENT_FAILED',
       'VIEW_PRESCRIPTION',
-      'JOIN_ONLINE',
       'CREATE_FEEDBACK',
       'UPDATE_FEEDBACK',
       'DELETE_FEEDBACK',
@@ -54,12 +53,7 @@ test('PREP: Baseline verification for UC-PAT-07..12 preparation', async (t) => {
   });
 
   await t.test('2. ConfigService & Env exposure with safe defaults', () => {
-    assert.equal(configService.joinEarlyMinutes, 15);
-    assert.equal(configService.joinLateGraceMinutes, 15);
-    assert.equal(configService.onlineRequirePaymentBeforeJoin, true);
-    assert.equal(typeof configService.joinTokenSecret, 'string');
     assert.equal(configService.paymentPendingTtlMinutes, 15);
-    assert.equal(configService.paymentSuccessTargetStateOnline, 'CONFIRMED');
     assert.equal(configService.paymentSuccessTargetStateOffline, 'PENDING_CONFIRMATION');
     assert.equal(typeof configService.vnpTmnCode, 'string');
     assert.equal(typeof configService.vnpHashSecret, 'string');
@@ -70,8 +64,6 @@ test('PREP: Baseline verification for UC-PAT-07..12 preparation', async (t) => {
     assert.equal(configService.feedbackRatePerHour, 10);
 
     // Proxy env exposure
-    assert.equal(env.joinEarlyMinutes, 15);
-    assert.equal(env.paymentSuccessTargetStateOnline, 'CONFIRMED');
     assert.equal(env.feedbackRatePerHour, 10);
   });
 
@@ -113,7 +105,7 @@ test('PREP: Baseline verification for UC-PAT-07..12 preparation', async (t) => {
 
     // Appointment model
     const apptPaths = models.Appointment.schema.paths;
-    assert.ok(apptPaths['meeting.url'] || apptPaths.meeting, 'Appointment must have meeting');
+    assert.equal(apptPaths['meeting.url'], undefined);
     assert.ok(apptPaths.paymentStatus, 'Appointment must have paymentStatus');
     assert.ok(apptPaths.refundRequired, 'Appointment must have refundRequired');
 

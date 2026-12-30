@@ -27,6 +27,8 @@ export type Appointment = {
   type?: "ONLINE" | "OFFLINE";
   voucherId?: number;
   voucherCode?: string;
+  appliedVouchers?: { code: string; type: "DISCOUNT" | "SERVICE_TICKET"; discountAmount: number }[];
+  paymentStatus?: string;
   discountAmount?: number;
   originalAmount?: number;
   finalAmount?: number;
@@ -156,6 +158,8 @@ export const normalizeAppointment = (raw: unknown): Appointment => {
     type,
     voucherId: pickNumber(record.voucherId),
     voucherCode: pickString(record.voucherCode),
+    appliedVouchers: Array.isArray(record.appliedVouchers) ? record.appliedVouchers : undefined,
+    paymentStatus: pickString(record.paymentStatus),
     discountAmount: pickNumber(record.discountAmount),
     originalAmount: pickNumber(record.originalAmount),
     finalAmount: pickNumber(record.finalAmount),
@@ -293,7 +297,7 @@ export type BookAppointmentPatientPayload = {
 export type BookAppointmentPayload = {
   appointment?: {
     reason?: string;
-    type?: "ONLINE" | "OFFLINE";
+    type?: "OFFLINE";
   };
   intake?: {
     symptoms?: string;
@@ -312,6 +316,7 @@ export type BookAppointmentPayload = {
   appointmentTime?: string;
   voucherId?: number | null;
   voucherCode?: string | null;
+  voucherCodes?: string[];
 };
 
 export async function bookAppointment(

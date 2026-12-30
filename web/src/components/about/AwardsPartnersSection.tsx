@@ -27,6 +27,8 @@ export default function AwardsPartnersSection() {
                         src="/picture/about/chung-nhan-iso.jpg" 
                         alt="Chứng nhận ISO 9001:2015"
                         className="awards-partners-section__image"
+                        loading="lazy"
+                        decoding="async"
                       />
                     </div>
                     <div>
@@ -40,6 +42,8 @@ export default function AwardsPartnersSection() {
                         src="/picture/about/giaithuong.jpg" 
                         alt="Giải thưởng Phòng khám xuất sắc"
                         className="awards-partners-section__image"
+                        loading="lazy"
+                        decoding="async"
                       />
                     </div>
                     <div>
@@ -53,6 +57,8 @@ export default function AwardsPartnersSection() {
                         src="/picture/about/JCI.jpg" 
                         alt="Chứng nhận JCI"
                         className="awards-partners-section__image"
+                        loading="lazy"
+                        decoding="async"
                       />
                     </div>
                     <div>
@@ -79,6 +85,8 @@ export default function AwardsPartnersSection() {
                         src="/picture/about/benhviendaihocy.webp" 
                         alt="Bệnh viện Đại học Y"
                         className="awards-partners-section__image"
+                        loading="lazy"
+                        decoding="async"
                       />
                     </div>
                     <div>
@@ -92,6 +100,8 @@ export default function AwardsPartnersSection() {
                         src="/picture/about/tapdoanyte.jpg" 
                         alt="Tập đoàn Y tế quốc tế"
                         className="awards-partners-section__image"
+                        loading="lazy"
+                        decoding="async"
                       />
                     </div>
                     <div>
@@ -105,6 +115,8 @@ export default function AwardsPartnersSection() {
                         src="/picture/about/hiephoiykhoa.webp" 
                         alt="Hiệp hội Y khoa"
                         className="awards-partners-section__image"
+                        loading="lazy"
+                        decoding="async"
                       />
                     </div>
                     <div>

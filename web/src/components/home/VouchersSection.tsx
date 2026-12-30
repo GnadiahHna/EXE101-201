@@ -99,7 +99,7 @@ export default function VouchersSection() {
 
   const handleSaveVoucher = async (voucher: VoucherItem) => {
     if (!isAuthenticated) {
-      navigate("/login");
+      navigate("/login?returnUrl=%2F");
       return;
     }
     if (!isPatient) return;
@@ -114,7 +114,7 @@ export default function VouchersSection() {
         return [claimed, ...filtered];
       });
       setSuccessMessage(
-        `Đã lưu mã ưu đãi ${voucher.code} vào kho Voucher của bạn!`
+        `Đã lưu mã ưu đãi ${voucher.code}! Bạn có thể áp dụng trực tiếp khi đặt lịch với Trợ lý AI.`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Không thể lưu voucher.";
@@ -126,7 +126,7 @@ export default function VouchersSection() {
 
   const handleUseVoucherNow = async (voucher: VoucherItem) => {
     if (!isAuthenticated) {
-      navigate("/login");
+      navigate("/login?returnUrl=%2F");
       return;
     }
     if (!isPatient) return;
@@ -139,7 +139,8 @@ export default function VouchersSection() {
         const claimed = await claimVoucher(voucher.id);
         setMyVouchers((prev) => [claimed, ...prev]);
       }
-      navigate(`/appointment?voucherId=${voucher.id}&voucherCode=${encodeURIComponent(voucher.code)}`);
+      const promptText = `Tôi muốn đặt lịch khám và áp dụng mã voucher ${voucher.code}`;
+      navigate(`/ai-assistant?prompt=${encodeURIComponent(promptText)}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Không thể áp dụng voucher này.";
       setError(msg);
@@ -234,7 +235,7 @@ export default function VouchersSection() {
                         ) : !isAuthenticated ? (
                           <Button
                             variant="primary"
-                            onClick={() => navigate("/login")}
+                            onClick={() => navigate("/login?returnUrl=%2F")}
                             className="voucher-btn voucher-btn-use w-100"
                           >
                             Đăng nhập để nhận &amp; sử dụng

@@ -32,13 +32,22 @@ export default function OAuth2Callback() {
               },
               data.token
             );
-            navigate('/', { replace: true });
+            const target = data.role === 'Patient'
+              ? '/ai-assistant'
+              : data.role === 'Admin'
+                ? '/admin/dashboard'
+                : data.role === 'Doctor'
+                  ? '/doctor/dashboard'
+                  : data.role === 'Receptionist'
+                    ? '/receptionist/dashboard'
+                    : '/';
+            navigate(target, { replace: true });
             return;
           }
         } else if (legacyToken) {
           // Fallback legacy token
           login({ id: '0', userType: 'Patient' }, legacyToken);
-          navigate('/', { replace: true });
+          navigate('/ai-assistant', { replace: true });
           return;
         }
 

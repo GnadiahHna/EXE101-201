@@ -2,7 +2,7 @@
 
 ### 1. Vấn đề (Context & Problem Statement)
 - **Bối cảnh:**
-  - Bệnh nhân (Patient) đặt lịch khám ONLINE (hoặc OFFLINE có yêu cầu thanh toán trước) cần thực hiện thanh toán trực tuyến qua cổng VNPay.
+  - VNPay xử lý các giao dịch đủ điều kiện và các thông báo kết quả còn tồn. Lịch mới tại phòng khám đi thẳng đến bước chờ lễ tân xác nhận.
   - Sau khi người dùng thanh toán trên cổng VNPay, hệ thống nhận callback qua hai kênh:
     1. **Return URL (`GET /payment/vnpay-return`):** Kênh đồng bộ khi trình duyệt người dùng được redirect về FE.
     2. **IPN URL (`GET /payment/vnpay-ipn`):** Kênh webhook server-to-server bất đồng bộ từ VNPay.
@@ -19,11 +19,10 @@
      - IPN trả chuẩn mã lỗi VNPay: `97` (Invalid checksum), `01` (Order not found), `04` (Invalid amount), `02` (Order already confirmed), `00` (Confirm success).
   4. **State Machine sau thanh toán:**
      - Sau khi thanh toán thành công, trạng thái lịch hẹn phải được chuyển đổi qua `appointmentStateService.transition(...)`.
-     - Điểm cần chủ sản phẩm chốt: Lịch ONLINE chuyển sang `CONFIRMED` hay `PENDING_CONFIRMATION`? Tương tự với lịch OFFLINE.
 
 ### 2. Mặc định & Lựa chọn (Decision & Default)
 - **State sau thanh toán thành công:**
-  - **Lịch ONLINE:** Chuyển sang `CONFIRMED` (cấu hình qua `PAYMENT_SUCCESS_TARGET_STATE_ONLINE`, mặc định `CONFIRMED`) vì khám từ xa đã được thanh toán đầy đủ, có thể tham gia phòng khám trực tuyến đúng giờ.
+  - Với lịch `ONLINE` cũ, ghi nhận số tiền đã về, đánh dấu `refundRequired` và `needsReconcile` để nhân viên xử lý. Không tự xác nhận lịch.
   - **Lịch OFFLINE:** Chuyển sang `PENDING_CONFIRMATION` (cấu hình qua `PAYMENT_SUCCESS_TARGET_STATE_OFFLINE`, mặc định `PENDING_CONFIRMATION`) để lễ tân kiểm tra và sắp xếp phòng khám thực tế tại cơ sở y tế.
   - *Lưu ý:* Đây là điểm cấu hình linh hoạt qua biến môi trường để chủ sản phẩm (Product Owner) có thể điều chỉnh theo quy trình vận hành thực tế của phòng khám mà không cần sửa code.
 - **Xử lý khi thanh toán thất bại:**
@@ -50,5 +49,4 @@
 - `VNP_RETURN_URL`: URL redirect trình duyệt về sau khi thanh toán.
 - `VNP_IPN_URL`: URL webhook server-to-server của backend để nhận thông báo IPN.
 - `PAYMENT_PENDING_TTL_MINUTES`: Thời gian giữ chỗ thanh toán (mặc định 15 phút).
-- `PAYMENT_SUCCESS_TARGET_STATE_ONLINE`: Trạng thái lịch ONLINE sau khi thanh toán (mặc định `'CONFIRMED'`).
 - `PAYMENT_SUCCESS_TARGET_STATE_OFFLINE`: Trạng thái lịch OFFLINE sau khi thanh toán (mặc định `'PENDING_CONFIRMATION'`).

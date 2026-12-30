@@ -27,10 +27,17 @@ interface AxiosErrorWithResponse extends Error {
   status?: number;
 }
 
-// Request interceptor: attach bearer token from in-memory store
+// Request interceptor: attach bearer token from in-memory store & let browser set multipart boundary for FormData
 http.interceptors.request.use((config) => {
   if (memoryAccessToken) {
     config.headers.Authorization = `Bearer ${memoryAccessToken}`;
+  }
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData && config.headers) {
+    if (typeof config.headers.delete === 'function') {
+      config.headers.delete('Content-Type');
+    } else {
+      delete (config.headers as Record<string, unknown>)['Content-Type'];
+    }
   }
   return config;
 });
@@ -45,6 +52,8 @@ export interface RefreshAuthResult {
   token: string;
   user?: RefreshAuthUser;
 }
+
+export type RefreshTokenResult = RefreshAuthResult;
 
 // Shared single-flight refresh promise across AuthProvider mount and 401 response interceptor
 let refreshPromise: Promise<RefreshAuthResult> | null = null;
@@ -89,6 +98,8 @@ export function refreshAccessToken(): Promise<RefreshAuthResult> {
   }
   return refreshPromise;
 }
+
+export const refreshAccessTokenOnce = refreshAccessToken;
 
 // Response interceptor: handle 401 with single-flight automatic refresh token rotation
 http.interceptors.response.use(

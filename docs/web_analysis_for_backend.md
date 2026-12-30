@@ -67,8 +67,7 @@ Code trong `web/` vốn được viết dựa trên đặc tả của một Back
 6. **Chatbot gửi `Content-Type: text/plain`:**
    - [chatbot.ts](../web/src/api/chatbot.ts#L14-L18) gửi câu hỏi dạng chuỗi thuần (`text/plain`) lên `POST /api/chat/ask` và nhận về chuỗi HTML/text. Trong [backend/src/app.js](../backend/src/app.js) cần bổ sung middleware `express.text()` cho route này.
 
-7. **Thanh toán Online & thiếu route `/payment-result`:**
-   - Khi đặt khám `ONLINE` ở [Step4.tsx](../web/src/pages/appointments/steps/Step4.tsx#L166-L177), FE gọi `GET /api/payment/create?appointmentNo=...` để lấy `paymentUrl` (ví dụ VNPay). Comment ghi VNPay sẽ redirect về `/payment-result`, nhưng [Index.tsx](../web/src/routes/Index.tsx) hiện chưa có route `/payment-result`.
+7. Đặt lịch trên web chỉ tạo lịch khám tại cơ sở. Xem [UC-PAT-07](decisions/UC-PAT-07.md).
 
 ---
 
@@ -378,7 +377,7 @@ Khác với luồng gửi link token thông thường, [auth.ts](../web/src/api/
 ### 6.6. Đặt lịch khám, Vận hành Lịch hẹn, Đơn thuốc & Thanh toán (`appointment.ts`, `prescription.ts`, `Step4.tsx`)
 | Method | Endpoint | Quyền | Request Body / Query | Response `data` mong đợi |
 |---|---|---|---|---|
-| `POST` | `/appointments/create` | Patient | Query: `?specialtyId=...&doctorId=...`<br/>Body: `{ appointment: { reason, type: "ONLINE"\|"OFFLINE" }, shiftId, patients: [...] }` | `Appointment` (**bắt buộc có `appointmentNo`**) |
+| `POST` | `/appointments/create` | Patient | Query: `?specialtyId=...&doctorId=...`<br/>Body: `{ appointment: { reason, type: "OFFLINE" }, shiftId, patients: [...] }` | `Appointment` (**bắt buộc có `appointmentNo`**) |
 | `GET` | `/appointments/my-upcoming` | Patient | — | `Appointment[]` sắp tới của bệnh nhân |
 | `GET` | `/appointments/my-completed` | Patient | — | `Appointment[]` đã hoàn tất của bệnh nhân |
 | `GET` | `/appointments/status/:status` | Doctor, Receptionist, Admin | `?date=YYYY-MM-DD` (tuỳ chọn). Lưu ý `:status` có thể là `"ALL"` (từ `doctorDashboard.ts` — lọc theo bác sĩ đang login nếu role là Doctor!) | `Appointment[]` |

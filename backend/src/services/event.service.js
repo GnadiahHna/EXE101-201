@@ -160,7 +160,7 @@ const createEvent = async (actor, payload, req) => {
         ? `${event.description.slice(0, 120)}${event.description.length > 120 ? '...' : ''} (Từ ${event.startDate} đến ${event.endDate})`
         : `Phòng khám đang diễn ra sự kiện ${event.title} từ ${event.startDate} đến ${event.endDate}.`,
       type: 'EVENT',
-      link: '/events',
+      link: `/ai-assistant?prompt=${encodeURIComponent(`Cho tôi xem thông tin sự kiện "${event.title}" và các ưu đãi đang mở`)}`,
       metadata: {
         eventId: event.id,
         title: event.title,

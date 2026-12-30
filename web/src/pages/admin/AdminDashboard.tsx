@@ -15,11 +15,13 @@ import {
   ToastContainer,
 } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
+import { ArrowRight, Lock, Plus, Search, Stethoscope, UserCheck, Users } from 'lucide-react';
 import {
   fetchAllUsersIncludingDisabled,
   fetchAdminReceptionists,
   banUser,
   unbanUser,
+  unlockUserBooking,
   type AdminUser,
 } from '../../api/admin';
 import { fetchDoctorsAll, type Doctor } from '../../api/doctor';
@@ -34,7 +36,29 @@ import { useAuth } from '../../hooks/useAuth';
 type EnhancedUser = AdminUser & {
   role: 'Admin' | 'Doctor' | 'Receptionist' | 'Patient';
   isEnabled: boolean;
+  isBookingLockedActive: boolean;
 };
+
+function isBookingLockActive(user: AdminUser): boolean {
+  if (!user.isBookingLocked) return false;
+  if (!user.bookingLockedUntil) return true;
+  const untilMs = new Date(user.bookingLockedUntil).getTime();
+  return Number.isNaN(untilMs) ? true : untilMs > Date.now();
+}
+
+function formatUnlockTimeVi(iso?: string | null): string {
+  if (!iso) return 'sau 24 giờ';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return 'sau 24 giờ';
+  return dt.toLocaleString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour12: false,
+  });
+}
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
@@ -119,9 +143,20 @@ export default function AdminDashboard() {
         ...user,
         role,
         isEnabled: user.isEnabled !== false,
+        isBookingLockedActive: isBookingLockActive(user),
       };
     });
   }, [users, doctorIds, receptionistIds]);
+
+  const bookingLockedUsers = useMemo(
+    () => enhancedUsers.filter((u) => u.isEnabled && u.isBookingLockedActive),
+    [enhancedUsers],
+  );
+
+  const disabledUsersCount = useMemo(
+    () => enhancedUsers.filter((u) => !u.isEnabled).length,
+    [enhancedUsers],
+  );
 
   // Filtered users for the "Xem tất cả tài khoản" modal
   const filteredUsers = useMemo(() => {
@@ -129,10 +164,16 @@ export default function AdminDashboard() {
       if (roleFilter !== 'all' && u.role !== roleFilter) {
         return false;
       }
-      if (statusFilter === 'active' && !u.isEnabled) {
+      if (statusFilter === 'active' && (!u.isEnabled || u.isBookingLockedActive)) {
         return false;
       }
-      if (statusFilter === 'locked' && u.isEnabled) {
+      if (statusFilter === 'locked' && u.isEnabled && !u.isBookingLockedActive) {
+        return false;
+      }
+      if (statusFilter === 'booking_locked' && (!u.isEnabled || !u.isBookingLockedActive)) {
+        return false;
+      }
+      if (statusFilter === 'disabled' && u.isEnabled) {
         return false;
       }
       if (searchKeyword.trim()) {
@@ -147,6 +188,42 @@ export default function AdminDashboard() {
       return true;
     });
   }, [enhancedUsers, roleFilter, statusFilter, searchKeyword]);
+
+  // Unlock temporary 24h booking lock handler
+  const handleUnlockBooking = async (targetUser: EnhancedUser) => {
+    if (actionLoadingId !== null) return;
+    setActionLoadingId(targetUser.id);
+    try {
+      await unlockUserBooking(targetUser.id);
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === targetUser.id
+            ? {
+                ...u,
+                isBookingLocked: false,
+                bookingLockedAt: null,
+                bookingLockedUntil: null,
+                bookingLockedReason: null,
+              }
+            : u,
+        ),
+      );
+      setToast({
+        show: true,
+        msg: `Đã mở khóa quyền đặt lịch cho "${targetUser.fullName}" thành công`,
+        variant: 'success',
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Mở khóa quyền đặt lịch thất bại';
+      setToast({
+        show: true,
+        msg: message,
+        variant: 'danger',
+      });
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
 
   // Lock / Unlock toggle handler
   const handleToggleLock = async (targetUser: EnhancedUser) => {
@@ -172,7 +249,22 @@ export default function AdminDashboard() {
 
       // Optimistically update local users state
       setUsers((prev) =>
-        prev.map((u) => (u.id === targetUser.id ? { ...u, isEnabled: !willLock } : u))
+        prev.map((u) =>
+          u.id === targetUser.id
+            ? {
+                ...u,
+                isEnabled: !willLock,
+                ...(!willLock
+                  ? {
+                      isBookingLocked: false,
+                      bookingLockedAt: null,
+                      bookingLockedUntil: null,
+                      bookingLockedReason: null,
+                    }
+                  : {}),
+              }
+            : u,
+        ),
       );
 
       setToast({
@@ -198,17 +290,20 @@ export default function AdminDashboard() {
     {
       label: 'Tổng người dùng',
       value: users.length,
-      color: '#e6f0ff',
+      tone: 'blue' as const,
+      icon: <Users size={22} strokeWidth={1.85} aria-hidden="true" />,
     },
     {
       label: 'Bác sĩ',
       value: doctors.length,
-      color: '#fff4d6',
+      tone: 'amber' as const,
+      icon: <Stethoscope size={22} strokeWidth={1.85} aria-hidden="true" />,
     },
     {
       label: 'Lễ tân',
       value: receptionists.length,
-      color: '#dff7f0',
+      tone: 'emerald' as const,
+      icon: <UserCheck size={22} strokeWidth={1.85} aria-hidden="true" />,
     },
   ];
 
@@ -257,13 +352,14 @@ export default function AdminDashboard() {
           <Row className="g-3">
             {stats.map((stat) => (
               <Col key={stat.label} md={4} sm={12}>
-                <Card className="shadow-sm h-100 border-0" style={{ backgroundColor: stat.color }}>
-                  <Card.Body className="d-flex flex-column justify-content-between">
+                <Card className={`admin-stat-card admin-stat-card--${stat.tone} shadow-sm h-100`}>
+                  <Card.Body className="d-flex align-items-center justify-content-between gap-3">
                     <div>
-                      <div className="text-muted text-uppercase fw-semibold" style={{ fontSize: 12 }}>
-                        {stat.label}
-                      </div>
-                      <div className="display-6 fw-bold mt-1">{stat.value}</div>
+                      <div className="admin-stat-label">{stat.label}</div>
+                      <div className="admin-stat-value mt-1">{stat.value.toLocaleString('vi-VN')}</div>
+                    </div>
+                    <div className={`admin-stat-icon admin-stat-icon--${stat.tone}`}>
+                      {stat.icon}
                     </div>
                   </Card.Body>
                 </Card>
@@ -274,6 +370,47 @@ export default function AdminDashboard() {
           {error && (
             <Alert variant="danger" className="mb-0">
               {error}
+            </Alert>
+          )}
+
+          {(bookingLockedUsers.length > 0 || disabledUsersCount > 0) && (
+            <Alert
+              variant="warning"
+              className="mb-0 d-flex flex-wrap justify-content-between align-items-center gap-2"
+            >
+              <div className="small d-flex flex-wrap align-items-center gap-1">
+                <strong className="d-inline-flex align-items-center gap-1">
+                  <Lock size={14} strokeWidth={2} aria-hidden="true" />
+                  <span>Lưu ý khóa tài khoản:</span>
+                </strong>{' '}
+                {bookingLockedUsers.length > 0 && (
+                  <span>
+                    Có <strong>{bookingLockedUsers.length}</strong> bệnh nhân đang bị{' '}
+                    <strong>khóa đặt lịch tạm thời (24h)</strong>
+                  </span>
+                )}
+                {bookingLockedUsers.length > 0 && disabledUsersCount > 0 && ' • '}
+                {disabledUsersCount > 0 && (
+                  <span>
+                    <strong>{disabledUsersCount}</strong> tài khoản đang bị{' '}
+                    <strong>khóa đăng nhập</strong>
+                  </span>
+                )}
+                .
+              </div>
+              <Button
+                size="sm"
+                variant="warning"
+                className="fw-semibold d-inline-flex align-items-center gap-1"
+                onClick={() => {
+                  setRoleFilter('all');
+                  setStatusFilter(bookingLockedUsers.length > 0 ? 'booking_locked' : 'locked');
+                  setShowAllUsersModal(true);
+                }}
+              >
+                <span>Xem &amp; Mở khóa ngay</span>
+                <ArrowRight size={14} strokeWidth={2} aria-hidden="true" />
+              </Button>
             </Alert>
           )}
 
@@ -289,21 +426,20 @@ export default function AdminDashboard() {
                     <Button
                       size="sm"
                       variant="primary"
-                      className="d-flex align-items-center gap-1 shadow-sm px-3"
+                      className="d-inline-flex align-items-center gap-2 shadow-sm px-3"
                       onClick={() => setShowAllUsersModal(true)}
                     >
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>
-                      </svg>
-                      Xem tất cả tài khoản
+                      <Users size={15} strokeWidth={2} aria-hidden="true" />
+                      <span>Xem tất cả tài khoản</span>
                     </Button>
                     <Button
                       size="sm"
                       variant="link"
-                      className="p-0 text-decoration-none"
+                      className="p-0 text-decoration-none d-inline-flex align-items-center gap-1"
                       onClick={() => navigate('/admin/create-user')}
                     >
-                      + Tạo mới
+                      <Plus size={15} strokeWidth={2} aria-hidden="true" />
+                      <span>Tạo mới</span>
                     </Button>
                   </div>
                 </Card.Header>
@@ -334,30 +470,55 @@ export default function AdminDashboard() {
                           <td>{user.phoneNumber ?? '—'}</td>
                           <td>{getRoleBadge(user.role)}</td>
                           <td>
-                            {user.isEnabled ? (
-                              <Badge bg="success" className="px-2 py-1">Hoạt động</Badge>
+                            {!user.isEnabled ? (
+                              <Badge bg="danger" className="px-2 py-1">Khóa tài khoản</Badge>
+                            ) : user.isBookingLockedActive ? (
+                              <div>
+                                <Badge bg="warning" text="dark" className="px-2 py-1">
+                                  Khóa đặt lịch
+                                </Badge>
+                                <div className="text-muted small mt-1" style={{ fontSize: 11.5 }}>
+                                  Tự mở: {formatUnlockTimeVi(user.bookingLockedUntil)}
+                                </div>
+                              </div>
                             ) : (
-                              <Badge bg="danger" className="px-2 py-1">Bị khóa</Badge>
+                              <Badge bg="success" className="px-2 py-1">Hoạt động</Badge>
                             )}
                           </td>
                           <td className="text-end">
                             {Number(currentUser?.id) === user.id ? (
                               <span className="text-muted small">Hiện tại</span>
                             ) : (
-                              <Button
-                                size="sm"
-                                variant={user.isEnabled ? 'outline-danger' : 'outline-success'}
-                                disabled={actionLoadingId === user.id}
-                                onClick={() => handleToggleLock(user)}
-                              >
-                                {actionLoadingId === user.id ? (
-                                  <Spinner animation="border" size="sm" />
-                                ) : user.isEnabled ? (
-                                  'Khóa'
-                                ) : (
-                                  'Mở khóa'
+                              <div className="d-inline-flex flex-wrap justify-content-end gap-1">
+                                {user.isEnabled && user.isBookingLockedActive && (
+                                  <Button
+                                    size="sm"
+                                    variant="success"
+                                    disabled={actionLoadingId === user.id}
+                                    onClick={() => void handleUnlockBooking(user)}
+                                  >
+                                    {actionLoadingId === user.id ? (
+                                      <Spinner animation="border" size="sm" />
+                                    ) : (
+                                      'Mở khóa đặt lịch'
+                                    )}
+                                  </Button>
                                 )}
-                              </Button>
+                                <Button
+                                  size="sm"
+                                  variant={user.isEnabled ? 'outline-danger' : 'outline-success'}
+                                  disabled={actionLoadingId === user.id}
+                                  onClick={() => void handleToggleLock(user)}
+                                >
+                                  {actionLoadingId === user.id ? (
+                                    <Spinner animation="border" size="sm" />
+                                  ) : user.isEnabled ? (
+                                    'Khóa'
+                                  ) : (
+                                    'Mở khóa'
+                                  )}
+                                </Button>
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -639,9 +800,7 @@ export default function AdminDashboard() {
             <Col lg={6} md={12}>
               <InputGroup>
                 <InputGroup.Text id="search-addon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
-                  </svg>
+                  <Search size={16} strokeWidth={2} aria-hidden="true" />
                 </InputGroup.Text>
                 <Form.Control
                   placeholder="Tìm kiếm theo họ tên, email, số điện thoại..."
@@ -676,7 +835,9 @@ export default function AdminDashboard() {
               >
                 <option value="all">Tất cả trạng thái</option>
                 <option value="active">Đang hoạt động</option>
-                <option value="locked">Đang bị khóa</option>
+                <option value="locked">Đang bị khóa (tất cả)</option>
+                <option value="booking_locked">Khóa đặt lịch (24h)</option>
+                <option value="disabled">Khóa tài khoản (đăng nhập)</option>
               </Form.Select>
             </Col>
           </Row>
@@ -692,7 +853,7 @@ export default function AdminDashboard() {
                   <th>Số điện thoại</th>
                   <th>Vai trò</th>
                   <th>Trạng thái</th>
-                  <th className="text-end" style={{ width: 140 }}>Thao tác</th>
+                  <th className="text-end" style={{ width: 220 }}>Thao tác</th>
                 </tr>
               </thead>
               <tbody>
@@ -718,10 +879,24 @@ export default function AdminDashboard() {
                     <td>{user.phoneNumber ?? '—'}</td>
                     <td>{getRoleBadge(user.role)}</td>
                     <td>
-                      {user.isEnabled ? (
-                        <Badge bg="success" className="px-2 py-1">Hoạt động</Badge>
+                      {!user.isEnabled ? (
+                        <Badge bg="danger" className="px-2 py-1">Khóa tài khoản</Badge>
+                      ) : user.isBookingLockedActive ? (
+                        <div>
+                          <Badge bg="warning" text="dark" className="px-2 py-1">
+                            Khóa đặt lịch
+                          </Badge>
+                          <div className="text-muted small mt-1" style={{ fontSize: 11.5 }}>
+                            Tự mở: {formatUnlockTimeVi(user.bookingLockedUntil)}
+                          </div>
+                          {user.bookingLockedReason && (
+                            <div className="text-muted small" style={{ fontSize: 11 }}>
+                              {user.bookingLockedReason}
+                            </div>
+                          )}
+                        </div>
                       ) : (
-                        <Badge bg="danger" className="px-2 py-1">Bị khóa</Badge>
+                        <Badge bg="success" className="px-2 py-1">Hoạt động</Badge>
                       )}
                     </td>
                     <td className="text-end">
@@ -730,21 +905,37 @@ export default function AdminDashboard() {
                           Đang đăng nhập
                         </Badge>
                       ) : (
-                        <Button
-                          size="sm"
-                          variant={user.isEnabled ? 'outline-danger' : 'outline-success'}
-                          disabled={actionLoadingId === user.id}
-                          className="px-3"
-                          onClick={() => handleToggleLock(user)}
-                        >
-                          {actionLoadingId === user.id ? (
-                            <Spinner animation="border" size="sm" />
-                          ) : user.isEnabled ? (
-                            'Khóa'
-                          ) : (
-                            'Mở khóa'
+                        <div className="d-inline-flex flex-wrap justify-content-end gap-1">
+                          {user.isEnabled && user.isBookingLockedActive && (
+                            <Button
+                              size="sm"
+                              variant="success"
+                              disabled={actionLoadingId === user.id}
+                              onClick={() => void handleUnlockBooking(user)}
+                            >
+                              {actionLoadingId === user.id ? (
+                                <Spinner animation="border" size="sm" />
+                              ) : (
+                                'Mở khóa đặt lịch'
+                              )}
+                            </Button>
                           )}
-                        </Button>
+                          <Button
+                            size="sm"
+                            variant={user.isEnabled ? 'outline-danger' : 'outline-success'}
+                            disabled={actionLoadingId === user.id}
+                            className="px-3"
+                            onClick={() => void handleToggleLock(user)}
+                          >
+                            {actionLoadingId === user.id ? (
+                              <Spinner animation="border" size="sm" />
+                            ) : user.isEnabled ? (
+                              'Khóa'
+                            ) : (
+                              'Mở khóa'
+                            )}
+                          </Button>
+                        </div>
                       )}
                     </td>
                   </tr>

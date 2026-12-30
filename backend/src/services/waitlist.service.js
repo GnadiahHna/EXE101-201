@@ -143,7 +143,7 @@ async function processWaitlistForReleasedSlot({
       title: 'Có slot khám khả dụng từ Danh Sách Chờ!',
       message: `Đã có slot khám trống vào ngày ${shift.date} (${slot.startTime} - ${slot.endTime}). Slot được giữ độc quyền cho bạn trong 10 phút.`,
       type: 'WAITLIST_AVAILABLE',
-      link: `/booking?waitlistId=${candidate.id}&shiftId=${shift.id}&slotId=${slot.id}`,
+      link: `/ai-assistant?prompt=${encodeURIComponent(`Tôi có slot trống từ danh sách chờ ngày ${shift.date} (${slot.startTime} - ${slot.endTime}) (shiftId=${shift.id}, slotId=${slot.id}), hãy hỗ trợ tôi đặt lịch`)}`,
       metadata: {
         waitlistId: candidate.id,
         shiftId: shift.id,

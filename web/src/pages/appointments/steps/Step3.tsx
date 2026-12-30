@@ -315,8 +315,6 @@ export default function Step3Patients() {
   };
 
   const canProceed = selectedCount >= 1 && selectedCount <= maxSelectable;
-  const appointmentTypeLabel =
-    state.appointmentType === "ONLINE" ? "Khám trực tuyến" : "Khám trực tiếp";
 
   return (
     <div className="appt-card p-4">
@@ -388,7 +386,7 @@ export default function Step3Patients() {
                 <div>
                   <div className="booking-info__label">Ca khám</div>
                   <div className="booking-info__value">
-                    {state.shiftLabel || state.shiftName || "Khám online"}
+                    {state.shiftLabel || state.shiftName || "Chưa chọn ca"}
                   </div>
                 </div>
                 {state.slotStartTime && (
@@ -406,7 +404,7 @@ export default function Step3Patients() {
                 )}
                 <div>
                   <div className="booking-info__label">Hình thức</div>
-                  <div className="booking-info__badge">{appointmentTypeLabel}</div>
+                  <div className="booking-info__badge">Tại phòng khám</div>
                 </div>
                 <div>
                   <div className="booking-info__label">Số bệnh nhân</div>

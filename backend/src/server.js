@@ -11,6 +11,7 @@ const paymentMaintenanceJob = require('./jobs/paymentMaintenance.job');
 const { startNoShowJob, stopNoShowJob, runNoShowScan } = require('./jobs/noShow.job');
 const { startReminderJob, stopReminderJob } = require('./jobs/appointmentReminder.job');
 const outboxService = require('./services/outbox.service');
+const emailService = require('./services/email.service');
 
 const start = async () => {
   try {
@@ -18,6 +19,11 @@ const start = async () => {
     validateConfig();
 
     await connectDB();
+    try {
+      await require('./controllers/aiAgent.controller').warmClinicGraph();
+    } catch (err) {
+      console.warn('[server] AI warm-up skipped', err.name);
+    }
 
     if (env.paymentJobEnabled && env.nodeEnv !== 'test') {
       paymentMaintenanceJob.start();
@@ -36,6 +42,15 @@ const start = async () => {
 
     const server = app.listen(env.port, () => {
       console.log(`Server running on port ${env.port} [${env.nodeEnv}]`);
+      if (emailService.isSmtpConfigured()) {
+        console.log(
+          `[EmailService] Real SMTP mode ENABLED (${env.smtpHost}:${env.smtpPort} | user: ${env.smtpUser})`,
+        );
+      } else {
+        console.log(
+          '[EmailService] SMTP not configured -> Mock mode (set SMTP_HOST, SMTP_USER, SMTP_PASS in backend/.env to send real emails)',
+        );
+      }
     });
 
     const shutdown = async (signal) => {

@@ -101,6 +101,25 @@ const chatRateLimiter = rateLimit({
 });
 
 /**
+ * Patient AI Agent V3 Limiter (OpenAI GPT-6 Luna protection):
+ * Default 20 req/min/authenticated Patient, 12 req/min/Guest IP.
+ */
+const aiAgentRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: (req) => (req.user?.id ? configService.aiAgentRateLimitUserMax : configService.aiAgentRateLimitGuestMax),
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  skip: (req) => process.env.NODE_ENV === 'test' && req.headers?.['x-test-rate-limit'] !== '1',
+  keyGenerator: (req) => {
+    if (req.user?.id) {
+      return `ai-agent:user:${req.user.id}`;
+    }
+    return `ai-agent:ip:${req.ip}`;
+  },
+  handler: createRateLimitHandler('Bạn đang gửi tin nhắn tới Trợ lý AI quá nhanh. Vui lòng đợi ít giây rồi thử lại.', 'AI_AGENT_RATE_LIMITED'),
+});
+
+/**
  * Bootstrap / Admin registration limiter: strictly max 5 requests per 15 mins per IP.
  */
 const adminBootstrapRateLimiter = rateLimit({
@@ -158,6 +177,7 @@ module.exports = {
   registerRateLimiter,
   passwordResetRateLimiter,
   chatRateLimiter,
+  aiAgentRateLimiter,
   adminBootstrapRateLimiter,
   createRateLimitHandler,
 };

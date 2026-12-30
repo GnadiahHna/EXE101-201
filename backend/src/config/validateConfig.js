@@ -9,7 +9,6 @@ function validateConfig(env = process.env) {
 
   // Check common validation
   const jwtSecret = env.JWT_SECRET ? String(env.JWT_SECRET).trim() : '';
-  const joinTokenSecret = env.JOIN_TOKEN_SECRET ? String(env.JOIN_TOKEN_SECRET).trim() : '';
 
   if (nodeEnv === 'production') {
     // 1. JWT_SECRET >= 32 chars and no default placeholders
@@ -25,16 +24,7 @@ function validateConfig(env = process.env) {
       errors.push('JWT_SECRET must not contain default development phrases in production.');
     }
 
-    // 2. JOIN_TOKEN_SECRET distinct from JWT_SECRET and >= 32 chars
-    if (!joinTokenSecret) {
-      errors.push('JOIN_TOKEN_SECRET is required in production.');
-    } else if (joinTokenSecret.length < 32) {
-      errors.push('JOIN_TOKEN_SECRET must be at least 32 characters in production.');
-    } else if (joinTokenSecret === jwtSecret) {
-      errors.push('JOIN_TOKEN_SECRET must be distinct from JWT_SECRET in production.');
-    }
-
-    // 3. VNPay configuration: VNP_TMN_CODE, VNP_HASH_SECRET, VNP_RETURN_URL, VNP_IPN_URL
+    // 2. VNPay configuration: VNP_TMN_CODE, VNP_HASH_SECRET, VNP_RETURN_URL, VNP_IPN_URL
     const vnpTmnCode = (env.VNP_TMN_CODE || '').trim();
     const vnpHashSecret = (env.VNP_HASH_SECRET || '').trim();
     const vnpReturnUrl = (env.VNP_RETURN_URL || '').trim();
@@ -55,7 +45,7 @@ function validateConfig(env = process.env) {
       errors.push(`VNP_IPN_URL must start with https:// in production (current: ${vnpIpnUrl}).`);
     }
 
-    // 4. Admin Bootstrap Secret
+    // 3. Admin Bootstrap Secret
     const adminBootstrapRequireSecret = String(env.ADMIN_BOOTSTRAP_REQUIRE_SECRET).trim().toLowerCase() === 'true';
     const adminBootstrapSecret = (env.ADMIN_BOOTSTRAP_SECRET || '').trim();
     if (!adminBootstrapRequireSecret) {
@@ -65,7 +55,7 @@ function validateConfig(env = process.env) {
       errors.push('ADMIN_BOOTSTRAP_SECRET is required when ADMIN_BOOTSTRAP_REQUIRE_SECRET is true.');
     }
 
-    // 5. CORS Origins must not contain wildcard '*'
+    // 4. CORS Origins must not contain wildcard '*'
     const corsOriginsStr = (env.CORS_ORIGINS || '').trim();
     if (!corsOriginsStr) {
       errors.push('CORS_ORIGINS is required in production.');
@@ -76,7 +66,7 @@ function validateConfig(env = process.env) {
       }
     }
 
-    // 6. SMTP configuration
+    // 5. SMTP configuration
     const smtpHost = (env.SMTP_HOST || env.MAIL_HOST || '').trim();
     const smtpUser = (env.SMTP_USER || env.MAIL_USER || env.SMTP_USERNAME || '').trim();
     const smtpPass = (env.SMTP_PASS || env.MAIL_PASS || env.SMTP_PASSWORD || '').trim();

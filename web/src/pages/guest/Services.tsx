@@ -36,10 +36,6 @@ const faqs = [
     answer: 'Bạn có thể hủy hoặc đổi lịch khám thông qua tài khoản của mình trên hệ thống, hoặc liên hệ trực tiếp với lễ tân qua hotline. Vui lòng thông báo trước ít nhất 2 giờ để chúng tôi có thể sắp xếp lại.',
   },
   {
-    question: 'Đặt lịch khám online có sử dụng bảo hiểm được không?',
-    answer: 'Hiện tại, dịch vụ khám online chưa hỗ trợ thanh toán bằng bảo hiểm y tế. Bạn có thể sử dụng bảo hiểm khi khám trực tiếp tại phòng khám.',
-  },
-  {
     question: 'Làm sao để biết lịch đã được xác nhận?',
     answer: 'Sau khi đặt lịch thành công, bạn sẽ nhận được email và tin nhắn SMS xác nhận. Bạn cũng có thể kiểm tra trạng thái lịch hẹn trong tài khoản của mình trên hệ thống.',
   },
@@ -57,14 +53,6 @@ export default function Services() {
       description: 'Đặt lịch khám tại phòng khám theo bác sĩ, chuyên khoa và khung giờ mong muốn. Giảm tối đa thời gian chờ.',
       note: 'Khám lần đầu, tái khám',
       buttonText: 'Đặt khám trực tiếp',
-      buttonAction: () => navigate('/appointment'),
-    },
-    {
-      id: 2,
-      image: '/imgs/khamonline.jpg',
-      title: 'Khám online (Video/Chat)',
-      description: 'Tư vấn từ xa với bác sĩ qua video hoặc chat cho các vấn đề sức khỏe phổ biến, đọc kết quả xét nghiệm, điều chỉnh đơn thuốc…',
-      buttonText: 'Đặt lịch khám online',
       buttonAction: () => navigate('/appointment'),
     },
     {
@@ -153,7 +141,7 @@ export default function Services() {
               <p className="services-hero__description">
                 Đặt lịch khám dễ dàng, hạn chế xếp hàng chờ đợi.
                 <br />
-                Chọn bác sĩ, chuyên khoa, hình thức khám (trực tiếp hoặc online) chỉ trong vài bước.
+                Chọn chuyên khoa, bác sĩ và giờ khám tại phòng khám chỉ trong vài bước.
               </p>
               <div className="services-hero__actions">
                 <Button
@@ -181,7 +169,7 @@ export default function Services() {
       <section id="services-list" className="services-list-section">
         <Container>
           <h2 className="section-title text-center mb-5">Danh sách dịch vụ</h2>
-          <Row className="g-4">
+          <Row className="g-4 justify-content-center">
             {services.map((service) => (
               <Col key={service.id} md={6} lg={4}>
                 <Card className="service-card h-100">

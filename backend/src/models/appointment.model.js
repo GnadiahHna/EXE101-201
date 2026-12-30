@@ -76,6 +76,7 @@ const appointmentSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    // Keep the old type readable for history, cancellations and reconciliation.
     type: {
       type: String,
       enum: ['OFFLINE', 'ONLINE'],
@@ -149,19 +150,6 @@ const appointmentSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
-    joinCode: {
-      type: String,
-      default: null,
-    },
-    meetingUrl: {
-      type: String,
-      default: null,
-    },
-    meeting: {
-      url: { type: String, default: null },
-      code: { type: String, default: null },
-      createdAt: { type: Date, default: null },
-    },
     paymentStatus: {
       type: String,
       default: null,
@@ -183,6 +171,18 @@ const appointmentSchema = new mongoose.Schema(
     userVoucherId: {
       type: Number,
       default: null,
+    },
+    appliedVouchers: {
+      type: [{
+        _id: false,
+        voucherId: Number,
+        userVoucherId: Number,
+        code: String,
+        type: { type: String, enum: ['DISCOUNT', 'SERVICE_TICKET'] },
+        discountValue: Number,
+        discountAmount: Number,
+      }],
+      default: undefined,
     },
     discountAmount: {
       type: Number,

@@ -1,13 +1,17 @@
 import { Container, Row, Col, Card } from 'react-bootstrap';
 import '../../styles/about-section.css';
 
-export default function About() {
+export default function About({ compact = false }: { compact?: boolean }) {
   return (
     <section className="about-section">
       <Container className="py-5">
       <Row className="mb-5">
         <Col md={12} className="text-center">
-          <h1 className="display-4 mb-3">Giới Thiệu Về Phòng Khám</h1>
+          {compact ? (
+            <h2 className="display-5 mb-3 about-heading">Giới Thiệu Về Nano Clinic</h2>
+          ) : (
+            <h1 className="display-4 mb-3 about-heading">Giới Thiệu Về Nano Clinic</h1>
+          )}
           <p className="lead text-muted">
             Chăm sóc sức khỏe của bạn với đội ngũ y bác sĩ chuyên nghiệp và tận tâm
           </p>
@@ -74,6 +78,7 @@ export default function About() {
         </Col>
       </Row>
 
+      {!compact && (
       <Row>
         <Col md={12}>
           <Card className="shadow-sm">
@@ -109,6 +114,7 @@ export default function About() {
           </Card>
         </Col>
       </Row>
+      )}
       </Container>
     </section>
   );
