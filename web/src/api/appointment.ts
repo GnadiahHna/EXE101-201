@@ -7,15 +7,50 @@ import { normalizeIntake, normalizePatientInfo, normalizeStringList, type Patien
 
 type UnknownRecord = Record<string, unknown>;
 
+export type IntakeSummaryNarrative = {
+  chiefComplaint?: string;
+  onsetAndDuration?: string;
+  progression?: string;
+  associatedSymptoms?: string[];
+  redFlagsMentioned?: string[];
+  suggestedQuestions?: string[];
+  missingInfo?: string[];
+};
+
 export type IntakeSummaryDoc = {
-  narrative?: string | null;
+  narrative?: string | IntakeSummaryNarrative | null;
   bullets?: string[];
   source?: "ai" | "rule";
   inputHash?: string | null;
   promptVersion?: string | null;
   model?: string | null;
   generatedAt?: string | null;
+  stale?: boolean;
 };
+
+export function formatIntakeSummaryNarrative(
+  narrative: string | IntakeSummaryNarrative | null | undefined
+): string | null {
+  if (!narrative) return null;
+  if (typeof narrative === "string") return narrative.trim() || null;
+  const parts: string[] = [];
+  if (narrative.chiefComplaint?.trim()) {
+    parts.push(`Lý do khám chính: ${narrative.chiefComplaint.trim()}`);
+  }
+  if (narrative.onsetAndDuration?.trim()) {
+    parts.push(`Thời gian: ${narrative.onsetAndDuration.trim()}`);
+  }
+  if (narrative.progression?.trim()) {
+    parts.push(`Diễn tiến: ${narrative.progression.trim()}`);
+  }
+  if (Array.isArray(narrative.associatedSymptoms) && narrative.associatedSymptoms.length > 0) {
+    parts.push(`Triệu chứng kèm theo: ${narrative.associatedSymptoms.join(", ")}`);
+  }
+  if (Array.isArray(narrative.redFlagsMentioned) && narrative.redFlagsMentioned.length > 0) {
+    parts.push(`Cảnh báo: ${narrative.redFlagsMentioned.join(", ")}`);
+  }
+  return parts.length > 0 ? parts.join(" • ") : null;
+}
 
 /** ===== Types ===== */
 export type Appointment = {
@@ -100,12 +135,47 @@ export const toISODateInput = (d = new Date()): string => {
   return `${y}-${m}-${day}`;
 };
 
+const normalizeIntakeSummaryNarrative = (
+  raw: unknown
+): string | IntakeSummaryNarrative | null => {
+  if (typeof raw === "string") return raw.trim() || null;
+  if (!isRecord(raw)) return null;
+  const chiefComplaint = pickString(raw.chiefComplaint);
+  const onsetAndDuration = pickString(raw.onsetAndDuration);
+  const progression = pickString(raw.progression);
+  const associatedSymptoms = normalizeStringList(raw.associatedSymptoms);
+  const redFlagsMentioned = normalizeStringList(raw.redFlagsMentioned);
+  const suggestedQuestions = normalizeStringList(raw.suggestedQuestions);
+  const missingInfo = normalizeStringList(raw.missingInfo);
+  if (
+    !chiefComplaint &&
+    !onsetAndDuration &&
+    !progression &&
+    associatedSymptoms.length === 0 &&
+    redFlagsMentioned.length === 0 &&
+    suggestedQuestions.length === 0 &&
+    missingInfo.length === 0
+  ) {
+    return null;
+  }
+  return {
+    chiefComplaint,
+    onsetAndDuration,
+    progression,
+    associatedSymptoms,
+    redFlagsMentioned,
+    suggestedQuestions,
+    missingInfo,
+  };
+};
+
 const normalizeIntakeSummaryDoc = (raw: unknown): IntakeSummaryDoc | null => {
   if (!isRecord(raw)) return null;
-  const narrative = typeof raw.narrative === "string" ? raw.narrative : null;
+  const narrative = normalizeIntakeSummaryNarrative(raw.narrative);
   const bullets = normalizeStringList(raw.bullets);
   const source = raw.source === "ai" || raw.source === "rule" ? raw.source : undefined;
   const generatedAt = pickString(raw.generatedAt) ?? null;
+  const stale = typeof raw.stale === "boolean" ? raw.stale : undefined;
   if (!narrative && bullets.length === 0 && !source && !generatedAt) return null;
   return {
     narrative,
@@ -115,6 +185,7 @@ const normalizeIntakeSummaryDoc = (raw: unknown): IntakeSummaryDoc | null => {
     promptVersion: pickString(raw.promptVersion) ?? null,
     model: pickString(raw.model) ?? null,
     generatedAt,
+    stale,
   };
 };
 

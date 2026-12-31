@@ -180,8 +180,17 @@ export default function AddPrescription() {
     })();
   }, [appointmentId, isEditMode]);
 
+  const clearAllergyWarningState = () => {
+    setAllergyWarning(null);
+    setOverrideReason("");
+    setOverrideReasonError("");
+  };
+
   /* ---- Add new row ---- */
   const addRow = () => {
+    if (allergyWarning) {
+      clearAllergyWarningState();
+    }
     setRows([
       ...rows,
       {
@@ -203,6 +212,9 @@ export default function AddPrescription() {
       setError("Phải có ít nhất 1 dòng thuốc trong đơn thuốc");
       return;
     }
+    if (allergyWarning) {
+      clearAllergyWarningState();
+    }
     setRows(rows.filter((r) => r.id !== rowId));
     const newErrors = { ...errors };
     delete newErrors[rowId];
@@ -215,9 +227,7 @@ export default function AddPrescription() {
       prevRows.map((r) => (r.id === rowId ? { ...r, [field]: value } : r))
     );
     if (allergyWarning) {
-      setAllergyWarning(null);
-      setOverrideReason("");
-      setOverrideReasonError("");
+      clearAllergyWarningState();
     }
     // Clear error when user starts typing
     setErrors((prevErrors) => {
@@ -506,11 +516,7 @@ export default function AddPrescription() {
               </Button>
               <Button
                 variant="secondary"
-                onClick={() => {
-                  setAllergyWarning(null);
-                  setOverrideReason("");
-                  setOverrideReasonError("");
-                }}
+                onClick={clearAllergyWarningState}
               >
                 Xem lại danh sách thuốc
               </Button>

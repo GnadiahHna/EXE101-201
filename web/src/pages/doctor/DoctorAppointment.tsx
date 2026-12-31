@@ -19,6 +19,7 @@ import {
   type Appointment,
   fetchByShifts,
   fetchDetail,
+  formatIntakeSummaryNarrative,
   startAppointment as apiStartAppointment,
   completeAppointment as apiCompleteAppointment,
   cancelAppointment,
@@ -56,6 +57,7 @@ export default function DoctorAppointment() {
   const [prescriptions, setPrescriptions] = useState<PrescriptionType[]>([]);
   const [loadingSummary, setLoadingSummary] = useState<boolean>(false);
   const [showRawIntake, setShowRawIntake] = useState<boolean>(false);
+  const [staleSummaryNotice, setStaleSummaryNotice] = useState<boolean>(false);
   const [intakeSummary, setIntakeSummary] = useState<{ summary?: string; bullets?: string[]; verifiedDisclaimer?: string; source?: string; generatedAt?: string } | null>(null);
 
   // Reschedule Modal
@@ -426,19 +428,35 @@ export default function DoctorAppointment() {
                     variant="outline-primary"
                     onClick={async () => {
                       setAddedPrescription(false);
-                      if (a.intakeSummaryDoc && ((a.intakeSummaryDoc.bullets?.length ?? 0) > 0 || a.intakeSummaryDoc.narrative)) {
+                      if (a.intakeSummaryDoc?.stale) {
+                        // Do not hide fresh profile allergies behind an outdated cached summary
+                        setIntakeSummary(null);
+                        setStaleSummaryNotice(true);
+                        setShowRawIntake(true);
+                      } else if (
+                        a.intakeSummaryDoc &&
+                        ((a.intakeSummaryDoc.bullets?.length ?? 0) > 0 || a.intakeSummaryDoc.narrative)
+                      ) {
                         setIntakeSummary({
-                          summary: a.intakeSummaryDoc.narrative ?? a.intakeSummary ?? undefined,
+                          summary:
+                            formatIntakeSummaryNarrative(a.intakeSummaryDoc.narrative) ??
+                            a.intakeSummary ??
+                            undefined,
                           bullets: a.intakeSummaryDoc.bullets,
                           source: a.intakeSummaryDoc.source,
                           generatedAt: a.intakeSummaryDoc.generatedAt ?? undefined,
                         });
+                        setStaleSummaryNotice(false);
+                        setShowRawIntake(false);
                       } else if (a.intakeSummary) {
                         setIntakeSummary({ summary: a.intakeSummary });
+                        setStaleSummaryNotice(false);
+                        setShowRawIntake(false);
                       } else {
                         setIntakeSummary(null);
+                        setStaleSummaryNotice(false);
+                        setShowRawIntake(false);
                       }
-                      setShowRawIntake(false);
                       setViewItem(a);
                       // Check if appointment already has prescription
                       const presRes = await getPrescriptionsByAppointment(a.id);
@@ -537,11 +555,20 @@ export default function DoctorAppointment() {
                         if (!viewItem) return;
                         setLoadingSummary(true);
                         try {
-                          const regenerateParam = intakeSummary ? "?regenerate=true" : "";
+                          const regenerateParam = intakeSummary || staleSummaryNotice ? "?regenerate=true" : "";
                           const res = await (await import("../../api/http")).http.post(
                             `/doctor/appointments/${viewItem.id}/intake-summary${regenerateParam}`
                           );
-                          setIntakeSummary(res.data?.data || res.data);
+                          const payload = res.data?.data || res.data;
+                          setIntakeSummary({
+                            summary:
+                              formatIntakeSummaryNarrative(payload?.narrative) ??
+                              (typeof payload?.summary === "string" ? payload.summary : undefined),
+                            bullets: Array.isArray(payload?.bullets) ? payload.bullets : undefined,
+                            source: typeof payload?.source === "string" ? payload.source : undefined,
+                            generatedAt: typeof payload?.generatedAt === "string" ? payload.generatedAt : undefined,
+                          });
+                          setStaleSummaryNotice(false);
                         } catch (err: any) {
                           alert(err.response?.data?.message || "Không thể tạo tóm tắt AI.");
                         } finally {
@@ -559,6 +586,13 @@ export default function DoctorAppointment() {
                     </Button>
                   </div>
                 </div>
+
+                {/* Cảnh báo nếu tóm tắt cũ không còn khớp dữ liệu dị ứng/hồ sơ mới nhất */}
+                {staleSummaryNotice && !intakeSummary && (
+                  <div className="alert alert-warning py-2 px-3 mb-2 small" role="alert">
+                    Hồ sơ/dị ứng của bệnh nhân đã thay đổi sau lần tóm tắt trước. Đang hiển thị dữ liệu tiền khám mới nhất bên dưới — nhấn <strong>“Tóm tắt tiền khám AI”</strong> để tạo lại bản tóm tắt.
+                  </div>
+                )}
 
                 {/* Khung Tóm tắt AI */}
                 {intakeSummary ? (
