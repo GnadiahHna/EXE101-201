@@ -210,16 +210,34 @@ async function bookAppointment(user, query = {}, body = {}) {
     if (p.id != null && String(p.id).trim() !== '') {
       // Existing profile: must belong to owner and NOT be archived
       const profile = await patientProfileService.getActiveProfileForOwner(user.id, p.id);
-      
-      const mergedIntake = patientIntakeFromPayload || {
-        symptoms: null,
-        duration: null,
-        currentMedications: null,
-        allergies: profile.allergies || [],
-        medicalHistory: profile.medicalHistory || [],
-        weightKg: profile.weightKg || null,
-        heightCm: profile.heightCm || null,
-        notes: null,
+
+      const dedupeList = (...lists) => {
+        const seen = new Set();
+        const result = [];
+        for (const list of lists) {
+          if (!Array.isArray(list)) continue;
+          for (const entry of list) {
+            const cleaned = String(entry ?? '').trim();
+            if (!cleaned) continue;
+            const key = cleaned.toLowerCase();
+            if (!seen.has(key)) {
+              seen.add(key);
+              result.push(cleaned);
+            }
+          }
+        }
+        return result;
+      };
+
+      const mergedIntake = {
+        symptoms: patientIntakeFromPayload?.symptoms || null,
+        duration: patientIntakeFromPayload?.duration || null,
+        currentMedications: patientIntakeFromPayload?.currentMedications || null,
+        allergies: dedupeList(profile.allergies, patientIntakeFromPayload?.allergies),
+        medicalHistory: dedupeList(profile.medicalHistory, patientIntakeFromPayload?.medicalHistory),
+        weightKg: patientIntakeFromPayload?.weightKg ?? profile.weightKg ?? null,
+        heightCm: patientIntakeFromPayload?.heightCm ?? profile.heightCm ?? null,
+        notes: patientIntakeFromPayload?.notes || null,
       };
 
       snapshotPatients.push({

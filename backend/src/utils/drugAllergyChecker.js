@@ -25,18 +25,30 @@ function checkDrugAllergies(medicines = [], patientAllergies = []) {
 
   for (const item of medicines) {
     const medName = String(item.medicineName || '').toLowerCase().trim();
-    if (!medName) continue;
+    const activeIngr = String(item.activeIngredient || '').toLowerCase().trim();
+    if (!medName && !activeIngr) continue;
 
-    // Search in local reference database
+    // Search in local reference database using both medicine name and optional activeIngredient
     const match = drugDatabase.find((d) => {
       const dbName = d.name.toLowerCase();
       const dbIngr = d.activeIngredient.toLowerCase();
-      return medName.includes(dbName) || dbIngr.includes(medName);
+      const matchesMed = Boolean(medName) && (medName.includes(dbName) || dbIngr.includes(medName));
+      const matchesIngr = Boolean(activeIngr) && (activeIngr.includes(dbName) || dbIngr.includes(activeIngr) || activeIngr.includes(dbIngr));
+      return matchesMed || matchesIngr;
     });
 
-    const candidateTerms = match
-      ? [match.name.toLowerCase(), match.activeIngredient.toLowerCase(), match.drugClass.toLowerCase(), match.allergyGroup.toLowerCase()]
-      : [medName];
+    const candidateTerms = [
+      ...(medName ? [medName] : []),
+      ...(activeIngr ? [activeIngr] : []),
+      ...(match
+        ? [
+            match.name.toLowerCase(),
+            match.activeIngredient.toLowerCase(),
+            match.drugClass.toLowerCase(),
+            match.allergyGroup.toLowerCase(),
+          ]
+        : []),
+    ];
 
     for (const allergy of normalizedPatientAllergies) {
       const isHit = candidateTerms.some((term) => term.includes(allergy) || allergy.includes(term));
