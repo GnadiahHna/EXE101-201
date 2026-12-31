@@ -3,7 +3,10 @@ const { Appointment, Prescription, PatientProfile } = require('../models');
 const { configService } = require('../config/config.service');
 const { AUDIT_ACTIONS, ROLES } = require('../constants/enums');
 const ApiError = require('../utils/ApiError');
-const { checkDrugAllergies } = require('../utils/drugAllergyChecker');
+const {
+  checkAllergiesForMedicines,
+  evaluatePrescriptionSafety,
+} = require('../utils/drugSafetyChecker');
 const auditService = require('./audit.service');
 
 const MIN_OVERRIDE_REASON_LENGTH = 5;
@@ -52,7 +55,25 @@ const validateItems = (input) => {
   });
 };
 
-const dedupeAllergies = (...lists) => {
+const sanitizeSafetyItems = (input) => {
+  if (!Array.isArray(input)) throw new ApiError(400, 'Provide an array of prescription items to check');
+  if (input.length > 50) throw new ApiError(400, 'Provide at most 50 prescription items');
+  const optionalText = (value) => (typeof value === 'string' ? value.trim().slice(0, 255) : '');
+  return input
+    .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+    .map((item) => ({
+      medicineName: optionalText(item.medicineName),
+      dosage: optionalText(item.dosage),
+      dose: optionalText(item.dose),
+      strength: optionalText(item.strength),
+      frequency: optionalText(item.frequency),
+      instructions: optionalText(item.instructions),
+      activeIngredient: optionalText(item.activeIngredient),
+    }))
+    .filter((item) => Boolean(item.medicineName));
+};
+
+const dedupeStrings = (...lists) => {
   const seen = new Set();
   const result = [];
   for (const list of lists) {
@@ -71,12 +92,16 @@ const dedupeAllergies = (...lists) => {
 };
 
 /**
- * Verify drug allergies per patient in appointment.patients[] (plus referenced PatientProfile.id
- * and appointment.intake.allergies), requiring a clinical overrideReason on override confirmation.
+ * Evaluate full deterministic prescription safety combining:
+ * - Issue #56 per-patient allergy attribution (exact linked PatientProfile.id, never leaking
+ *   other relatives when patients[] holds inline id: null entries; legacy fallback only when patients[] is empty)
+ * - Issue #57 ATC formulary, cross-reactivity, DDI, duplicate ingredients, medicalHistory contraindications,
+ *   dosage limits, and unlisted drug detection.
  */
-const verifyAllergies = async (appointment, items, options = {}) => {
+const evaluateAppointmentSafety = async (appointment, items) => {
   const patients = Array.isArray(appointment.patients) ? appointment.patients : [];
-  const warnings = [];
+  const allergyWarnings = [];
+  let linkedProfiles = [];
 
   if (patients.length > 0) {
     const profileIds = Array.from(
@@ -89,12 +114,12 @@ const verifyAllergies = async (appointment, items, options = {}) => {
 
     const profileById = new Map();
     if (profileIds.length > 0) {
-      const profiles = await PatientProfile.find({
+      linkedProfiles = await PatientProfile.find({
         id: { $in: profileIds },
         ownerId: appointment.patientId,
         isArchived: false,
       }).lean();
-      for (const profile of profiles) {
+      for (const profile of linkedProfiles) {
         profileById.set(Number(profile.id), profile);
       }
     }
@@ -104,7 +129,7 @@ const verifyAllergies = async (appointment, items, options = {}) => {
       const patient = patients[idx];
       const pid = Number(patient?.id);
       const linkedProfile = Number.isSafeInteger(pid) ? profileById.get(pid) : null;
-      const perPatientAllergies = dedupeAllergies(
+      const perPatientAllergies = dedupeStrings(
         patient?.intake?.allergies,
         patient?.allergies,
         linkedProfile?.allergies,
@@ -117,9 +142,9 @@ const verifyAllergies = async (appointment, items, options = {}) => {
 
       if (perPatientAllergies.length === 0) continue;
       const patientName = String(patient?.fullName || '').trim() || `Bệnh nhân #${idx + 1}`;
-      const patientWarnings = checkDrugAllergies(items, perPatientAllergies);
+      const patientWarnings = checkAllergiesForMedicines(items, perPatientAllergies);
       for (const w of patientWarnings) {
-        warnings.push({
+        allergyWarnings.push({
           ...w,
           patientIndex: idx,
           patientId: Number.isSafeInteger(pid) && pid >= 1 ? pid : null,
@@ -130,13 +155,13 @@ const verifyAllergies = async (appointment, items, options = {}) => {
     }
 
     if (patients.length > 1) {
-      const extraTopAllergies = dedupeAllergies(appointment.intake?.allergies).filter(
+      const extraTopAllergies = dedupeStrings(appointment.intake?.allergies).filter(
         (allergy) => !attributedAllergyKeys.has(allergy.toLowerCase()),
       );
       if (extraTopAllergies.length > 0) {
-        const extraWarnings = checkDrugAllergies(items, extraTopAllergies);
+        const extraWarnings = checkAllergiesForMedicines(items, extraTopAllergies);
         for (const w of extraWarnings) {
-          warnings.push({
+          allergyWarnings.push({
             ...w,
             patientIndex: null,
             patientId: null,
@@ -147,17 +172,17 @@ const verifyAllergies = async (appointment, items, options = {}) => {
     }
   } else {
     // Legacy appointment without embedded patients[]: merge all active profiles of owner
-    const ownerProfiles = await PatientProfile.find({
+    linkedProfiles = await PatientProfile.find({
       ownerId: appointment.patientId,
       isArchived: false,
     }).lean();
-    const combinedAllergies = dedupeAllergies(
+    const combinedAllergies = dedupeStrings(
       appointment.intake?.allergies,
-      ...ownerProfiles.map((p) => p.allergies),
+      ...linkedProfiles.map((p) => p.allergies),
     );
-    const legacyWarnings = checkDrugAllergies(items, combinedAllergies);
+    const legacyWarnings = checkAllergiesForMedicines(items, combinedAllergies);
     for (const w of legacyWarnings) {
-      warnings.push({
+      allergyWarnings.push({
         ...w,
         patientIndex: null,
         patientId: null,
@@ -166,15 +191,79 @@ const verifyAllergies = async (appointment, items, options = {}) => {
     }
   }
 
+  const medicalHistory = dedupeStrings(
+    appointment.intake?.medicalHistory,
+    ...patients.map((p) => p?.intake?.medicalHistory),
+    ...patients.map((p) => p?.medicalHistory),
+    ...linkedProfiles.map((profile) => profile?.medicalHistory),
+  );
+
+  const currentMedications = dedupeStrings(
+    appointment.intake?.currentMedications ? [appointment.intake.currentMedications] : [],
+    ...patients.map((p) => (p?.intake?.currentMedications ? [p.intake.currentMedications] : [])),
+  );
+
+  const baseReport = evaluatePrescriptionSafety(items, {
+    allergies: [],
+    medicalHistory,
+    currentMedications,
+  });
+
+  const blockingWarnings = [
+    ...allergyWarnings,
+    ...baseReport.interactionWarnings.filter(
+      (w) => w.severity === 'CONTRAINDICATED' || w.severity === 'MAJOR',
+    ),
+    ...baseReport.contraindicationWarnings.filter((w) => w.severity === 'HIGH'),
+    ...baseReport.doseWarnings.filter((w) => w.severity === 'HIGH'),
+  ];
+
+  const hasWarnings =
+    allergyWarnings.length > 0 ||
+    baseReport.interactionWarnings.length > 0 ||
+    baseReport.contraindicationWarnings.length > 0 ||
+    baseReport.doseWarnings.length > 0;
+
+  return {
+    allergyWarnings,
+    interactionWarnings: baseReport.interactionWarnings,
+    contraindicationWarnings: baseReport.contraindicationWarnings,
+    doseWarnings: baseReport.doseWarnings,
+    unlistedDrugs: baseReport.unlistedDrugs,
+    catalogMatches: baseReport.catalogMatches,
+    blockingWarnings,
+    summary: {
+      totalMedicines: baseReport.summary.totalMedicines,
+      catalogMatchedCount: baseReport.summary.catalogMatchedCount,
+      unlistedCount: baseReport.summary.unlistedCount,
+      allergyWarningCount: allergyWarnings.length,
+      interactionWarningCount: baseReport.interactionWarnings.length,
+      contraindicationWarningCount: baseReport.contraindicationWarnings.length,
+      doseWarningCount: baseReport.doseWarnings.length,
+      blockingCount: blockingWarnings.length,
+      hasWarnings,
+      hasBlockingWarnings: blockingWarnings.length > 0,
+    },
+  };
+};
+
+/**
+ * Verify drug allergies (per patient), cross-reactivity, DDI, contraindications, and max dose limits.
+ * Requires a clinical overrideReason (5..500 chars) when overriding any blocking warning.
+ */
+const verifyAllergies = async (appointment, items, options = {}) => {
+  const safetyReport = await evaluateAppointmentSafety(appointment, items);
+  const warnings = safetyReport.blockingWarnings;
+
   if (warnings.length === 0) {
-    return { warnings: [], overrideReason: null };
+    return { warnings: [], overrideReason: null, safetyReport };
   }
 
   if (!options.overrideAllergyConfirmation) {
     const message = warnings.map((w) => w.message).join(' | ');
     throw new ApiError(
       409,
-      `CẢNH BÁO DỊ ỨNG THUỐC: ${message}. Vui lòng xác nhận ghi đè kèm lý do lâm sàng (overrideAllergyConfirmation: true, overrideReason) nếu đây là chủ đích điều trị.`,
+      `CẢNH BÁO AN TOÀN ĐƠN THUỐC: ${message}. Vui lòng xác nhận ghi đè kèm lý do lâm sàng (overrideAllergyConfirmation: true, overrideReason) nếu đây là chủ đích điều trị.`,
       'ALLERGY_WARNING',
       warnings,
     );
@@ -188,13 +277,13 @@ const verifyAllergies = async (appointment, items, options = {}) => {
   ) {
     throw new ApiError(
       400,
-      `Bắt buộc nhập lý do lâm sàng (từ ${MIN_OVERRIDE_REASON_LENGTH} đến ${MAX_OVERRIDE_REASON_LENGTH} ký tự) khi ghi đè cảnh báo dị ứng thuốc.`,
+      `Bắt buộc nhập lý do lâm sàng (từ ${MIN_OVERRIDE_REASON_LENGTH} đến ${MAX_OVERRIDE_REASON_LENGTH} ký tự) khi ghi đè cảnh báo an toàn đơn thuốc.`,
       'ALLERGY_OVERRIDE_REASON_REQUIRED',
       warnings,
     );
   }
 
-  return { warnings, overrideReason };
+  return { warnings, overrideReason, safetyReport };
 };
 
 const isTransactionUnsupportedError = (err) => {
@@ -237,9 +326,13 @@ const runWithOptionalTransaction = async (work) => {
 };
 
 const annotateOverriddenItems = (items, warnings, overrideReason) => {
-  const warnedMeds = new Set(
-    warnings.map((w) => String(w.medicineName || '').toLowerCase().trim()).filter(Boolean),
-  );
+  const warnedMeds = new Set();
+  for (const w of warnings) {
+    for (const candidate of [w.medicineName, w.medicineA, w.medicineB]) {
+      const normalized = String(candidate || '').toLowerCase().trim();
+      if (normalized) warnedMeds.add(normalized);
+    }
+  }
   return items.map((item) => {
     const key = String(item.medicineName || '').toLowerCase().trim();
     const isWarned = warnedMeds.has(key);
@@ -272,7 +365,7 @@ const auditAllergyOverride = async ({
     targetType: 'Appointment',
     targetId: appointment.id,
     reason: overrideReason,
-    summary: `Bác sĩ ghi đè ${warnings.length} cảnh báo dị ứng thuốc khi ${operation === 'create' ? 'kê' : 'cập nhật'} đơn thuốc cho lịch hẹn #${appointment.appointmentNo || appointment.id}`,
+    summary: `Bác sĩ ghi đè ${warnings.length} cảnh báo an toàn/dị ứng thuốc khi ${operation === 'create' ? 'kê' : 'cập nhật'} đơn thuốc cho lịch hẹn #${appointment.appointmentNo || appointment.id}`,
     changes: {
       after: {
         operation,
@@ -280,12 +373,17 @@ const auditAllergyOverride = async ({
         appointmentNo: appointment.appointmentNo || null,
         overrideReason,
         overriddenWarnings: warnings.map((w) => ({
-          patientIndex: w.patientIndex,
-          patientId: w.patientId,
-          patientName: w.patientName,
-          medicineName: w.medicineName,
-          matchedAllergy: w.matchedAllergy,
-          allergyGroup: w.allergyGroup,
+          code: w.code || null,
+          severity: w.severity || null,
+          patientIndex: w.patientIndex ?? null,
+          patientId: w.patientId ?? null,
+          patientName: w.patientName ?? null,
+          medicineName:
+            w.medicineName ||
+            [w.medicineA, w.medicineB].filter(Boolean).join(' + ') ||
+            null,
+          matchedAllergy: w.matchedAllergy || null,
+          allergyGroup: w.allergyGroup || null,
         })),
       },
     },
@@ -316,6 +414,12 @@ const serialize = (rows) => rows.map((item) => ({
 const same = (left, right) => left.length === right.length && left.every((item, i) => ['medicineName', 'dosage', 'duration', 'instructions'].every((key) => (item[key] || null) === (right[i][key] || null)));
 const getByAppointment = async (user, appointmentId) => { const a = await getAppointment(user, appointmentId); return serialize(await Prescription.find({ appointmentId: a.id }).sort({ id: 1 }).lean()); };
 
+const checkSafety = async (doctor, appointmentId, input) => {
+  const appointment = await getAppointment(doctor, appointmentId);
+  const items = sanitizeSafetyItems(input);
+  return evaluateAppointmentSafety(appointment, items);
+};
+
 const stripMongoMeta = (doc) => {
   const copy = { ...doc };
   delete copy._id;
@@ -323,21 +427,24 @@ const stripMongoMeta = (doc) => {
   return copy;
 };
 
-const create = async (doctor, appointmentId, input, options = {}) => {
+const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
   const items = validateItems(input);
   const appointment = await getAppointment(doctor, appointmentId, 'IN_PROGRESS');
 
   const existingCheck = await Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 }).lean();
   if (existingCheck.length) {
-    if (same(existingCheck, items)) return serialize(existingCheck);
+    if (same(existingCheck, items)) {
+      const safetyReport = await evaluateAppointmentSafety(appointment, items);
+      return { prescriptions: serialize(existingCheck), safetyReport };
+    }
     throw new ApiError(409, 'A prescription already exists; use the update endpoint');
   }
 
-  const { warnings, overrideReason } = await verifyAllergies(appointment, items, options);
+  const { warnings, overrideReason, safetyReport } = await verifyAllergies(appointment, items, options);
   const itemsToPersist = annotateOverriddenItems(items, warnings, overrideReason);
 
   try {
-    return await runWithOptionalTransaction(async (session) => {
+    const prescriptions = await runWithOptionalTransaction(async (session) => {
       const findExisting = Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 });
       if (session) findExisting.session(session);
       const existing = await findExisting.lean();
@@ -373,23 +480,29 @@ const create = async (doctor, appointmentId, input, options = {}) => {
 
       return serialize(created);
     });
+    return { prescriptions, safetyReport };
   } catch (error) {
     if (error.code === 11000) throw new ApiError(409, 'Could not create prescriptions; refresh and retry');
     throw error;
   }
 };
 
-const update = async (doctor, appointmentId, input, options = {}) => {
+const create = async (doctor, appointmentId, input, options = {}) => {
+  const { prescriptions } = await createWithSafety(doctor, appointmentId, input, options);
+  return prescriptions;
+};
+
+const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
   const items = validateItems(input);
   const appointment = await getAppointment(doctor, appointmentId, 'IN_PROGRESS');
 
   const existingCheck = await Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 }).lean();
   if (!existingCheck.length) throw new ApiError(404, 'Prescription not found for this appointment');
 
-  const { warnings, overrideReason } = await verifyAllergies(appointment, items, options);
+  const { warnings, overrideReason, safetyReport } = await verifyAllergies(appointment, items, options);
   const itemsToPersist = annotateOverriddenItems(items, warnings, overrideReason);
 
-  return runWithOptionalTransaction(async (session) => {
+  const prescriptions = await runWithOptionalTransaction(async (session) => {
     const findExisting = Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 });
     if (session) findExisting.session(session);
     const existing = await findExisting.lean();
@@ -458,5 +571,13 @@ const update = async (doctor, appointmentId, input, options = {}) => {
     if (session) reloadQuery.session(session);
     return serialize(await reloadQuery.lean());
   });
+
+  return { prescriptions, safetyReport };
 };
-module.exports = { create, getByAppointment, update };
+
+const update = async (doctor, appointmentId, input, options = {}) => {
+  const { prescriptions } = await updateWithSafety(doctor, appointmentId, input, options);
+  return prescriptions;
+};
+
+module.exports = { checkSafety, create, createWithSafety, getByAppointment, update, updateWithSafety };
