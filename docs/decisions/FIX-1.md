@@ -1,5 +1,7 @@
 # Quyết định Kỹ thuật FIX-1: Cải tiến Luồng Thanh toán & Đối soát Lịch hẹn (Payment Flow Overhaul & Reconciliation)
 
+> Tài liệu lịch sử. Phần khám qua video và cấu hình liên quan đã ngừng áp dụng. Xem [quyết định hiện hành](UC-PAT-07.md) và [quy tắc thanh toán](UC-PAT-10.md).
+
 ### 1. Bối cảnh & Vấn đề (Context & Problem Statement)
 - Trước thay đổi này, việc đặt lịch khám chưa có sự tách bạch rõ ràng giữa lịch khám trực tuyến (ONLINE) và trực tiếp (OFFLINE) trong luồng thanh toán trước (pre-payment).
 - Lịch hẹn khám ONLINE nếu không thanh toán trước dẫn đến tình trạng chiếm giữ slot của bác sĩ mà không có sự ràng buộc, hoặc khi vào khám (`/appointments/:id/join-online`) mới bị chặn nhưng không có hướng dẫn thanh toán kèm URL.

@@ -60,7 +60,6 @@ TRUST_PROXY=1
 
 - `validateConfig` sẽ **từ chối khởi động (`exit 1`)** nếu thiếu hoặc cấu hình yếu các biến:
   - `JWT_SECRET` (>= 32 ký tự, không chứa chuỗi mặc định dev)
-  - `JOIN_TOKEN_SECRET` (>= 32 ký tự, khác `JWT_SECRET`)
   - `VNP_TMN_CODE`, `VNP_HASH_SECRET`, `VNP_RETURN_URL` (`https://`), `VNP_IPN_URL` (`https://`)
   - `ADMIN_BOOTSTRAP_REQUIRE_SECRET=true` + `ADMIN_BOOTSTRAP_SECRET`
   - `CORS_ORIGINS` (khai báo rõ domain frontend, tuyệt đối không chứa `*`)

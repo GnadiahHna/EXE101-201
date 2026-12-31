@@ -2,7 +2,6 @@ import { Outlet, useLocation } from "react-router-dom";
 import { useState, useEffect } from "react";
 import Header from "./Header";
 import Footer from "./Footer";
-import Chatbot from "../chatbot/Chatbot";
 
 export interface PublicLayoutContextType {
   isLampOn: boolean;
@@ -13,6 +12,8 @@ export default function PublicLayout() {
   const location = useLocation();
   const normalizedPath = location.pathname.toLowerCase().replace(/\/+$/, "");
   const isLoginPage = normalizedPath === "/login";
+  const isFullScreenAiPage =
+    normalizedPath === "/ai-assistant" || normalizedPath === "/chatbot";
   const [isLampOn, setIsLampOn] = useState(false);
 
   useEffect(() => {
@@ -50,12 +51,19 @@ export default function PublicLayout() {
         isLoginPage && !isLampOn ? "lamp-off" : "lamp-on"
       }`}
     >
+      <a href="#main-content" className="skip-to-main">
+        Bỏ qua đến nội dung chính
+      </a>
       {showHeader && (
         <div className="public-header-wrapper header-visible">
           <Header />
         </div>
       )}
-      <main style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        style={{ flex: 1, display: "flex", flexDirection: "column" }}
+      >
         <Outlet
           context={
             {
@@ -65,12 +73,11 @@ export default function PublicLayout() {
           }
         />
       </main>
-      {!isLoginPage && (
+      {!isLoginPage && !isFullScreenAiPage && (
         <div className="public-footer-wrapper">
           <Footer />
         </div>
       )}
-      {!isLoginPage && normalizedPath !== "/chatbot" && <Chatbot />}
     </div>
   );
 }

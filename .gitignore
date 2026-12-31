@@ -155,8 +155,10 @@ backend/uploads/
 # Codex backups
 .codex-backups/
 
-# Local archives & eval checkpoints
+# Local archives, database dumps & eval checkpoints
 EXE.zip
+*.sql
+*.dump
 backend/scripts/.eval-state/
 backend/scripts/.eval-state/reports/
 backend/tests/scope-heldout.json

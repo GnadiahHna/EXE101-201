@@ -61,6 +61,11 @@ async function searchUsers(actor, query = {}, req = null) {
     ],
   };
 
+  // Scope Receptionist searches strictly to Patient accounts (prevent staff/Admin enumeration)
+  if (actorRole === ROLES.RECEPTIONIST) {
+    filter.userType = ROLES.PATIENT;
+  }
+
   const [users, total] = await Promise.all([
     User.find(filter)
       .select('id fullName email phoneNumber userType isEnable')

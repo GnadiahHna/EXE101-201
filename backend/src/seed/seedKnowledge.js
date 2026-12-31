@@ -42,8 +42,8 @@ const DEMO_KNOWLEDGE_ENTRIES = [
     id: 5,
     title: 'Phương thức thanh toán & cổng VNPay',
     answer:
-      'Phòng khám hỗ trợ thanh toán trực tuyến qua cổng VNPay (QR Pay, thẻ ATM nội địa, thẻ quốc tế) đối với lịch khám Online hoặc thanh toán tiền mặt/QR tại quầy lễ tân khi khám Offline. Với lịch thanh toán VNPay, giao dịch giữ chỗ có hiệu lực trong {{PAYMENT_PENDING_TTL_MINUTES}} phút.',
-    tags: ['thanh toan', 'vnpay', 'chuyen khoan', 'tien mat', 'qr', 'online'],
+      'Thanh toán tại quầy lễ tân khi đến khám. Vui lòng liên hệ lễ tân nếu cần hỗ trợ về giao dịch đã thực hiện.',
+    tags: ['thanh toan', 'chuyen khoan', 'tien mat', 'qr'],
     specialtyId: null,
   },
   {
@@ -80,10 +80,10 @@ const DEMO_KNOWLEDGE_ENTRIES = [
   },
   {
     id: 10,
-    title: 'Hình thức khám trực tuyến (Video Call) hoạt động thế nào?',
+    title: 'Tôi có thể đặt hẹn qua web và khám ở đâu?',
     answer:
-      'Với lịch khám Online đã được xác nhận và hoàn tất thanh toán (nếu có phí), nút tham gia phòng khám trực tuyến sẽ mở trước giờ hẹn 15 phút tại trang Lịch hẹn của tôi. Quý khách cần chuẩn bị camera, micro và kết nối mạng ổn định.',
-    tags: ['kham online', 'video call', 'tu van tu xa', 'truc tuyen'],
+      'Bạn có thể đặt hẹn trên web. Tất cả các buổi khám đều diễn ra trực tiếp tại {{CLINIC_ADDRESS}}. Vui lòng đến quầy lễ tân để check-in.',
+    tags: ['dat lich', 'dia chi', 'kham truc tiep', 'check-in'],
     specialtyId: null,
   },
   {
@@ -218,7 +218,7 @@ const DEMO_KNOWLEDGE_ENTRIES = [
     id: 27,
     title: 'Quy trình đặt lịch khám và thanh toán tại phòng khám',
     answer:
-      'Quy trình đặt lịch khám tại {{CLINIC_NAME}} gồm các bước sau:\n1. Chọn chuyên khoa hoặc bác sĩ phù hợp với triệu chứng hay nhu cầu khám.\n2. Chọn ngày và khung giờ còn trống phù hợp với thời gian của bạn.\n3. Điền thông tin bệnh nhân, lý do khám và áp dụng mã ưu đãi (nếu có).\n4. Thanh toán qua cổng VNPay (QR Pay, thẻ ATM nội địa, thẻ quốc tế) đối với khám Online (giữ chỗ {{PAYMENT_PENDING_TTL_MINUTES}} phút) hoặc thanh toán tiền mặt/QR tại quầy lễ tân khi khám Offline.',
+      'Quy trình đặt lịch khám tại {{CLINIC_NAME}} gồm các bước sau:\n1. Chọn chuyên khoa hoặc bác sĩ phù hợp với triệu chứng hay nhu cầu khám.\n2. Chọn ngày và khung giờ còn trống phù hợp với thời gian của bạn.\n3. Điền thông tin bệnh nhân, lý do khám và áp dụng mã ưu đãi (nếu có).\n4. Kiểm tra thông tin lịch hẹn, xác nhận và đến phòng khám theo lịch.',
     tags: ['quy trinh dat lich', 'huong dan dat lich', 'cach dat lich', 'dat lich kham', 'cac buoc dat lich'],
     specialtyId: null,
   },

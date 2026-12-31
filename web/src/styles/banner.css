@@ -1,111 +1,197 @@
 /* ===== Banner ===== */
-.banner{
+.banner {
   overflow: hidden;
-  box-shadow: 0 10px 30px rgba(0,0,0,.18);
+  box-shadow: 0 10px 30px rgba(0, 56, 89, 0.16);
   position: relative;
 }
-.banner-img{
-  height: 580px;            /* desktop */
+
+.banner::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 40%;
+  background: linear-gradient(180deg, rgba(0, 32, 56, 0) 0%, rgba(0, 32, 56, 0.45) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.banner .carousel-indicators,
+.banner .carousel-control-prev,
+.banner .carousel-control-next {
+  z-index: 3;
+}
+
+.banner-img {
+  height: 540px;
   object-fit: cover;
 }
-@media (max-width: 768px){
-  .banner-img{ height: 320px; }
+
+@media (max-width: 768px) {
+  .banner-img {
+    height: 320px;
+  }
+}
+
+/* WCAG 2.2 Carousel Pause/Play Control */
+.banner-pause-btn {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 4;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  background: rgba(15, 23, 42, 0.68);
+  color: #ffffff;
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background var(--duration-fast, 150ms) ease, border-color var(--duration-fast, 150ms) ease;
+}
+
+.banner-pause-btn:hover {
+  background: rgba(15, 23, 42, 0.88);
+  border-color: rgba(255, 255, 255, 0.75);
+}
+
+.banner-pause-btn:focus-visible {
+  outline: 3px solid #7dd3fc;
+  outline-offset: 2px;
+}
+
+@media (max-width: 576px) {
+  .banner-pause-btn {
+    top: 12px;
+    right: 12px;
+    padding: 0 10px;
+  }
+  .banner-pause-btn__label {
+    display: none;
+  }
 }
 
 /* ===== Quick Action =====
-   Kéo cụm nút chồng lên đáy banner, căn giữa & giãn cách hợp lý
+   Kéo cụm nút chồng lên đáy banner, đảm bảo tương phản >= 4.5:1
 */
-.quick-action{
-  margin-top: -6.3rem;    /* theo yêu cầu */
+.quick-action {
+  margin-top: -5.4rem;
+  margin-bottom: 1.5rem;
   position: relative;
   z-index: 5;
 }
-.quick-action__inner{
+
+.quick-action__inner {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 14px;            /* giãn cách giữa nút */
-  flex-wrap: wrap;      /* xuống hàng đẹp trên mobile */
+  gap: 14px;
+  flex-wrap: wrap;
 }
 
-/* Base style: giống nút header (viên thuốc, viền, shadow, blur nhẹ) */
-.qa-btn{
+.qa-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
   text-decoration: none !important;
   border-radius: 9999px;
-  padding: 14px 28px;               /* kích thước to hơn */
-  min-width: 220px;                 /* đồng đều chiều ngang */
+  min-height: 48px;
+  padding: 13px 26px;
+  min-width: 224px;
   text-align: center;
-  font-size: 16px;
+  font-family: var(--font-heading);
+  font-size: 15.5px;
   font-weight: 600;
   line-height: 1.2;
-  border: 1px solid var(--qa-border);
-  box-shadow: 0 12px 32px rgba(1, 32, 71, 0.16);
-  transition: transform .22s cubic-bezier(0.16, 1, 0.3, 1), filter .2s ease, box-shadow .22s ease;
+  border: 1.5px solid transparent;
+  box-shadow: var(--qa-shadow, 0 10px 28px rgba(0, 56, 89, 0.22));
+  transition:
+    transform var(--duration-base, 220ms) var(--ease-standard, ease),
+    background var(--duration-fast, 150ms) ease,
+    border-color var(--duration-fast, 150ms) ease,
+    box-shadow var(--duration-base, 220ms) ease;
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
 
 .qa-icon {
   flex-shrink: 0;
-  transition: transform 0.22s ease;
+  transition: transform 0.2s ease;
 }
+
 .qa-btn:hover .qa-icon {
-  transform: scale(1.12);
+  transform: scale(1.08);
 }
 
-/* Biến thể giống “Đặt lịch khám” (primary pill) */
-.qa-primary{
-  background: var(--header-pill, --qa-primary);
-  color: var(--qa-primary-ink);
+/* Primary Medical Blue CTA */
+.qa-primary {
+  background: var(--qa-primary, #005b8f);
+  color: var(--qa-primary-ink, #ffffff);
+  border-color: rgba(255, 255, 255, 0.32);
 }
-.qa-primary:hover{
-  filter: brightness(1.06);
+
+.qa-primary:hover {
+  background: var(--brand-700, #004e7a);
+  color: #ffffff;
   transform: translateY(-1px);
-  box-shadow: 0 14px 34px rgba(30,98,225,.35);
+  box-shadow: 0 14px 32px rgba(0, 78, 122, 0.36);
 }
 
-/* Biến thể outline trong suốt (giống nút header kiểu ghost/outline) */
-.qa-outline{
-  background: var(--qa-outline-bg);
-  color: var(--qa-outline-ink);
+/* High-contrast Deep Clinical Outline Pill (>= 8:1 contrast on any slide) */
+.qa-outline {
+  background: rgba(0, 56, 89, 0.86);
+  color: var(--qa-outline-ink, #ffffff);
+  border-color: rgba(255, 255, 255, 0.65);
 }
-.qa-outline:hover{
-  filter: brightness(1.08);
+
+.qa-outline:hover {
+  background: #003859;
+  color: #ffffff;
+  border-color: #ffffff;
   transform: translateY(-1px);
 }
 
-/* Biến thể sáng hơn dùng cho “Tìm hiểu thêm” */
-.qa-light{
-  background: rgba(255,255,255,.9);
-  color: #0b1320;
-  border-color: rgba(0,0,0,.06);
-}
-.qa-light:hover{
-  filter: brightness(1.03);
-  transform: translateY(-1px);
-  box-shadow: 0 12px 28px rgba(0,0,0,.16);
+/* Crisp Light Pill */
+.qa-light {
+  background: rgba(255, 255, 255, 0.96);
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.12);
 }
 
-/* Focus/active states – cảm giác nhấn tốt hơn */
-.qa-btn:focus-visible{
-  outline: 3px solid rgba(30,98,225,.35);
+.qa-light:hover {
+  background: #ffffff;
+  color: var(--brand-700, #004e7a);
+  transform: translateY(-1px);
+  box-shadow: 0 12px 26px rgba(15, 23, 42, 0.18);
+}
+
+.qa-btn:focus-visible {
+  outline: 3px solid #7dd3fc;
   outline-offset: 2px;
 }
-.qa-btn:active{
+
+.qa-btn:active {
   transform: translateY(0);
-  filter: brightness(1.0);
 }
 
-/* Tối ưu spacing trên mobile */
-@media (max-width: 576px){
-  .qa-btn{
+/* Mobile spacing */
+@media (max-width: 576px) {
+  .quick-action {
+    margin-top: -2.4rem;
+  }
+  .qa-btn {
     min-width: 100%;
   }
-  .quick-action__inner{
+  .quick-action__inner {
     gap: 10px;
   }
 }

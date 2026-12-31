@@ -188,6 +188,22 @@ describe('AI Receptionist Unit Tests: viDateParser, Clock TZ, Per-Call Budget, G
       assert.ok(!r4[0].answer.includes('{{CANCEL_MIN_HOURS}}'), 'Template placeholders must be interpolated');
     });
 
+    it('keeps the retired video FAQ available to staff only', async () => {
+      const old = await KnowledgeEntry.create({
+        title: 'Hướng dẫn video trước đây',
+        answer: 'Với lịch khám Online đã được xác nhận, nút tham gia sẽ mở trước giờ hẹn.',
+        tags: ['video call'],
+        isActive: true,
+      });
+      try {
+        const matches = await knowledgeService.searchKnowledge({ query: old.title });
+        assert.ok(matches.every((entry) => entry.id !== old.id));
+        assert.equal(await KnowledgeEntry.countDocuments({ id: old.id }), 1);
+      } finally {
+        await KnowledgeEntry.deleteOne({ id: old.id });
+      }
+    });
+
     it('skips disabled entries and logs PII-redacted UnansweredQuestion without userId', async () => {
       const entry = await KnowledgeEntry.findOne({ id: 3 });
       assert.ok(entry);

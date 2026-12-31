@@ -7,7 +7,7 @@ const getMyProfiles = async (req, res) => {
 };
 
 const getProfileById = async (req, res) => {
-  const profile = await patientProfileService.getProfileById(req.user, req.params.id);
+  const profile = await patientProfileService.getProfileById(req.user, req.params.id, req);
   return sendSuccess(res, { data: profile });
 };
 

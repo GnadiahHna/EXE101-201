@@ -27,8 +27,8 @@
 Toàn bộ các thay đổi trạng thái của Lịch hẹn (`Appointment`) **bắt buộc phải đi qua `AppointmentStateService`**, không được `updateOne({ status })` tùy tiện trong các controller/service khác.
 
 ### 2.1. Danh mục trạng thái hợp lệ
-- `PENDING_PAYMENT`: Lịch khám ONLINE vừa khởi tạo, đang chờ thanh toán qua cổng thanh toán (VNPay).
-- `PENDING_CONFIRMATION`: Lịch khám OFFLINE vừa đặt (hoặc ONLINE đã thanh toán), đang chờ Lễ tân xác nhận.
+- `PENDING_PAYMENT` áp dụng cho giao dịch đang chờ thanh toán.
+- Lịch mới chỉ nhận khám tại cơ sở (`OFFLINE`) và bắt đầu ở `PENDING_CONFIRMATION` để lễ tân xác nhận. Xem [xử lý lịch cũ](decisions/UC-PAT-07.md).
 - `CONFIRMED`: Lễ tân đã duyệt và xác nhận lịch hẹn hợp lệ.
 - `CHECKED_IN`: Bệnh nhân đã có mặt tại phòng khám và được Lễ tân check-in.
 - `IN_PROGRESS`: Bác sĩ đã bấm bắt đầu ca khám cho bệnh nhân.

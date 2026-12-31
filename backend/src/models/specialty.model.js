@@ -40,6 +40,7 @@ specialtySchema.plugin(baseSchemaPlugin, {
   },
 });
 
+require('../services/ai/catalogCache').invalidateCatalogOnWrite(specialtySchema);
 const Specialty = mongoose.model('Specialty', specialtySchema, 'specialties');
 
 module.exports = Specialty;

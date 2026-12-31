@@ -1,4 +1,6 @@
-const { Appointment, DoctorShift, User, Specialty } = require('../models');
+const { Appointment, DoctorShift, User, Specialty, UserVoucher } = require('../models');
+const voucherRedemptionService = require('./voucherRedemption.service');
+const { requireInPerson } = require('./appointmentMode');
 const { ROLES, APPOINTMENT_STATUSES, AUDIT_ACTIONS } = require('../constants/enums');
 const { appointmentStateService } = require('./appointmentState.service');
 const { holdSlot, releaseSlot } = require('./appointmentSlot.service');
@@ -85,6 +87,7 @@ async function confirmAppointment(actor, appointmentId) {
     throw new ApiError(404, `Không tìm thấy lịch hẹn với định danh: ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
   }
 
+  requireInPerson(appointment.type);
   // 3. Idempotency fast check: if already CONFIRMED, return current state directly (HTTP 200)
   if (appointment.status === APPOINTMENT_STATUSES.CONFIRMED) {
     return {
@@ -175,23 +178,62 @@ async function confirmAppointment(actor, appointmentId) {
     },
   });
 
-  // In-App Notification (Chuông thông báo cho bệnh nhân)
-  try {
-    const { notificationService } = require('./notification.service');
-    await notificationService.notifyUser({
-      userId: appointment.patientId,
-      title: 'Lịch hẹn đã được xác nhận',
-      message: `Lịch hẹn #${appointment.appointmentNo} vào lúc ${appointment.appointmentTime} ngày ${appointment.appointmentDate} đã được phòng khám xác nhận.`,
-      type: 'STATUS_CHANGE',
-      link: '/patient/appointments',
-      metadata: {
-        appointmentId: appointment.id,
-        appointmentNo: appointment.appointmentNo,
-      },
-      sendEmail: false,
-    });
-  } catch (notifErr) {
-    console.warn('[receptionistAppointment] Failed to notify patient of confirmation:', notifErr.message);
+  // In-App Notification (Chuông thông báo cho bệnh nhân) & Email xác nhận (chỉ gửi khi chuyển trạng thái thật, không gửi trùng khi idempotent)
+  if (!transitionResult.idempotent) {
+    try {
+      const { notificationService } = require('./notification.service');
+      const emailService = require('./email.service');
+      const { formatDoctorDisplayName } = require('../utils/chatText');
+
+      const [doctorUser, specialtyDoc] = await Promise.all([
+        appointment.doctorId
+          ? User.findOne({ id: appointment.doctorId }).select('fullName degree').lean()
+          : null,
+        appointment.specialtyId
+          ? Specialty.findOne({ id: appointment.specialtyId }).select('name').lean()
+          : null,
+      ]);
+
+      const doctorName = formatDoctorDisplayName(doctorUser, 'Bác sĩ chuyên khoa');
+      const specialtyName = specialtyDoc?.name || 'Đa khoa';
+      const patientsList =
+        Array.isArray(appointment.patients) && appointment.patients.length > 0
+          ? appointment.patients.map((p) => p.fullName).filter(Boolean).join(', ')
+          : patientName || 'Quý khách';
+      const confirmLink = `/ai-assistant?prompt=${encodeURIComponent(`Kiểm tra lịch hẹn #${appointment.appointmentNo} đã xác nhận của tôi`)}`;
+      const confirmedAppt = transitionResult.appointment || {
+        ...(typeof appointment.toObject === 'function' ? appointment.toObject() : appointment),
+        status: APPOINTMENT_STATUSES.CONFIRMED,
+      };
+      const confirmHtml = emailService.buildAppointmentHtml({
+        patientName: patientName || 'Quý khách',
+        appointment: confirmedAppt,
+        doctorName,
+        specialtyName,
+        patientsList,
+        headingSubtitle: 'Phòng khám đã xác nhận lịch hẹn của bạn',
+        introMessage:
+          'Lịch hẹn khám của quý khách đã được lễ tân Nano Clinic xác nhận chính thức. Vui lòng xem chi tiết bên dưới:',
+        actionLink: confirmLink,
+      });
+
+      await notificationService.notifyUser({
+        userId: appointment.patientId,
+        title: 'Lịch hẹn đã được xác nhận',
+        message: `Lịch hẹn #${appointment.appointmentNo} vào lúc ${appointment.appointmentTime} ngày ${appointment.appointmentDate} đã được phòng khám xác nhận.`,
+        type: 'STATUS_CHANGE',
+        link: confirmLink,
+        metadata: {
+          appointmentId: appointment.id,
+          appointmentNo: appointment.appointmentNo,
+        },
+        sendEmail: true,
+        emailSubject: `[Nano Clinic] Lịch hẹn #${appointment.appointmentNo} đã được xác nhận`,
+        emailHtml: confirmHtml,
+      });
+    } catch (notifErr) {
+      console.warn('[receptionistAppointment] Failed to notify patient of confirmation:', notifErr.message);
+    }
   }
 
   return {
@@ -257,6 +299,7 @@ async function checkinAppointment(actor, appointmentId, verificationPayload = {}
     throw new ApiError(404, `Không tìm thấy lịch hẹn với định danh: ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
   }
 
+  requireInPerson(appointment.type);
   // 3. Idempotency fast check: if already CHECKED_IN, return current state directly (HTTP 200)
   if (appointment.status === APPOINTMENT_STATUSES.CHECKED_IN) {
     return {
@@ -561,6 +604,10 @@ async function cancelAppointmentByStaff(actor, appointmentId, { reason } = {}) {
       },
     },
   });
+  if (!refundRequired) {
+    await voucherRedemptionService.releaseForAppointment(appointment, actor)
+      .catch((err) => console.error('[cancelAppointment] Voucher release failed:', err.message));
+  }
 
   // In-App Notification (Chuông thông báo cho bệnh nhân) & Gửi email
   try {
@@ -570,7 +617,7 @@ async function cancelAppointmentByStaff(actor, appointmentId, { reason } = {}) {
       title: 'Lịch hẹn đã bị hủy',
       message: `Lịch hẹn #${appointment.appointmentNo} đã bị hủy bởi phòng khám. Lý do: ${cleanReason}. Vui lòng liên hệ với chúng tôi nếu cần hỗ trợ thêm.`,
       type: 'STATUS_CHANGE',
-      link: '/patient/appointments',
+      link: `/ai-assistant?prompt=${encodeURIComponent('Kiểm tra danh sách lịch hẹn của tôi')}`,
       metadata: {
         appointmentId: appointment.id,
         appointmentNo: appointment.appointmentNo,
@@ -654,6 +701,7 @@ async function executeRescheduleCore({
   releasedWaitlistSource = 'reschedule',
   notifyStaffOnReschedule = true,
 }) {
+  requireInPerson(oldAppointment.type, newShift.type);
   const actorRole = actor?.role || actor?.userType || 'Patient';
 
   // Find candidate slots in new shift (cần đủ số slot cho tất cả người khám)
@@ -705,8 +753,7 @@ async function executeRescheduleCore({
   }
 
   let newAppointment = null;
-  const prefix = String(oldAppointment.type || 'OFFLINE').toUpperCase() === 'ONLINE' ? 'ONL' : 'OFF';
-  const newAppointmentNo = `${prefix}${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const newAppointmentNo = `OFF${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
   let newStatus = APPOINTMENT_STATUSES.PENDING_CONFIRMATION;
   if (
@@ -730,7 +777,7 @@ async function executeRescheduleCore({
       slotIds: candidateSlotIds,
       appointmentDate: newShift.date,
       appointmentTime: candidateSlots[0].startTime,
-      type: oldAppointment.type || 'OFFLINE',
+      type: 'OFFLINE',
       status: newStatus,
       reason: preserveOriginalReason ? (oldAppointment.reason || cleanReason) : cleanReason,
       patients: (oldAppointment.patients || []).map((p) => {
@@ -754,6 +801,7 @@ async function executeRescheduleCore({
       voucherId: oldAppointment.voucherId || null,
       voucherCode: oldAppointment.voucherCode || null,
       userVoucherId: oldAppointment.userVoucherId || null,
+      appliedVouchers: oldAppointment.appliedVouchers,
       confirmedBy: newStatus === APPOINTMENT_STATUSES.CONFIRMED
         ? (oldAppointment.confirmedBy || actor?.userId || actor?.id || null)
         : null,
@@ -791,6 +839,10 @@ async function executeRescheduleCore({
       },
     });
 
+    await UserVoucher.updateMany(
+      { userId: oldAppointment.patientId, appointmentId: oldAppointment.id, used: true },
+      { $set: { appointmentId: newAppointment.id } },
+    );
     const oldSlotIds = Array.isArray(oldAppointment.slotIds) ? oldAppointment.slotIds : [];
     if (oldAppointment.shiftId && oldSlotIds.length > 0) {
       await releaseSlot({
@@ -840,7 +892,7 @@ async function executeRescheduleCore({
         title: 'Lịch hẹn đã được dời/đổi lịch',
         message: `Lịch hẹn #${oldAppointment.appointmentNo} đã được chuyển sang lịch mới #${newAppointment.appointmentNo} vào lúc ${firstSlotStartTime} ngày ${newShift.date}. Lý do: ${cleanReason}.`,
         type: 'STATUS_CHANGE',
-        link: '/patient/appointments',
+        link: `/ai-assistant?prompt=${encodeURIComponent(`Kiểm tra lịch hẹn mới #${newAppointment.appointmentNo} của tôi`)}`,
         metadata: {
           oldAppointmentId: oldAppointment.id,
           newAppointmentId: newAppointment.id,
@@ -890,6 +942,10 @@ async function executeRescheduleCore({
         });
       }
       if (newAppointment && newAppointment._id) {
+        await UserVoucher.updateMany(
+          { userId: oldAppointment.patientId, appointmentId: newAppointment.id, used: true },
+          { $set: { appointmentId: oldAppointment.id } },
+        );
         await Appointment.deleteOne({ _id: newAppointment._id });
       }
     } catch (compensationErr) {
@@ -1009,6 +1065,7 @@ async function markNoShowByStaff(actor, appointmentId, { note } = {}) {
     throw new ApiError(404, `Không tìm thấy lịch hẹn với định danh: ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
   }
 
+  requireInPerson(appointment.type);
   if (appointment.status === APPOINTMENT_STATUSES.NO_SHOW) {
     return {
       appointment: appointment.toJSON ? appointment.toJSON() : appointment,
@@ -1056,10 +1113,8 @@ async function markNoShowByStaff(actor, appointmentId, { note } = {}) {
 
   // Tăng số lần noShow của bệnh nhân
   try {
-    const patientUser = await User.findOne({ id: appointment.patientId });
-    if (patientUser) {
-      patientUser.noShowCount = (patientUser.noShowCount || 0) + 1;
-      await patientUser.save();
+    if (transitionResult.changed) {
+      await User.updateOne({ id: appointment.patientId }, { $inc: { noShowCount: 1 } });
     }
   } catch (userErr) {
     console.warn('[receptionistAppointment] Failed to increment user noShowCount:', userErr.message);

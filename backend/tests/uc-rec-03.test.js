@@ -240,7 +240,7 @@ describe('UC-REC-03: Receptionist/Admin Confirm Appointment (PUT /appointments/c
       slotIds: [1],
       appointmentDate: '2026-11-05',
       appointmentTime: '09:00',
-      type: 'ONLINE',
+      type: 'OFFLINE',
       status: APPOINTMENT_STATUSES.PENDING_CONFIRMATION,
     });
 

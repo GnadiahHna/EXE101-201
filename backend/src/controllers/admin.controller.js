@@ -77,8 +77,8 @@ const listDoctors = async (req, res) => {
     limit: req.query.limit,
     withPagination: true,
   });
-  // If request is from unauthenticated guest, sanitize to public doctor DTO
-  if (!req.user || (req.user.userType !== ROLES.ADMIN && req.user.userType !== ROLES.RECEPTIONIST)) {
+  // Only Admin receives full internal staff PII; all other callers get public doctor DTO
+  if (!req.user || req.user.userType !== ROLES.ADMIN) {
     const { toPublicDoctor } = require('../utils/doctorDto');
     return sendSuccess(res, { data: doctors.map((d) => toPublicDoctor(d)), pagination });
   }
@@ -161,6 +161,18 @@ const unlockUser = async (req, res) => {
   });
   return sendSuccess(res, {
     message: 'Đã mở khóa tài khoản thành công',
+    data: unlocked,
+  });
+};
+
+const unlockBookingLock = async (req, res) => {
+  const reason = req.body?.reason || req.query?.reason || null;
+  const unlocked = await userService.unlockBookingLock(req.user, req.params.userId, {
+    reason,
+    req,
+  });
+  return sendSuccess(res, {
+    message: 'Đã mở khóa quyền đặt lịch thành công',
     data: unlocked,
   });
 };
@@ -254,6 +266,7 @@ module.exports = {
   updateDoctor,
   lockUser,
   unlockUser,
+  unlockBookingLock,
   deleteOrLockUser,
   deleteStaff,
   deleteDoctor,

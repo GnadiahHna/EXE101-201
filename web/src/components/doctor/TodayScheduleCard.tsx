@@ -92,9 +92,7 @@ export default function TodayScheduleCard() {
                 <div className="today-schedule-card__meta">
                   {getStatusBadge(item.status)}
                   {item.type === 'ONLINE' && (
-                    <Badge bg="info" className="ms-2">
-                      Online
-                    </Badge>
+                    <Badge bg="secondary" className="ms-2">Dịch vụ đã ngừng</Badge>
                   )}
                 </div>
               </div>

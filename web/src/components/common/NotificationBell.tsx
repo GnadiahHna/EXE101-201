@@ -13,9 +13,77 @@ interface NotificationItem {
   createdAt: string;
 }
 
+function resolveNotificationTarget(
+  rawLink: string | undefined,
+  userType: string,
+): { internal?: string; state?: { autoPrompt?: string } } {
+  if (!rawLink || !rawLink.trim()) return {};
+  let candidate = rawLink.trim();
+
+  // Only allow same-origin absolute URLs or safe internal relative paths (prevent open redirects)
+  if (candidate.startsWith('http://') || candidate.startsWith('https://')) {
+    try {
+      const parsed = new URL(candidate);
+      const isSameOrigin = parsed.origin === window.location.origin;
+      const isLocalApp =
+        !import.meta.env.PROD &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+        parsed.pathname.startsWith('/appointments');
+      if (isSameOrigin || isLocalApp) {
+        candidate = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      } else {
+        return {};
+      }
+    } catch {
+      return {};
+    }
+  }
+
+  // Reject protocol-relative (//evil.com), javascript:, data:, or non-root paths
+  if (!candidate.startsWith('/') || candidate.startsWith('//')) {
+    return {};
+  }
+
+  // Normalize legacy/404 patient links into AI-First routes using React Router state
+  if (userType === 'Patient' || userType === 'Guest') {
+    const pathOnly = candidate.split(/[?#]/)[0].replace(/\/+$/, '') || '/';
+    if (pathOnly === '/events') {
+      return {
+        internal: '/ai-assistant',
+        state: {
+          autoPrompt: 'Hiện có sự kiện sức khỏe hay mã giảm giá voucher nào đang mở không?',
+        },
+      };
+    }
+    if (pathOnly === '/booking') {
+      return {
+        internal: '/ai-assistant',
+        state: {
+          autoPrompt:
+            'Tôi nhận được thông báo slot trống từ danh sách chờ, hãy kiểm tra và hỗ trợ tôi đặt lịch',
+        },
+      };
+    }
+    if (pathOnly === '/appointment') {
+      return {
+        internal: '/ai-assistant',
+        state: { autoPrompt: 'Tôi muốn đặt lịch khám và áp dụng mã giảm giá' },
+      };
+    }
+    if (pathOnly === '/patient/appointments' || /^\/appointments\/\d+$/.test(pathOnly)) {
+      return {
+        internal: '/ai-assistant',
+        state: { autoPrompt: 'Kiểm tra danh sách lịch hẹn sắp tới của tôi' },
+      };
+    }
+  }
+
+  return { internal: candidate };
+}
+
 export default function NotificationBell() {
   const navigate = useNavigate();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, userType } = useAuth();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [isOpen, setIsOpen] = useState<boolean>(false);
@@ -86,48 +154,34 @@ export default function NotificationBell() {
     }
   };
 
+  const navigateByNotificationLink = (link?: string) => {
+    const target = resolveNotificationTarget(link, userType);
+    if (target.internal) {
+      navigate(target.internal, target.state ? { state: target.state } : undefined);
+    }
+  };
+
   const markOneRead = async (id: number, link?: string) => {
     try {
       await http.patch(`/notifications/${id}/read`);
       setNotifications(prev => prev.map(n => n.id === id ? { ...n, isRead: true } : n));
       setUnreadCount(prev => Math.max(0, prev - 1));
       setIsOpen(false);
-      if (link) {
-        if (link.startsWith('http://') || link.startsWith('https://')) {
-          window.location.href = link;
-        } else {
-          navigate(link);
-        }
-      }
+      navigateByNotificationLink(link);
     } catch {
       setIsOpen(false);
-      if (link) {
-        if (link.startsWith('http://') || link.startsWith('https://')) {
-          window.location.href = link;
-        } else {
-          navigate(link);
-        }
-      }
+      navigateByNotificationLink(link);
     }
   };
 
   if (!isAuthenticated) return null;
 
   return (
-    <div ref={dropdownRef} style={{ position: 'relative', display: 'inline-block', marginRight: '8px' }}>
+    <div ref={dropdownRef} style={{ position: 'relative', display: 'inline-block', marginRight: '4px' }}>
       <button
         type="button"
         onClick={() => setIsOpen(prev => !prev)}
-        style={{
-          background: 'none',
-          border: 'none',
-          position: 'relative',
-          cursor: 'pointer',
-          padding: '6px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
+        className="notif-bell-btn"
         aria-label="Thông báo"
       >
         <svg
@@ -140,7 +194,6 @@ export default function NotificationBell() {
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
-          style={{ color: '#334155' }}
         >
           <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
           <path d="M13.73 21a2 2 0 0 1-3.46 0" />
@@ -167,34 +220,9 @@ export default function NotificationBell() {
       </button>
 
       {isOpen && (
-        <div
-          style={{
-            position: 'absolute',
-            right: 0,
-            marginTop: '8px',
-            width: '320px',
-            maxHeight: '400px',
-            background: '#ffffff',
-            borderRadius: '8px',
-            boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1)',
-            border: '1px solid #e2e8f0',
-            zIndex: 1050,
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-          }}
-        >
-          <div
-            style={{
-              padding: '10px 14px',
-              borderBottom: '1px solid #e2e8f0',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              background: '#f8fafc',
-            }}
-          >
-            <span style={{ fontWeight: 600, fontSize: '0.9rem', color: '#1e293b' }}>Thông báo</span>
+        <div className="notif-bell-dropdown">
+          <div className="notif-bell-header">
+            <span className="notif-bell-title">Thông báo</span>
             {unreadCount > 0 && (
               <button
                 type="button"
@@ -202,10 +230,11 @@ export default function NotificationBell() {
                 style={{
                   background: 'none',
                   border: 'none',
-                  color: '#2563eb',
+                  color: '#3b82f6',
                   fontSize: '0.8rem',
                   cursor: 'pointer',
                   padding: 0,
+                  fontWeight: 600,
                 }}
               >
                 Đánh dấu đã đọc
@@ -215,7 +244,7 @@ export default function NotificationBell() {
 
           <div style={{ overflowY: 'auto', flex: 1, maxHeight: '330px' }}>
             {notifications.length === 0 ? (
-              <div style={{ padding: '24px', textAlign: 'center', color: '#64748b', fontSize: '0.85rem' }}>
+              <div style={{ padding: '24px', textAlign: 'center', fontSize: '0.85rem' }} className="text-muted">
                 Chưa có thông báo nào
               </div>
             ) : (
@@ -223,27 +252,13 @@ export default function NotificationBell() {
                 <div
                   key={item.id}
                   onClick={() => markOneRead(item.id, item.link)}
-                  style={{
-                    padding: '10px 14px',
-                    borderBottom: '1px solid #f1f5f9',
-                    backgroundColor: item.isRead ? '#ffffff' : '#f0fdf4',
-                    cursor: 'pointer',
-                    transition: 'background-color 0.15s ease',
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.backgroundColor = item.isRead ? '#f8fafc' : '#dcfce7';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.backgroundColor = item.isRead ? '#ffffff' : '#f0fdf4';
-                  }}
+                  className={`notif-bell-item ${item.isRead ? '' : 'is-unread'}`}
                 >
-                  <div style={{ fontWeight: item.isRead ? 500 : 700, fontSize: '0.85rem', color: '#0f172a', marginBottom: '2px' }}>
+                  <div className="notif-bell-item__title" style={{ fontWeight: item.isRead ? 500 : 700 }}>
                     {item.title}
                   </div>
-                  <div style={{ fontSize: '0.8rem', color: '#475569', lineHeight: 1.3 }}>
-                    {item.message}
-                  </div>
-                  <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginTop: '4px' }}>
+                  <div className="notif-bell-item__msg">{item.message}</div>
+                  <div className="notif-bell-item__date">
                     {new Date(item.createdAt).toLocaleString('vi-VN')}
                   </div>
                 </div>

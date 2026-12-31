@@ -10,6 +10,10 @@ export type AdminUser = {
   description?: string;
   experience?: string;
   isEnabled?: boolean; // For tracking enabled/disabled status
+  isBookingLocked?: boolean;
+  bookingLockedAt?: string | null;
+  bookingLockedUntil?: string | null;
+  bookingLockedReason?: string | null;
   userType?: string;
   role?: string;
   specialtyName?: string;
@@ -65,6 +69,10 @@ function normalizeUser(raw: unknown): AdminUser {
         : typeof raw.isEnabled === "boolean"
         ? raw.isEnabled
         : pickBoolean(raw.isEnabled) ?? pickBoolean(raw.isEnable) ?? true,
+    isBookingLocked: pickBoolean(raw.isBookingLocked) ?? false,
+    bookingLockedAt: pickString(raw.bookingLockedAt) ?? null,
+    bookingLockedUntil: pickString(raw.bookingLockedUntil) ?? null,
+    bookingLockedReason: pickString(raw.bookingLockedReason) ?? null,
     userType: pickString(raw.userType) ?? pickString(raw.role),
     role: pickString(raw.userType) ?? pickString(raw.role),
     specialtyName: pickString(raw.specialtyName),
@@ -106,6 +114,16 @@ export async function banUser(userId: number): Promise<void> {
 }
 
 // Unban user (activate / unlock)
-export async function unbanUser(userId: number): Promise<void> {
-  await http.post(`/admin/activate/${userId}`);
+export async function unbanUser(userId: number, reason?: string): Promise<void> {
+  await http.post(`/admin/activate/${userId}`, reason ? { reason } : undefined);
+}
+
+// Unlock temporary 24h booking lock for a patient account (Admin & Receptionist)
+export async function unlockUserBooking(userId: number, reason?: string): Promise<AdminUser> {
+  const res = await http.post(
+    `/admin/users/${userId}/unlock-booking`,
+    reason ? { reason } : undefined,
+  );
+  const payload = isRecord(res.data) && 'data' in res.data ? res.data.data : res.data;
+  return normalizeUser(payload);
 }

@@ -93,6 +93,7 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    noShowCount: { type: Number, min: 0, default: 0 },
     isBookingLocked: {
       type: Boolean,
       default: false,
@@ -109,6 +110,10 @@ const userSchema = new mongoose.Schema(
     },
     bookingLockedReason: {
       type: String,
+      default: null,
+    },
+    bookingUnlockedAt: {
+      type: Date,
       default: null,
     },
     authProvider: {
@@ -175,6 +180,7 @@ userSchema.plugin(baseSchemaPlugin, {
   },
 });
 
+require('../services/ai/catalogCache').invalidateCatalogOnWrite(userSchema);
 const User = mongoose.model('User', userSchema, 'users');
 
 module.exports = User;

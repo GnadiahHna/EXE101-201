@@ -1,48 +1,68 @@
-:root{
-  /* Brand */
-  --brand: #1c7ed6;
-  --brand-50: #eef2ff;
-  --brand-100: #e0e7ff;
-  --brand-200: #c7d2fe;
-  --brand-600: #1b6fcc;
-  --brand-700: #1d4ed8;
+:root {
+  /* Typography (UI/UX Pro Max — Healthcare Corporate Trust: Lexend + Source Sans 3) */
+  --font-heading: 'Lexend', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-body: 'Source Sans 3', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  /* Medical Blue Brand System (WCAG AA/AAA calibrated) */
+  --brand: #0077b6;
+  --brand-50: #ebf6fc;
+  --brand-100: #d4ecf9;
+  --brand-200: #a5d8f3;
+  --brand-600: #00649a;
+  --brand-700: #004e7a;
+
+  /* Bootstrap 5 Primary Sync */
+  --bs-primary: #0077b6;
+  --bs-primary-rgb: 0, 119, 182;
+  --bs-link-color: #00649a;
+  --bs-link-color-rgb: 0, 100, 154;
+  --bs-link-hover-color: #004e7a;
+  --bs-body-font-family: var(--font-body);
 
   /* Surface / Background */
   --bg: #f8fafc;
   --surface: #ffffff;
   --surface-elevated: #ffffff;
+  --surface-subtle: #f1f5f9;
   --panel: #ffffff;
 
-  /* Text colors */
+  /* Text colors (Normal text >= 4.5:1 against #FFFFFF & #F8FAFC) */
   --text: #0f172a;
   --text-secondary: #334155;
-  --muted: #64748b;
+  --muted: #475569;
 
   /* Border / Divider */
-  --line: #e2e8f0;
-  --border-subtle: #f1f5f9;
+  --line: #cbd5e1;
+  --border-subtle: #e2e8f0;
 
-  /* Status */
-  --success: #22c55e;
-  --danger: #ef4444;
+  /* Semantic Status */
+  --accent-health: #059669;
+  --success: #059669;
+  --warning: #d97706;
+  --danger: #dc2626;
 
-  /* Radius & Shadows */
+  /* Radius, Shadows & Motion */
+  --radius-sm: 8px;
   --radius: 14px;
-  --shadow-sm: 0 1px 3px rgba(0,0,0,.06);
-  --shadow: 0 4px 16px rgba(0,0,0,.08);
-  --shadow-md: 0 10px 30px rgba(0,0,0,.10);
-  --shadow-lg: 0 20px 45px rgba(0,0,0,.14);
+  --radius-lg: 18px;
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.1);
+  --shadow-lg: 0 18px 40px rgba(15, 23, 42, 0.14);
+  --duration-fast: 150ms;
+  --duration-base: 220ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 
-  /* Header */
-  --header-grad-from: #2D7EC8;
-  --header-grad-to: #B3E6F9;
-  --header-pill: #0D3B57;
+  /* Header & Footer (Deep Medical Blue across full width for >= 4.5:1 contrast) */
+  --header-grad-from: #004e7a;
+  --header-grad-to: #0077b6;
+  --header-pill: #003859;
 
   /* Quick Action Banner */
-  --qa-primary: #2f6fff;
+  --qa-primary: #005b8f;
   --qa-primary-ink: #ffffff;
-  --qa-outline-bg: #ADDFF6;
+  --qa-outline-bg: #004e7a;
   --qa-outline-ink: #ffffff;
-  --qa-border: rgba(255,255,255,.65);
-  --qa-shadow: 0 10px 30px rgba(0,0,0,.18);
+  --qa-border: rgba(255, 255, 255, 0.72);
+  --qa-shadow: 0 10px 28px rgba(0, 56, 89, 0.22);
 }

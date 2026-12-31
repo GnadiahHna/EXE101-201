@@ -1,3 +1,4 @@
+const { requireInPerson } = require('./appointmentMode');
 const { Appointment, DoctorShift, User, Specialty } = require('../models');
 const { ROLES, APPOINTMENT_STATUSES, AUDIT_ACTIONS } = require('../constants/enums');
 const { appointmentStateService } = require('./appointmentState.service');
@@ -282,7 +283,7 @@ function resolveActorId(actor) {
 function assertOfflineAppointmentForQr(appointment) {
   if (String(appointment?.type || 'OFFLINE').toUpperCase() === 'ONLINE') {
     throw ApiError.conflict(
-      'Lịch khám trực tuyến (Online) không sử dụng mã QR check-in tại quầy',
+      'Lịch thuộc dịch vụ đã ngừng, không thể check-in tại quầy',
       'ONLINE_APPOINTMENT_NO_QR',
     );
   }
@@ -723,6 +724,7 @@ async function manualCheckinPatient(
     throw ApiError.notFound('Không tìm thấy lịch hẹn', 'APPOINTMENT_NOT_FOUND');
   }
 
+  requireInPerson(appointment.type);
   const patientIndex = parsePatientIndex(rawPatientIndex, appointment.patients);
 
   if (!MANUAL_ALLOWED_STATUSES.includes(appointment.status)) {

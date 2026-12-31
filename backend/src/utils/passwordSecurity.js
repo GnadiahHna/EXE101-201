@@ -28,8 +28,12 @@ function validatePasswordStrength(password, fieldLabel = 'Mật khẩu') {
     throw new ApiError(400, `${fieldLabel} phải có ít nhất 6 ký tự`);
   }
 
-  // Chế độ kiểm tra nghiêm ngặt khi chạy test môi trường CI (NODE_ENV === 'test' và không phải test cục bộ)
-  if (process.env.STRICT_PASSWORD_POLICY === 'true') {
+  // Enforce strict password policy by default in production and whenever STRICT_PASSWORD_POLICY=true
+  const isStrict =
+    process.env.STRICT_PASSWORD_POLICY === 'true' ||
+    (process.env.NODE_ENV === 'production' && process.env.STRICT_PASSWORD_POLICY !== 'false');
+
+  if (isStrict) {
     if (password.length < 8) {
       throw new ApiError(400, `${fieldLabel} phải có ít nhất 8 ký tự`);
     }

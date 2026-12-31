@@ -14,7 +14,7 @@ const adapters = {
     try {
       const payload = event.payload || {};
       const to = payload.to || payload.recipientEmail || payload.email;
-      const subject = payload.subject || '[Nova Clinic] Thông báo';
+      const subject = payload.subject || '[Nano Clinic] Thông báo';
       const html = payload.html;
       const text = payload.text || payload.message;
 
@@ -105,7 +105,10 @@ async function processEvent(event) {
     for (const ch of targetChannels) {
       const adapter = adapters[ch];
       if (typeof adapter === 'function') {
-        await adapter(event);
+        const result = await adapter(event);
+        if (result && result.success === false) {
+          throw new Error(result.error || `Adapter ${ch} failed`);
+        }
       }
     }
 

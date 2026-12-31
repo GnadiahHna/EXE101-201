@@ -233,7 +233,7 @@ describe('PHASE 2: Hardening Authentication & Security Suite', () => {
     assert.equal(afterReuse.status, 401);
   });
 
-  it('6. OAuth2 State & Exchange: Rejects callback if state is missing or mismatched', async () => {
+  it('6. OAuth2 State & Exchange: Rejects callback if state is missing, mismatched, or malformed length', async () => {
     const res = await fetch(`${baseUrl}/oauth2/callback/google?code=fake_code&state=fake_state`, {
       redirect: 'manual',
     });
@@ -242,5 +242,114 @@ describe('PHASE 2: Hardening Authentication & Security Suite', () => {
     const location = res.headers.get('location') || '';
     assert.ok(location.includes('error='));
     assert.ok(decodeURIComponent(location).includes('State'));
+
+    // Malformed short-signature state must NOT throw timingSafeEqual RangeError
+    const { verifyState } = require('../src/controllers/oauth.controller');
+    assert.equal(verifyState('raw.short'), null);
+  });
+
+  it('7. M2 Uniform Login Error, Atomic Concurrent Refresh, and Session Revocation on Admin Lock', async () => {
+    const testEmail = 'm2-hardening@phase2-test.com';
+    const strongPassword = 'SecurePassword123!';
+    const user = await User.create({
+      fullName: 'M2 Hardening User',
+      email: testEmail,
+      password: await bcrypt.hash(strongPassword, 12),
+      userType: 'Patient',
+      isEnable: true,
+      emailVerified: true,
+    });
+
+    // Wrong password vs nonexistent email must return identical 401 message (no remaining attempt oracle)
+    const wrongPassRes = await apiRequest('POST', '/auth/login', {
+      body: { email: testEmail, password: 'WrongPassword123!' },
+    });
+    const ghostUserRes = await apiRequest('POST', '/auth/login', {
+      body: { email: 'does-not-exist@phase2-test.com', password: 'WrongPassword123!' },
+    });
+    assert.equal(wrongPassRes.status, 401);
+    assert.equal(ghostUserRes.status, 401);
+    assert.equal(wrongPassRes.body.message, ghostUserRes.body.message);
+    assert.ok(!wrongPassRes.body.message.includes('lần thử'), 'Must not leak remaining attempt count');
+
+    // Login & test concurrent double-refresh atomicity
+    const loginRes = await apiRequest('POST', '/auth/login', {
+      body: { email: testEmail, password: strongPassword },
+    });
+    assert.equal(loginRes.status, 200);
+    const cookieMatch = (loginRes.headers.get('set-cookie') || '').match(/refreshToken=([^;]+)/);
+    assert.ok(cookieMatch);
+    const rt = cookieMatch[1];
+
+    const [r1, r2] = await Promise.all([
+      apiRequest('POST', '/auth/refresh', { body: { refreshToken: rt } }),
+      apiRequest('POST', '/auth/refresh', { body: { refreshToken: rt } }),
+    ]);
+    const refreshStatuses = [r1.status, r2.status].sort((a, b) => a - b);
+    assert.deepEqual(refreshStatuses, [200, 401], 'Concurrent double-refresh must allow exactly one 200 and reject the race duplicate');
+
+    // Locking user via userService.lockUser immediately revokes all active RefreshTokens and increments tokenVersion
+    const userService = require('../src/services/user.service');
+    const loginRes2 = await apiRequest('POST', '/auth/login', {
+      body: { email: testEmail, password: strongPassword },
+    });
+    assert.equal(loginRes2.status, 200);
+    const accessBeforeLock = loginRes2.body.data.token;
+    const rt2 = ((loginRes2.headers.get('set-cookie') || '').match(/refreshToken=([^;]+)/) || [])[1];
+    assert.ok(rt2);
+
+    const adminActor = { id: 999999, userType: 'Admin', role: 'Admin', email: 'admin@phase2-test.com' };
+    await userService.lockUser(adminActor, user.id, { reason: 'Security test lock' });
+
+    const afterLockAccess = await apiRequest('GET', '/users/me', { token: accessBeforeLock });
+    assert.ok([401, 403].includes(afterLockAccess.status), 'Locked user access token must be rejected');
+    const afterLockRefresh = await apiRequest('POST', '/auth/refresh', { body: { refreshToken: rt2 } });
+    assert.equal(afterLockRefresh.status, 401);
+
+    // Even after Admin unlocks user, pre-lock access token stays revoked because tokenVersion was incremented
+    await userService.unlockUser(adminActor, user.id, { reason: 'Unlock check' });
+    const afterUnlockOldAccess = await apiRequest('GET', '/users/me', { token: accessBeforeLock });
+    assert.equal(afterUnlockOldAccess.status, 401);
+  });
+
+  it('8. M1 & M3: Email logs redact reset tokens, reminder tokens include typ claim, and Audit ignores spoofed X-Forwarded-For', async () => {
+    const emailService = require('../src/services/email.service');
+    const { generateReminderActionToken } = require('../src/jobs/appointmentReminder.job');
+    const jwt = require('jsonwebtoken');
+    const auditService = require('../src/services/audit.service');
+
+    // M1: Password reset email mock log must NOT print raw secret token
+    const capturedLogs = [];
+    const origLog = console.log;
+    console.log = (...args) => capturedLogs.push(args.join(' '));
+    try {
+      await emailService.sendPasswordResetEmail({
+        to: 'patient@phase2-test.com',
+        fullName: 'Test Patient',
+        resetUrl: 'http://localhost:5173/reset-password?token=SUPER_SECRET_RESET_TOKEN_999',
+      });
+    } finally {
+      console.log = origLog;
+    }
+    const joinedLogs = capturedLogs.join('\n');
+    assert.equal(joinedLogs.includes('SUPER_SECRET_RESET_TOKEN_999'), false, 'Reset token must NEVER appear in stdout logs');
+
+    // M1: Reminder action token uses dedicated derived key (cannot verify with raw jwtSecret) & includes typ
+    const remToken = generateReminderActionToken({ id: 1, appointmentNo: 'AP1', patientId: 2 }, 'CONFIRM');
+    const decoded = jwt.decode(remToken);
+    assert.equal(decoded.typ, 'reminder_action');
+    assert.throws(() => jwt.verify(remToken, process.env.JWT_SECRET || 'clinic_booking_dev_secret_key_change_in_prod'));
+
+    // M3: Audit log uses req.ip instead of raw spoofed X-Forwarded-For
+    const entry = await auditService.log({
+      actor: { id: 1, role: 'Patient', email: 'spoof@phase2-test.com' },
+      action: 'TEST_IP_TRUST',
+      resource: { type: 'User', id: 1 },
+      req: {
+        ip: '10.0.0.5',
+        headers: { 'x-forwarded-for': '1.2.3.4, 5.6.7.8', 'user-agent': 'test' },
+      },
+    });
+    assert.equal(entry.ipAddress, '10.0.0.5');
   });
 });

@@ -1,7 +1,9 @@
 const { PatientProfile, Appointment } = require('../models');
 const ApiError = require('../utils/ApiError');
 const { parsePositiveInt, normalizeGender } = require('../utils/normalizers');
-const { ROLES } = require('../constants/enums');
+const { maskPhone } = require('../utils/masking');
+const { ROLES, AUDIT_ACTIONS, APPOINTMENT_STATUSES } = require('../constants/enums');
+const { recordAudit } = require('./audit.service');
 const env = require('../config/env');
 
 const MAX_PROFILES_PER_USER = 10;
@@ -64,9 +66,13 @@ async function getMyProfiles(ownerId) {
 }
 
 /**
- * Fetch a single patient profile by numeric ID with ownership checks.
+ * Fetch a single patient profile by numeric ID with strict RBAC & treating-relationship checks.
+ * - Patient: own profiles only
+ * - Doctor: only if linked to this patient/profile via an Appointment (clinical PHI audited)
+ * - Receptionist: non-clinical masked operational DTO only (audited)
+ * - Admin: full profile (audited)
  */
-async function getProfileById(user, profileId) {
+async function getProfileById(user, profileId, req = null) {
   const id = parsePositiveInt(profileId, 'id');
   const profile = await PatientProfile.findOne({ id, isArchived: false });
 
@@ -74,11 +80,77 @@ async function getProfileById(user, profileId) {
     throw new ApiError(404, 'Không tìm thấy hồ sơ bệnh nhân');
   }
 
-  if (user.userType === ROLES.PATIENT && profile.ownerId !== user.id) {
-    throw new ApiError(403, 'Bạn không có quyền truy cập hồ sơ bệnh nhân này');
+  const actorRole = user?.userType || user?.role;
+
+  if (actorRole === ROLES.PATIENT) {
+    if (Number(profile.ownerId) !== Number(user.id)) {
+      throw new ApiError(403, 'Bạn không có quyền truy cập hồ sơ bệnh nhân này');
+    }
+    return profile.toJSON();
   }
 
-  return profile.toJSON();
+  if (actorRole === ROLES.DOCTOR) {
+    const hasTreatingLink = await Appointment.exists({
+      doctorId: Number(user.id),
+      patientId: profile.ownerId,
+      'patients.id': profile.id,
+      status: { $in: [
+        APPOINTMENT_STATUSES.CONFIRMED, APPOINTMENT_STATUSES.CHECKED_IN,
+        APPOINTMENT_STATUSES.IN_PROGRESS, APPOINTMENT_STATUSES.COMPLETED,
+      ] },
+    });
+    if (!hasTreatingLink) {
+      throw new ApiError(
+        403,
+        'Bác sĩ chỉ được xem hồ sơ của bệnh nhân có lịch khám liên kết với mình',
+        'FORBIDDEN_PATIENT_PROFILE',
+      );
+    }
+    await recordAudit({
+      actor: user,
+      action: AUDIT_ACTIONS.VIEW_PATIENT_PROFILE,
+      targetType: 'PatientProfile',
+      targetId: profile.id,
+      reason: `Bác sĩ #${user.id} xem hồ sơ bệnh nhân #${profile.id}`,
+      req,
+    });
+    return profile.toJSON();
+  }
+
+  if (actorRole === ROLES.RECEPTIONIST) {
+    await recordAudit({
+      actor: user,
+      action: AUDIT_ACTIONS.VIEW_PATIENT_PROFILE,
+      targetType: 'PatientProfile',
+      targetId: profile.id,
+      reason: `Lễ tân #${user.id} tra cứu thông tin hành chính hồ sơ #${profile.id}`,
+      req,
+    });
+    const raw = profile.toJSON();
+    return {
+      id: raw.id,
+      ownerId: raw.ownerId,
+      fullName: raw.fullName,
+      gender: raw.gender,
+      relationship: raw.relationship,
+      phoneNumber: maskPhone(raw.phoneNumber),
+      birthYear: raw.dob ? String(raw.dob).slice(0, 4) : null,
+    };
+  }
+
+  if (actorRole === ROLES.ADMIN) {
+    await recordAudit({
+      actor: user,
+      action: AUDIT_ACTIONS.VIEW_PATIENT_PROFILE,
+      targetType: 'PatientProfile',
+      targetId: profile.id,
+      reason: `Admin #${user.id} xem hồ sơ bệnh nhân #${profile.id}`,
+      req,
+    });
+    return profile.toJSON();
+  }
+
+  throw new ApiError(403, 'Bạn không có quyền truy cập hồ sơ bệnh nhân này');
 }
 
 /**

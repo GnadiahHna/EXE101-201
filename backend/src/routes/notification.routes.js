@@ -11,7 +11,8 @@ router.use(authenticate);
 router.get('/', async (req, res, next) => {
   try {
     const userId = Number(req.user.id || req.user.userId);
-    const limit = Math.min(Number(req.query.limit) || 20, 50);
+    const parsedLimit = parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(50, Math.max(1, parsedLimit)) : 20;
 
     const notifications = await Notification.find({ userId })
       .sort({ createdAt: -1 })
@@ -37,6 +38,9 @@ router.patch('/:id/read', async (req, res, next) => {
   try {
     const userId = Number(req.user.id || req.user.userId);
     const notifId = Number(req.params.id);
+    if (!Number.isSafeInteger(notifId) || notifId <= 0) {
+      throw new ApiError(400, 'ID thông báo không hợp lệ', 'INVALID_NOTIFICATION_ID');
+    }
 
     const notif = await Notification.findOneAndUpdate(
       { id: notifId, userId },

@@ -1,6 +1,6 @@
 .difference-section {
-  background: #f8fafc;
-  padding: 80px 0;
+  background: var(--bg, #f8fafc);
+  padding: 72px 0;
   position: relative;
 }
 
@@ -8,8 +8,9 @@
   display: inline-block;
   padding: 6px 16px;
   border-radius: 999px;
-  background: rgba(14, 130, 253, 0.1);
-  color: #0e82fd;
+  background: var(--brand-50, #ebf6fc);
+  color: var(--brand-600, #00649a);
+  font-family: var(--font-heading);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -17,16 +18,17 @@
 }
 
 .difference-title {
-  font-size: 32px;
-  font-weight: 800;
-  color: #012047;
+  font-family: var(--font-heading);
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--text, #0f172a);
   letter-spacing: -0.02em;
 }
 
 .difference-desc {
-  font-size: 16px;
+  font-size: 15.5px;
   line-height: 1.7;
-  color: #64748b;
+  color: var(--muted, #475569);
 }
 
 /* Stats Row */
@@ -55,11 +57,10 @@
 }
 
 .difference-stat-number {
+  font-family: var(--font-heading);
   font-size: 32px;
-  font-weight: 800;
-  background: linear-gradient(135deg, #0e82fd 0%, #06aed4 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  font-weight: 700;
+  color: var(--brand, #0077b6);
   line-height: 1.2;
   margin-bottom: 4px;
 }
@@ -89,7 +90,7 @@
 }
 
 .difference-carousel .carousel-indicators [data-bs-target] {
-  background-color: #0e82fd;
+  background-color: var(--brand, #0077b6);
   width: 10px;
   height: 10px;
   border-radius: 999px;

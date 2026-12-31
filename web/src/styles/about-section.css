@@ -4,7 +4,8 @@
   padding: 60px 0;
 }
 
-.about-section h1 {
+.about-section h1,
+.about-section .about-heading {
   color: #007bff !important;
   font-weight: 700;
 }

@@ -43,7 +43,7 @@ if (!SKIP_TESTS) {
     ...process.env,
     NODE_ENV: 'test',
     AI_PROCESSING_ENABLED: 'false',
-    JWT_SECRET: 'local_ci_test_jwt_00000000000000000000',
+    JWT_SECRET: 'local_ci_test_jwt_secret_min_32_characters_long_12345',
     JOIN_TOKEN_SECRET: 'local_ci_test_join_0000000000000000000',
     MONGO_URI: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/clinic_test',
   });

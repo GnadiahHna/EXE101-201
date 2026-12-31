@@ -184,7 +184,7 @@ async function searchKnowledge({ query, specialtyId = null, limit = 3 } = {}) {
     return [];
   }
 
-  const entries = await KnowledgeEntry.find({ isActive: true, requiresApproval: { $ne: true } }).lean();
+  const entries = await KnowledgeEntry.find(KnowledgeEntry.patientFilter()).lean();
   if (!entries.length) {
     return [];
   }

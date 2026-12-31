@@ -1,27 +1,32 @@
-import { NavLink, Link } from 'react-router-dom';
+import { NavLink, Link, useLocation } from 'react-router-dom';
 import NavDropdown from 'react-bootstrap/NavDropdown';
+import {
+  Building2,
+  LayoutDashboard,
+  LogOut,
+  Settings,
+  Sparkles,
+  Star,
+} from 'lucide-react';
 import logo from '../../assets/logo.png';
 import '../../styles/header.css';
+import '../../styles/ai-agent.css';
 import { useAuth } from '../../hooks/useAuth';
 import { useEffect, useState } from 'react';
-import { fetchSpecialties, type Specialty } from '../../api/specialty';
 import NotificationBell from './NotificationBell';
+import ThemeToggleSwitch from './ThemeToggleSwitch';
 
-export default function Header(){
+export default function Header() {
   const { user, userType, isAuthenticated, logout } = useAuth();
-  const [specialties, setSpecialties] = useState<Specialty[]>([]);
-  const [loadingSpecs, setLoadingSpecs] = useState<boolean>(false);
+  const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
 
-  useEffect(() => {
-    let alive = true;
-    setLoadingSpecs(true);
-    fetchSpecialties()
-      .then((sp) => { if (alive) setSpecialties(sp); })
-      .catch(() => { /* silent */ })
-      .finally(() => { if (alive) setLoadingSpecs(false); });
-    return () => { alive = false; };
-  }, []);
+  const normalizedPath = location.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  const isAiAssistantRoute =
+    normalizedPath === '/ai-assistant' ||
+    normalizedPath.startsWith('/ai-assistant/') ||
+    normalizedPath === '/chatbot' ||
+    normalizedPath.startsWith('/chatbot/');
 
   // Close mobile drawer when clicking outside or pressing Escape
   useEffect(() => {
@@ -44,152 +49,195 @@ export default function Header(){
     };
   }, [menuOpen]);
 
-  const linkClass = ({isActive}:{isActive:boolean}) =>
-    `navlink ${isActive ? 'active' : ''}`;
+  const tabClass = ({ isActive }: { isActive: boolean }) =>
+    `navlink-ai-tab ${isActive ? 'active' : ''}`;
+
+  const aiTabClass = ({ isActive }: { isActive: boolean }) =>
+    `navlink-ai-tab ${isActive || isAiAssistantRoute ? 'active' : ''}`;
+
+  const mobileLinkClass = ({ isActive }: { isActive: boolean }) =>
+    `navlink d-flex align-items-center gap-2 ${isActive ? 'active' : ''}`;
+
+  const aiMobileLinkClass = ({ isActive }: { isActive: boolean }) =>
+    `navlink d-flex align-items-center gap-2 ${isActive || isAiAssistantRoute ? 'active' : ''}`;
+
+  const isLoggedInUser = isAuthenticated && userType !== 'Guest';
 
   return (
     <header className="header" role="banner">
       <div className="header-inner">
-        <Link to="/" className="logo-box" aria-label="Trang chủ" onClick={() => setMenuOpen(false)}>
-          <img src={logo} alt="Clinic Logo"/>
+        {/* Left: Clinic Logo */}
+        <Link to="/" className="logo-box" aria-label="Trang chủ Nano Clinic" onClick={() => setMenuOpen(false)}>
+          <img src={logo} alt="Logo Nano Clinic" />
         </Link>
 
-        {/* Desktop nav */}
-        <nav className="nav nav--desktop" aria-label="Chính">
-          <NavLink to="/" end className={linkClass}>Trang chủ</NavLink>
-          <NavDropdown title="Chuyên khoa" id="specialty-dropdown">
-            {loadingSpecs && (
-              <NavDropdown.Item disabled>Đang tải...</NavDropdown.Item>
-            )}
-            {!loadingSpecs && specialties.length === 0 && (
-              <NavDropdown.Item disabled>Không có dữ liệu</NavDropdown.Item>
-            )}
-            {!loadingSpecs && specialties.map((s) => (
-              <NavDropdown.Item as={Link} to={`/specialty/${s.id}`} key={s.id}>
-                {s.name}
-              </NavDropdown.Item>
-            ))}
-          </NavDropdown>
-
-          <NavLink to="/doctors" end className={linkClass}>Bác sĩ</NavLink>
-          <NavLink to="/services" end className={linkClass}>Dịch vụ</NavLink>
-          <NavLink to="/about" end className={linkClass}>Giới thiệu</NavLink>
+        {/* Center: AI-First 2-Tab Navigation */}
+        <nav className="nav nav--desktop" aria-label="Điều hướng chính">
+          <div className="nav--ai-first">
+            <NavLink to="/" end className={tabClass}>
+              <Building2 size={16} strokeWidth={2} className="ui-icon" aria-hidden="true" />
+              <span>Trang chủ &amp; Giới thiệu</span>
+            </NavLink>
+            <NavLink
+              to="/ai-assistant"
+              className={aiTabClass}
+              aria-current={isAiAssistantRoute ? 'page' : undefined}
+            >
+              <Sparkles size={16} strokeWidth={2} className="ui-icon" aria-hidden="true" />
+              <span>Trợ lý AI</span>
+              <span className="navlink-ai-badge">Trung tâm</span>
+            </NavLink>
+          </div>
         </nav>
 
-        {/* Desktop CTA buttons */}
+        {/* Right: Theme Switch + User Menu / Login */}
         <div className="login-wrap login-wrap--desktop">
-          {!isAuthenticated || userType === 'Guest' ? (
-            <>
-              <NavLink to="/appointment" className="btn login">Đặt lịch khám</NavLink>
-              <NavLink to="/login" className="btn login login--ghost">Đăng nhập</NavLink>
-            </>
+          <ThemeToggleSwitch />
+          {!isLoggedInUser ? (
+            <NavLink to="/login" className="btn login">
+              Đăng nhập
+            </NavLink>
           ) : (
             <>
               <NotificationBell />
-              <NavLink to="/appointment" className="btn login">Đặt lịch khám</NavLink>
-              <NavDropdown className="btn login login--ghost" title={user?.fullName || 'User'} id="user-dropdown">
+              <NavDropdown
+                className="btn login login--ghost"
+                title={user?.fullName || 'Tài khoản'}
+                id="user-dropdown"
+                align="end"
+              >
                 {userType === 'Doctor' ? (
-                  <NavDropdown.Item as={Link} to="/doctor/dashboard">Trang quản trị Bác sĩ</NavDropdown.Item>
+                  <NavDropdown.Item as={Link} to="/doctor/dashboard" className="d-flex align-items-center gap-2">
+                    <LayoutDashboard size={15} strokeWidth={2} aria-hidden="true" />
+                    <span>Trang quản trị Bác sĩ</span>
+                  </NavDropdown.Item>
                 ) : userType === 'Receptionist' ? (
-                  <NavDropdown.Item as={Link} to="/receptionist/dashboard">Trang quản trị Lễ tân</NavDropdown.Item>
+                  <NavDropdown.Item as={Link} to="/receptionist/dashboard" className="d-flex align-items-center gap-2">
+                    <LayoutDashboard size={15} strokeWidth={2} aria-hidden="true" />
+                    <span>Trang quản trị Lễ tân</span>
+                  </NavDropdown.Item>
                 ) : userType === 'Admin' ? (
-                  <NavDropdown.Item as={Link} to="/admin/dashboard">Trang quản trị Hệ thống</NavDropdown.Item>
+                  <NavDropdown.Item as={Link} to="/admin/dashboard" className="d-flex align-items-center gap-2">
+                    <LayoutDashboard size={15} strokeWidth={2} aria-hidden="true" />
+                    <span>Trang quản trị Hệ thống</span>
+                  </NavDropdown.Item>
                 ) : (
-                  <NavDropdown.Item as={Link} to="/patient/profile">Xem thông tin</NavDropdown.Item>
+                  <>
+                    <NavDropdown.Item as={Link} to="/patient/account" className="d-flex align-items-center gap-2">
+                      <Settings size={15} strokeWidth={2} aria-hidden="true" />
+                      <span>Cài đặt tài khoản &amp; Đổi mật khẩu</span>
+                    </NavDropdown.Item>
+                    <NavDropdown.Item as={Link} to="/patient/feedback-center" className="d-flex align-items-center gap-2">
+                      <Star size={15} strokeWidth={2} aria-hidden="true" />
+                      <span>Đánh giá &amp; Góp ý</span>
+                    </NavDropdown.Item>
+                  </>
                 )}
                 <NavDropdown.Divider />
-                <NavDropdown.Item onClick={() => logout()}>Đăng xuất</NavDropdown.Item>
+                <NavDropdown.Item
+                  onClick={() => logout()}
+                  className="d-flex align-items-center gap-2 text-danger-emphasis"
+                >
+                  <LogOut size={15} strokeWidth={2} aria-hidden="true" />
+                  <span>Đăng xuất</span>
+                </NavDropdown.Item>
               </NavDropdown>
             </>
           )}
         </div>
 
-        {/* Mobile Hamburger toggle button */}
-        <button
-          type="button"
-          className={`hamburger ${menuOpen ? 'hamburger--open' : ''}`}
-          aria-label={menuOpen ? 'Đóng menu' : 'Mở menu'}
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen(prev => !prev)}
-        >
-          <span />
-          <span />
-          <span />
-        </button>
+        {/* Mobile Notification Bell, Theme Switch & Hamburger toggle button */}
+        <div className="header-mobile-actions">
+          {isLoggedInUser && <NotificationBell />}
+          <ThemeToggleSwitch />
+          <button
+            type="button"
+            className={`hamburger ${menuOpen ? 'hamburger--open' : ''}`}
+            aria-label={menuOpen ? 'Đóng menu' : 'Mở menu'}
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((prev) => !prev)}
+          >
+            <span />
+            <span />
+            <span />
+          </button>
+        </div>
       </div>
 
       {/* Mobile drawer navigation */}
       <div className={`mobile-menu ${menuOpen ? 'mobile-menu--open' : ''}`}>
         <nav className="mobile-nav" aria-label="Menu di động">
-          <NavLink to="/" end className={linkClass} onClick={() => setMenuOpen(false)}>
-            Trang chủ
+          <NavLink to="/" end className={mobileLinkClass} onClick={() => setMenuOpen(false)}>
+            <Building2 size={17} strokeWidth={2} aria-hidden="true" />
+            <span>Trang chủ &amp; Giới thiệu</span>
           </NavLink>
-
-          <details className="mobile-details">
-            <summary className="mobile-summary">Chuyên khoa</summary>
-            <div className="mobile-sub">
-              {loadingSpecs && <span className="mobile-sub-item text-muted">Đang tải...</span>}
-              {!loadingSpecs && specialties.length === 0 && (
-                <span className="mobile-sub-item text-muted">Không có dữ liệu</span>
-              )}
-              {!loadingSpecs && specialties.map((s) => (
-                <NavLink
-                  key={s.id}
-                  to={`/specialty/${s.id}`}
-                  className="mobile-sub-link"
-                  onClick={() => setMenuOpen(false)}
-                >
-                  {s.name}
-                </NavLink>
-              ))}
-            </div>
-          </details>
-
-          <NavLink to="/doctors" end className={linkClass} onClick={() => setMenuOpen(false)}>
-            Bác sĩ
-          </NavLink>
-          <NavLink to="/services" end className={linkClass} onClick={() => setMenuOpen(false)}>
-            Dịch vụ
-          </NavLink>
-          <NavLink to="/about" end className={linkClass} onClick={() => setMenuOpen(false)}>
-            Giới thiệu
+          <NavLink
+            to="/ai-assistant"
+            className={aiMobileLinkClass}
+            aria-current={isAiAssistantRoute ? 'page' : undefined}
+            onClick={() => setMenuOpen(false)}
+          >
+            <Sparkles size={17} strokeWidth={2} aria-hidden="true" />
+            <span>Trợ lý AI (Đặt lịch &amp; Hồ sơ)</span>
           </NavLink>
         </nav>
 
         <div className="mobile-cta">
-          <NavLink
-            to="/appointment"
-            className="btn login mobile-cta-btn"
-            onClick={() => setMenuOpen(false)}
-          >
-            Đặt lịch khám
-          </NavLink>
-          {!isAuthenticated || userType === 'Guest' ? (
+          {!isLoggedInUser ? (
             <NavLink
               to="/login"
-              className="btn login login--ghost mobile-cta-btn"
+              className="btn login mobile-cta-btn"
               onClick={() => setMenuOpen(false)}
             >
               Đăng nhập
             </NavLink>
           ) : (
             <div className="mobile-user-actions">
-              <NavLink
-                to="/patient/profile"
-                className="btn login login--ghost mobile-cta-btn"
-                onClick={() => setMenuOpen(false)}
-              >
-                Hồ sơ ({user?.fullName || 'Tài khoản'})
-              </NavLink>
+              {userType === 'Patient' ? (
+                <>
+                  <NavLink
+                    to="/patient/account"
+                    className="btn login login--ghost mobile-cta-btn"
+                    onClick={() => setMenuOpen(false)}
+                  >
+                    <Settings size={16} strokeWidth={2} aria-hidden="true" />
+                    <span>Cài đặt tài khoản ({user?.fullName || 'Tài khoản'})</span>
+                  </NavLink>
+                  <NavLink
+                    to="/patient/feedback-center"
+                    className="btn login login--ghost mobile-cta-btn"
+                    onClick={() => setMenuOpen(false)}
+                  >
+                    <Star size={16} strokeWidth={2} aria-hidden="true" />
+                    <span>Đánh giá &amp; Góp ý</span>
+                  </NavLink>
+                </>
+              ) : (
+                <NavLink
+                  to={
+                    userType === 'Admin'
+                      ? '/admin/dashboard'
+                      : userType === 'Doctor'
+                        ? '/doctor/dashboard'
+                        : '/receptionist/dashboard'
+                  }
+                  className="btn login login--ghost mobile-cta-btn"
+                  onClick={() => setMenuOpen(false)}
+                >
+                  <LayoutDashboard size={16} strokeWidth={2} aria-hidden="true" />
+                  <span>Trang quản trị ({user?.fullName || userType})</span>
+                </NavLink>
+              )}
               <button
                 type="button"
-                className="btn btn-outline-danger mobile-cta-btn"
+                className="btn btn-outline-light mobile-cta-btn mobile-logout-btn"
                 onClick={() => {
                   logout();
                   setMenuOpen(false);
                 }}
               >
-                Đăng xuất
+                <LogOut size={16} strokeWidth={2} aria-hidden="true" />
+                <span>Đăng xuất</span>
               </button>
             </div>
           )}

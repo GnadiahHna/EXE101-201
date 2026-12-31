@@ -128,19 +128,11 @@ export default function Step2DateTime() {
   const [loading, setLoading] = useState(false);
   const [shifts, setShifts] = useState<ShiftOption[]>([]);
 
-  const isOnline = state.appointmentType === "ONLINE";
-
   useEffect(() => {
-    if (!state.appointmentType) {
-      dispatch({ type: "SET_APPOINTMENT_TYPE", value: "ONSITE" });
-    }
-  }, [dispatch, state.appointmentType]);
-
-  useEffect(() => {
-    if (state.appointmentType && !state.dateISO) {
+    if (!state.dateISO) {
       dispatch({ type: "SET_DATE", value: formatISO(new Date()) });
     }
-  }, [dispatch, state.appointmentType, state.dateISO]);
+  }, [dispatch, state.dateISO]);
 
   const initialMonth = parseISO(state.dateISO) ?? new Date();
   const [visibleMonth, setVisibleMonth] = useState(
@@ -236,7 +228,6 @@ export default function Step2DateTime() {
   const selectedShift = shifts.find((s) => s.id === state.shiftId);
   const hasSlots = Boolean(selectedShift && selectedShift.slots && selectedShift.slots.length > 0);
   const canNext = Boolean(
-    state.appointmentType &&
     state.dateISO &&
     state.shiftId &&
     (!hasSlots || state.slotId != null)
@@ -327,42 +318,9 @@ export default function Step2DateTime() {
         </Col>
 
         <Col lg={7} xl={8}>
-          <Card className="appt-inner-card mb-4">
-            <Card.Body>
-              <div className="appt-heading mb-3">Hình thức khám bệnh</div>
-              <Row className="g-3">
-                {(["ONSITE", "ONLINE"] as const).map((type) => {
-                  const active = state.appointmentType === type;
-                  return (
-                    <Col md={6} key={type}>
-                      <Card
-                        role="button"
-                        className={`select-type ${active ? "active" : ""}`}
-                        onClick={() => {
-                          dispatch({ type: "SET_APPOINTMENT_TYPE", value: type });
-                          dispatch({ type: "SET_SHIFT", id: null });
-                        }}
-                      >
-                        <Card.Body className="text-center fw-medium">
-                          {type === "ONSITE" ? "Khám trực tiếp" : "Khám trực tuyến"}
-                        </Card.Body>
-                      </Card>
-                    </Col>
-                  );
-                })}
-              </Row>
-            </Card.Body>
-          </Card>
-
           <Card className="appt-inner-card">
             <Card.Body>
-              <div className="appt-heading mb-3">Ngày &amp; Thời gian</div>
-              {isOnline && (
-                <div className="appt-times__note appt-times__note--info">
-                  Sau khi hoàn tất thanh toán, bạn sẽ nhận đường link phòng khám trực tuyến
-                  qua email/SMS.
-                </div>
-              )}
+              <div className="appt-heading mb-3">Chọn ngày và giờ khám tại phòng khám</div>
               <div className="d-flex flex-column flex-xl-row gap-4">
                 <div className="appt-calendar flex-grow-1">
                   <div className="appt-calendar__header">

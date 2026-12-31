@@ -1,8 +1,10 @@
+import { clearPatientDrafts, draftOwner } from '../utils/patientDraft';
 import { createContext, useState, useContext, useCallback, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { UserType } from '../types/auth';
 import { setAccessToken, getAccessToken, http, refreshAccessToken, invalidateAuthSession } from '../api/http';
+import { ACTIVE_THREAD_STORAGE_KEY } from '../api/aiAgent';
 
 export type User = {
   id?: number | string;
@@ -18,16 +20,20 @@ type AuthContextType = {
   user: User | null;
   userType: UserType;
   isAuthenticated: boolean;
+  authReady: boolean;
   login: (userData: User, token: string) => void;
-  logout: () => void;
+  updateUser: (partial: Partial<User>) => void;
+  logout: (redirectTo?: string) => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextType>({
   user: null,
   userType: 'Guest',
   isAuthenticated: false,
+  authReady: true,
   login: () => {},
-  logout: () => {},
+  updateUser: () => {},
+  logout: async () => {},
 });
 
 function loadStoredUserMeta(): User | null {
@@ -46,39 +52,65 @@ function loadStoredUserMeta(): User | null {
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [user, setUser] = useState<User | null>(loadStoredUserMeta);
+  const [authReady, setAuthReady] = useState<boolean>(() => Boolean(getAccessToken()));
   const navigate = useNavigate();
 
-  // On initial mount, attempt silent refresh if session metadata exists but in-memory token is empty
+  // On initial mount, attempt silent refresh via single-flight helper when in-memory access token is absent
   useEffect(() => {
     let isMounted = true;
+    const expire = () => {
+      setAccessToken(null);
+      if (sessionStorage.getItem('user_meta')) {
+        clearPatientDrafts();
+        sessionStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+      }
+      sessionStorage.removeItem('user_meta');
+      setUser(null);
+    };
+    window.addEventListener('auth-expired', expire);
     const initAuth = async () => {
-      if (!getAccessToken()) {
-        try {
-          const data = await refreshAccessToken();
-          if (data?.token && isMounted) {
-            setAccessToken(data.token);
-            if (data.user) {
-              const fullUser: User = {
-                id: data.user.id,
-                fullName: data.user.fullName,
-                userType: data.user.role,
-                role: data.user.role,
-              };
-              setUser(fullUser);
-              sessionStorage.setItem('user_meta', JSON.stringify(fullUser));
+      if (getAccessToken()) {
+        if (isMounted) setAuthReady(true);
+        return;
+      }
+      try {
+        const refreshed = await refreshAccessToken();
+        if (refreshed?.token && isMounted) {
+          if (refreshed.user) {
+            const existing = loadStoredUserMeta();
+            const sameUser = existing && String(existing.id) === String(refreshed.user.id);
+            if (!sameUser) {
+              clearPatientDrafts();
+              if (existing) sessionStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
             }
+            const fullUser: User = {
+              ...(sameUser ? existing : {}),
+              id: refreshed.user.id,
+              fullName: refreshed.user.fullName,
+              userType: refreshed.user.role,
+              role: refreshed.user.role,
+            };
+            setUser(fullUser);
+            sessionStorage.setItem('user_meta', JSON.stringify(fullUser));
           }
-        } catch {
-          if (isMounted && !getAccessToken()) {
-            setAccessToken(null);
-            sessionStorage.removeItem('user_meta');
-            setUser(null);
-          }
+        } else if (isMounted && !getAccessToken()) {
+          expire();
+        }
+      } catch (err) {
+        const status = (err as { response?: { status?: number }; status?: number })?.response?.status
+          ?? (err as { status?: number })?.status;
+        if (isMounted && !getAccessToken() && (status === 401 || status === 403 || !status)) {
+          expire();
+        }
+      } finally {
+        if (isMounted) {
+          setAuthReady(true);
         }
       }
     };
-    initAuth();
+    void initAuth();
     return () => {
+      window.removeEventListener('auth-expired', expire);
       isMounted = false;
     };
   }, []);
@@ -90,12 +122,33 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       userType: userData.userType || userData.role,
     };
     invalidateAuthSession();
+    const previous = draftOwner();
+    if (previous !== String(formattedUser.id)) {
+      clearPatientDrafts();
+      if (previous !== 'guest') sessionStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+    }
     setAccessToken(token);
     sessionStorage.setItem('user_meta', JSON.stringify(formattedUser));
     setUser(formattedUser);
+    setAuthReady(true);
   }, []);
 
-  const logout = async () => {
+  const updateUser = useCallback((partial: Partial<User>) => {
+    setUser((prev) => {
+      const baseUser = prev ?? loadStoredUserMeta();
+      if (!baseUser) return prev;
+      const merged: User = {
+        ...baseUser,
+        ...partial,
+        role: partial.role || partial.userType || baseUser.role || baseUser.userType,
+        userType: partial.userType || partial.role || baseUser.userType || baseUser.role,
+      };
+      sessionStorage.setItem('user_meta', JSON.stringify(merged));
+      return merged;
+    });
+  }, []);
+
+  const logout = useCallback(async (redirectTo = '/') => {
     invalidateAuthSession();
     try {
       await http.post('/auth/logout');
@@ -104,12 +157,14 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     } finally {
       invalidateAuthSession();
       sessionStorage.removeItem('user_meta');
+      sessionStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+      clearPatientDrafts();
       localStorage.removeItem('access_token');
       localStorage.removeItem('user');
       setUser(null);
-      navigate('/');
+      navigate(redirectTo, redirectTo === '/login' ? { replace: true } : undefined);
     }
-  };
+  }, [navigate]);
 
   function toUserType(value?: string): UserType {
     const v = value || 'Guest';
@@ -129,7 +184,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         user,
         userType,
         isAuthenticated,
+        authReady,
         login,
+        updateUser,
         logout,
       }}
     >

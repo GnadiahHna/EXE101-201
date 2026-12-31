@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Container, Spinner } from "react-bootstrap";
 import { Link } from "react-router-dom";
+import { Building2, PenLine } from "lucide-react";
 import {
   fetchFeedbackStats,
   fetchPublicFeedbacks,
@@ -43,15 +44,24 @@ export default function FeedbackSection() {
     // Initial fetch with spinner
     loadData(true);
 
-    // Live Real-time Sync: Auto-refresh data and update relative time every 4 seconds
+    // Refresh gently every 60s (only while tab is visible) and when window regains focus
     const interval = setInterval(() => {
       setNowTs(Date.now());
+      if (document.visibilityState === "visible") {
+        loadData(false);
+      }
+    }, 60000);
+
+    const onFocus = () => {
+      setNowTs(Date.now());
       loadData(false);
-    }, 4000);
+    };
+    window.addEventListener("focus", onFocus);
 
     return () => {
       alive = false;
       clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
     };
   }, []);
 
@@ -168,15 +178,17 @@ export default function FeedbackSection() {
             {/* CTA action */}
             <div className="home-feedback-cta-col">
               {isAuthenticated && userType === "Patient" ? (
-                <Link to="/patient/feedback" className="home-feedback-cta-btn">
-                  <span>✍️ Viết đánh giá của bạn</span>
+                <Link to="/patient/feedback-center" className="home-feedback-cta-btn d-inline-flex align-items-center justify-content-center gap-2">
+                  <PenLine size={16} strokeWidth={2} aria-hidden="true" />
+                  <span>Viết đánh giá của bạn</span>
                 </Link>
               ) : (
                 <Link
-                  to="/login?redirect=/patient/feedback"
-                  className="home-feedback-cta-btn"
+                  to="/login?returnUrl=%2Fpatient%2Ffeedback-center"
+                  className="home-feedback-cta-btn d-inline-flex align-items-center justify-content-center gap-2"
                 >
-                  <span>✍️ Gửi đánh giá phòng khám</span>
+                  <PenLine size={16} strokeWidth={2} aria-hidden="true" />
+                  <span>Gửi đánh giá phòng khám</span>
                 </Link>
               )}
               <span className="home-feedback-cta-sub">
@@ -248,7 +260,14 @@ export default function FeedbackSection() {
             <p className="text-muted mb-3">
               Hãy là người đầu tiên chia sẻ cảm nhận về dịch vụ của chúng tôi!
             </p>
-            <Link to="/patient/feedback" className="btn btn-outline-primary btn-sm">
+            <Link
+              to={
+                isAuthenticated && userType === "Patient"
+                  ? "/patient/feedback-center"
+                  : "/login?returnUrl=%2Fpatient%2Ffeedback-center"
+              }
+              className="btn btn-outline-primary btn-sm"
+            >
               Gửi đánh giá ngay
             </Link>
           </div>
@@ -307,8 +326,9 @@ export default function FeedbackSection() {
                   {/* Clinic response */}
                   {item.adminResponse && (
                     <div className="home-feedback-admin-reply">
-                      <div className="home-feedback-admin-title">
-                        <span>🏥</span> Phản hồi từ Phòng khám:
+                      <div className="home-feedback-admin-title d-flex align-items-center gap-1">
+                        <Building2 size={14} strokeWidth={2} aria-hidden="true" />
+                        <span>Phản hồi từ Phòng khám:</span>
                       </div>
                       <div>{item.adminResponse}</div>
                     </div>

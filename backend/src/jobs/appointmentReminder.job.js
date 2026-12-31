@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { Appointment, User } = require('../models');
 const { APPOINTMENT_STATUSES } = require('../constants/enums');
@@ -22,18 +23,36 @@ let currentExecution = null;
  * @param {string} action - 'CONFIRM' | 'CANCEL'
  * @returns {string} Signed token
  */
+function getReminderTokenSecret() {
+  if (!env.jwtSecret) {
+    throw new Error('JWT_SECRET must be configured to sign reminder action tokens');
+  }
+  return crypto
+    .createHmac('sha256', env.jwtSecret)
+    .update('clinic_reminder_action_token_v1')
+    .digest('hex');
+}
+
 function generateReminderActionToken(appointment, action) {
-  const secret = env.jwtSecret || 'reminder_token_secret_fallback_min_32_characters';
   return jwt.sign(
     {
+      typ: 'reminder_action',
       appointmentId: appointment.id,
       appointmentNo: appointment.appointmentNo,
       patientId: appointment.patientId,
       action,
     },
-    secret,
+    getReminderTokenSecret(),
     { expiresIn: '48h' },
   );
+}
+
+function verifyReminderActionToken(token) {
+  const decoded = jwt.verify(token, getReminderTokenSecret());
+  if (decoded?.typ !== 'reminder_action') {
+    throw new Error('Invalid reminder action token type');
+  }
+  return decoded;
 }
 
 /**
@@ -47,13 +66,14 @@ async function runReminderScan() {
     const now = clock.now();
     const tz = env.clinicTimeZone || 'Asia/Ho_Chi_Minh';
 
-    // Find CONFIRMED appointments in a bounded window covering T-24h / T-2h + timezone drift
+    // Find CONFIRMED in-person appointments in a bounded window covering T-24h / T-2h + timezone drift
     const todayStr = now.toISOString().slice(0, 10);
     const maxDateStr = new Date(now.getTime() + 3 * 24 * 3600 * 1000).toISOString().slice(0, 10);
     let lastId = 0;
 
     for (let batchIdx = 0; batchIdx < MAX_BATCHES_PER_RUN; batchIdx += 1) {
       const query = {
+        type: { $ne: 'ONLINE' },
         status: APPOINTMENT_STATUSES.CONFIRMED,
         appointmentDate: { $gte: todayStr, $lte: maxDateStr },
       };
@@ -113,13 +133,6 @@ async function sendReminder(appt, reminderType, preloadedPatient = null) {
   const patient = preloadedPatient || await User.findOne({ id: appt.patientId }).select('id email fullName').lean();
   if (!patient) return;
 
-  const confirmToken = generateReminderActionToken(appt, 'CONFIRM');
-  const cancelToken = generateReminderActionToken(appt, 'CANCEL');
-
-  const frontendUrl = env.frontendUrl || 'http://localhost:5173';
-  const confirmLink = `${frontendUrl}/appointments/${appt.id}?token=${confirmToken}&action=confirm`;
-  const cancelLink = `${frontendUrl}/appointments/${appt.id}?token=${cancelToken}&action=cancel`;
-
   const timeLabel = reminderType === 'T-24H' ? '24 giờ' : '2 giờ';
   const title = `Nhắc lịch khám trước ${timeLabel}`;
   const message = `Lịch khám #${appt.appointmentNo} của bạn sẽ diễn ra vào lúc ${appt.appointmentTime} ngày ${appt.appointmentDate}.`;
@@ -144,17 +157,16 @@ async function sendReminder(appt, reminderType, preloadedPatient = null) {
 
   if (!updated) return; // Already sent by another concurrent pass
 
+  // Never store raw signed JWT action tokens inside Notification metadata
   await notificationService.notifyUser({
     userId: patient.id,
     title,
     message: `${message} Bạn có thể xác nhận lại lịch hoặc hủy nếu có việc đột xuất.`,
     type: 'REMINDER',
-    link: confirmLink,
+    link: `/appointments/${appt.id}`,
     metadata: {
       appointmentId: appt.id,
       reminderType,
-      confirmLink,
-      cancelLink,
     },
     sendEmail: false,
   });
@@ -188,5 +200,6 @@ module.exports = {
   stopReminderJob,
   runReminderScan,
   generateReminderActionToken,
+  verifyReminderActionToken,
 };
 

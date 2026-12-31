@@ -101,7 +101,7 @@
   transition: box-shadow 0.25s ease, transform 0.25s ease;
 }
 .patient-card-my{
-  height: 180px;
+  min-height: 180px;
   background: #ffffff;
   border-radius: 20px;
   border: 1px solid rgba(226, 232, 240, 0.8);

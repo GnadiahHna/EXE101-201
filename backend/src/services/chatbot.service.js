@@ -19,14 +19,34 @@ const {
 } = require('./chatbotScope.service');
 const logger = require('../utils/logger');
 
-// Out-of-scope negative cache: normalizedHash -> timestamp (TTL 10 mins)
+// Out-of-scope negative cache: normalizedHash -> timestamp (TTL 10 mins, bounded)
 const negativeCache = new Map();
 const NEGATIVE_CACHE_TTL = 10 * 60 * 1000;
+const MAX_CHATBOT_CACHE_ENTRIES = 5000;
 
-// Escalation tracking: session/IP -> { count, windowStart }
+// Escalation tracking: session/IP -> { count, windowStart } (bounded)
 const escalationMap = new Map();
 const ESCALATION_WINDOW = 10 * 60 * 1000;
 const MAX_OUT_OF_SCOPE_ALLOWED = 3;
+
+const chatbotMapSweep = setInterval(() => {
+  const now = Date.now();
+  for (const [k, ts] of negativeCache.entries()) {
+    if (now - ts > NEGATIVE_CACHE_TTL) negativeCache.delete(k);
+  }
+  for (const [k, entry] of escalationMap.entries()) {
+    if (now - entry.windowStart > ESCALATION_WINDOW) escalationMap.delete(k);
+  }
+}, 60000);
+if (typeof chatbotMapSweep.unref === 'function') chatbotMapSweep.unref();
+
+function setNegativeCache(key) {
+  if (!negativeCache.has(key) && negativeCache.size >= MAX_CHATBOT_CACHE_ENTRIES) {
+    const oldestKey = negativeCache.keys().next().value;
+    if (oldestKey !== undefined) negativeCache.delete(oldestKey);
+  }
+  negativeCache.set(key, Date.now());
+}
 
 function recordEscalation(sessionId) {
   if (!sessionId) return 1;
@@ -37,6 +57,10 @@ function recordEscalation(sessionId) {
     entry.windowStart = now;
   } else {
     entry.count += 1;
+  }
+  if (!escalationMap.has(sessionId) && escalationMap.size >= MAX_CHATBOT_CACHE_ENTRIES) {
+    const oldestKey = escalationMap.keys().next().value;
+    if (oldestKey !== undefined) escalationMap.delete(oldestKey);
   }
   escalationMap.set(sessionId, entry);
   return entry.count;
@@ -372,7 +396,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
   if (layer1.scope === 'OFF_TOPIC' || (!bypassOffTopicGate && detectInjectionSignals(rawInput))) {
     const offIntent = layer1.subIntent || 'unsafe_request';
     recordEscalation(sessionId);
-    negativeCache.set(textHash, Date.now());
+    setNegativeCache(textHash);
     await recordScopeRejectionMetric({
       rawInput,
       textHash,
@@ -535,7 +559,7 @@ async function processChatMessage({ message, history = [], sessionId = '', user 
       const rejLayer = isVetoRejected ? 'LAYER2_VETO' : 'LAYER2_LLM';
       recordEscalation(sessionId);
       if (!isVetoRejected && layer1.scope !== 'IN_SCOPE') {
-        negativeCache.set(textHash, Date.now());
+        setNegativeCache(textHash);
       }
       await recordScopeRejectionMetric({
         rawInput,

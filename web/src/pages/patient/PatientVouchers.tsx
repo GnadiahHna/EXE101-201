@@ -27,7 +27,9 @@ function formatDiscount(voucher: UserVoucher): string {
   if (voucher.type === "DISCOUNT") {
     return `${voucher.discountValue}%`;
   }
-  return `${voucher.discountValue}`;
+  const monetary =
+    voucher.discountValue >= 1000 ? voucher.discountValue : voucher.discountValue * 1000;
+  return `${monetary.toLocaleString("vi-VN")}đ`;
 }
 
 export default function PatientVouchers() {
@@ -111,14 +113,14 @@ export default function PatientVouchers() {
                         size="sm"
                         className="w-100 rounded-pill"
                         onClick={() =>
-                          navigate(
-                            `/appointment?voucherId=${voucher.voucherId}&voucherCode=${encodeURIComponent(
-                              voucher.voucherCode
-                            )}`
-                          )
+                          navigate('/ai-assistant', {
+                            state: {
+                              autoPrompt: `Tôi muốn đặt lịch khám và áp dụng mã voucher ${voucher.voucherCode}`,
+                            },
+                          })
                         }
                       >
-                        Dùng ngay khi đặt lịch
+                        Dùng ngay qua Trợ lý AI
                       </Button>
                     </div>
                   </Card.Body>

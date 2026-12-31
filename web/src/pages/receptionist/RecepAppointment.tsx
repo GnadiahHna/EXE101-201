@@ -549,9 +549,10 @@ export default function RecepAppointment() {
                   isPatientCheckedIn(p.checkedInAt),
                 ).length;
                 const canManualCheckin =
-                  viewItem.status === "CONFIRMED" ||
-                  viewItem.status === "CHECK_IN" ||
-                  viewItem.status === "IN_PROGRESS";
+                  viewItem.type !== "ONLINE" &&
+                  (viewItem.status === "CONFIRMED" ||
+                    viewItem.status === "CHECK_IN" ||
+                    viewItem.status === "IN_PROGRESS");
 
                 return (
                   <div className="col-12 mt-2 p-2 rounded bg-light border">
@@ -681,13 +682,7 @@ export default function RecepAppointment() {
               <Detail label="Bác sĩ">{viewItem.doctorName}</Detail>
               <Detail label="Chuyên khoa">{viewItem.specialtyName}</Detail>
               <Detail label="Hình thức">
-                {viewItem.type ? (
-                  <span className={`badge ${viewItem.type === "ONLINE" ? "bg-info" : "bg-secondary"}`}>
-                    {viewItem.type === "ONLINE" ? "Online" : "Offline"}
-                  </span>
-                ) : (
-                  "—"
-                )}
+                {viewItem.type === "ONLINE" ? "Dịch vụ đã ngừng" : "Tại phòng khám"}
               </Detail>
               <Detail label="Trạng thái">
                 <AppointmentStatus status={viewItem.status} withBadge={false} />
@@ -702,9 +697,9 @@ export default function RecepAppointment() {
           <Stack direction="horizontal" gap={2} className="ms-auto">
             {viewItem?.status === "PENDING_CONFIRM" && (
               <>
-                <Button onClick={() => handleConfirm(viewItem.id)}>
-                  Xác nhận
-                </Button>
+                  {viewItem.type !== "ONLINE" && (
+                    <Button onClick={() => handleConfirm(viewItem.id)}>Xác nhận</Button>
+                  )}
                 <Button
                   variant="outline-danger"
                   onClick={() => handleOpenCancelModal(viewItem.id)}
@@ -718,6 +713,7 @@ export default function RecepAppointment() {
               <>
                 <Button
                   variant="outline-secondary"
+                    disabled={viewItem.type === "ONLINE"}
                   onClick={() => handleOpenReschedule(viewItem.id)}
                 >
                   Đổi lịch (Reschedule)
@@ -730,6 +726,7 @@ export default function RecepAppointment() {
                 </Button>
                 <Button
                   variant="danger"
+                    disabled={viewItem.type === "ONLINE"}
                   onClick={() => handleMarkNoShow(viewItem.id)}
                 >
                   Vắng mặt (No-show)
@@ -741,6 +738,7 @@ export default function RecepAppointment() {
               <>
                 <Button
                   variant="danger"
+                    disabled={viewItem.type === "ONLINE"}
                   onClick={() => handleMarkNoShow(viewItem.id)}
                 >
                   Vắng mặt (No-show)
@@ -752,6 +750,7 @@ export default function RecepAppointment() {
               <>
                 <Button
                   variant="outline-secondary"
+                    disabled={viewItem.type === "ONLINE"}
                   onClick={() => handleOpenReschedule(viewItem.id)}
                 >
                   Đổi lịch (Reschedule)
@@ -769,6 +768,7 @@ export default function RecepAppointment() {
               <>
                 <Button
                   variant="primary"
+                    disabled={viewItem.type === "ONLINE"}
                   onClick={() => handleOpenReschedule(viewItem.id)}
                 >
                   Đổi lịch mới
@@ -780,6 +780,7 @@ export default function RecepAppointment() {
               <>
                 <Button
                   variant="primary"
+                    disabled={viewItem.type === "ONLINE"}
                   onClick={() => handleOpenReschedule(viewItem.id)}
                 >
                   Đổi lịch mới (Đặt lại)

@@ -5,10 +5,12 @@ const app = require('../src/app');
 const {
   User,
   PatientProfile,
+  DoctorShift,
   Appointment,
   Prescription,
   UserVoucher,
   Voucher,
+  Event,
   Feedback,
 } = require('../src/models');
 const { signAccessToken } = require('../src/utils/jwt');
@@ -44,10 +46,12 @@ describe('PHASE 3: Authorization (IDOR) & Public Data Leakage Security Suite', (
   let patientB;
   let doctorA;
   let doctorB;
+  let receptionist;
   let tokenPatientA;
   let tokenPatientB;
   let tokenDoctorA;
   let tokenDoctorB;
+  let tokenReceptionist;
 
   before(async () => {
     if (mongoose.connection.readyState === 0) {
@@ -97,10 +101,20 @@ describe('PHASE 3: Authorization (IDOR) & Public Data Leakage Security Suite', (
       emailVerified: true,
     });
 
+    receptionist = await User.create({
+      fullName: 'Lễ Tân IDOR',
+      email: 'receptionist@idor-test.com',
+      phoneNumber: '0905555555',
+      password: 'Password123!',
+      userType: 'Receptionist',
+      emailVerified: true,
+    });
+
     tokenPatientA = signAccessToken({ id: patientA.id, role: ROLES.PATIENT, tokenVersion: 0 });
     tokenPatientB = signAccessToken({ id: patientB.id, role: ROLES.PATIENT, tokenVersion: 0 });
     tokenDoctorA = signAccessToken({ id: doctorA.id, role: ROLES.DOCTOR, tokenVersion: 0 });
     tokenDoctorB = signAccessToken({ id: doctorB.id, role: ROLES.DOCTOR, tokenVersion: 0 });
+    tokenReceptionist = signAccessToken({ id: receptionist.id, role: ROLES.RECEPTIONIST, tokenVersion: 0 });
 
     server = app.listen(0);
     const port = server.address().port;
@@ -214,7 +228,7 @@ describe('PHASE 3: Authorization (IDOR) & Public Data Leakage Security Suite', (
     await Appointment.deleteOne({ id: apptA.id });
   });
 
-  it('5. Telehealth IDOR: Patient A cannot join online consultation of Patient B', async () => {
+  it('5. Removed consultation route denies patient access for other appointments', async () => {
     const apptB = await Appointment.create({
       appointmentNo: `APPT-TELE-${Date.now()}`,
       patientId: patientB.id,
@@ -228,7 +242,7 @@ describe('PHASE 3: Authorization (IDOR) & Public Data Leakage Security Suite', (
     });
 
     const joinRes = await apiRequest('POST', `/appointments/${apptB.id}/join-online`, { token: tokenPatientA });
-    assert.equal(joinRes.status, 404, 'Patient A joining Patient B online room must return 404');
+    assert.equal(joinRes.status, 403);
 
     await Appointment.deleteOne({ id: apptB.id });
   });
@@ -321,5 +335,228 @@ describe('PHASE 3: Authorization (IDOR) & Public Data Leakage Security Suite', (
       body: { email: { $ne: null }, password: 'Password123!' },
     });
     assert.equal(nosqlRes.status, 400, 'Object injected into email field must be rejected with 400');
+  });
+
+  it('10. H1 Cross-Doctor Shift Bookings IDOR: Doctor B cannot inspect Doctor A shift bookings', async () => {
+    const shiftA = await DoctorShift.create({
+      doctorId: doctorA.id,
+      date: '2026-12-15',
+      shift: 'MORNING',
+      startTime: '08:00',
+      endTime: '12:00',
+      status: 'ACTIVE',
+      slots: [{ id: 1, slotNumber: 1, startTime: '08:00', endTime: '08:30', status: 'BOOKED' }],
+    });
+
+    const ownRes = await apiRequest('GET', `/shifts/${shiftA.id}`, { token: tokenDoctorA });
+    assert.equal(ownRes.status, 200);
+
+    const crossRes = await apiRequest('GET', `/shifts/${shiftA.id}`, { token: tokenDoctorB });
+    assert.equal(crossRes.status, 403, 'Doctor B must be blocked from inspecting Doctor A shift bookings');
+    assert.equal(crossRes.body.error?.code, 'FORBIDDEN_SHIFT_ACCESS');
+
+    await DoctorShift.deleteOne({ id: shiftA.id });
+  });
+
+  it('11. H2 Patient Profile PHI IDOR: unrelated Doctor blocked (403); Receptionist gets non-clinical masked DTO', async () => {
+    const profileB = await PatientProfile.create({
+      ownerId: patientB.id,
+      fullName: 'Hồ Sơ Y Tế Bệnh Nhân B',
+      gender: 'Female',
+      phoneNumber: '0908887777',
+      dob: '1992-04-15',
+      allergies: ['Penicillin'],
+      medicalHistory: ['Hen suyễn'],
+      weightKg: 55,
+      heightCm: 162,
+      relationship: 'Bản thân',
+    });
+
+    // Unrelated Doctor B has no appointment with Patient B -> 403
+    const unrelatedDocRes = await apiRequest('GET', `/patients-info/${profileB.id}`, {
+      token: tokenDoctorB,
+    });
+    assert.equal(unrelatedDocRes.status, 403);
+
+    // Treating Doctor A with linked appointment -> 200 with clinical fields
+    const linkedAppt = await Appointment.create({
+      appointmentNo: `APPT-PROF-${Date.now()}`,
+      patientId: patientB.id,
+      doctorId: doctorA.id,
+      specialtyId: 1,
+      shiftId: 109,
+      appointmentDate: '2026-12-20',
+      appointmentTime: '09:00',
+      status: 'CONFIRMED',
+      type: 'OFFLINE',
+      patients: [{ id: profileB.id, fullName: profileB.fullName }],
+    });
+
+    const treatingDocRes = await apiRequest('GET', `/patients-info/${profileB.id}`, {
+      token: tokenDoctorA,
+    });
+    assert.equal(treatingDocRes.status, 200);
+    assert.deepEqual(treatingDocRes.body.data.allergies, ['Penicillin']);
+
+    const sibling = await PatientProfile.create({
+      ownerId: patientB.id, fullName: 'Người thân', gender: 'Male',
+      dob: '1994-01-01', phoneNumber: '0908765432', relationship: 'Khác',
+    });
+    const readAsDoctor = (id) => apiRequest('GET', `/patients-info/${id}`, { token: tokenDoctorA });
+    assert.equal((await readAsDoctor(sibling.id)).status, 403);
+    await PatientProfile.deleteOne({ id: sibling.id });
+    await Appointment.updateOne({ id: linkedAppt.id }, { $set: { status: 'CANCELLED' } });
+    assert.equal((await readAsDoctor(profileB.id)).status, 403);
+
+    // Receptionist gets masked non-clinical operational DTO only
+    const recepRes = await apiRequest('GET', `/patients-info/${profileB.id}`, {
+      token: tokenReceptionist,
+    });
+    assert.equal(recepRes.status, 200);
+    assert.equal(recepRes.body.data.allergies, undefined);
+    assert.equal(recepRes.body.data.medicalHistory, undefined);
+    assert.equal(recepRes.body.data.dob, undefined);
+    assert.equal(recepRes.body.data.phoneNumber, '09****777');
+
+    await Appointment.deleteOne({ id: linkedAppt.id });
+    await PatientProfile.deleteOne({ id: profileB.id });
+  });
+
+  it('12. H9 & H10: Receptionist blocked from clinical prescriptions, gets masked PII, and Patient cannot search doctors by phone/email', async () => {
+    const apptB = await Appointment.create({
+      appointmentNo: `APPT-RX-REC-${Date.now()}`,
+      patientId: patientB.id,
+      doctorId: doctorA.id,
+      specialtyId: 1,
+      shiftId: 110,
+      appointmentDate: '2026-12-21',
+      appointmentTime: '10:00',
+      status: 'COMPLETED',
+      type: 'OFFLINE',
+      patients: [{ id: 1, fullName: 'Bệnh Nhân B', phoneNumber: '0902222222', dob: '1990-01-01', allergies: ['Sulfa'] }],
+    });
+    const rx = await Prescription.create({
+      appointmentId: apptB.id,
+      medicineName: 'SecretMed 10mg',
+      dosage: '1 viên',
+      duration: '5 ngày',
+    });
+
+    // H9: Receptionist must NOT read clinical prescriptions
+    const recepRx = await apiRequest('GET', `/prescriptions/by-appointment/${apptB.id}`, {
+      token: tokenReceptionist,
+    });
+    assert.equal(recepRx.status, 403);
+
+    // H9: Receptionist operational schedule masks patient phone & strips allergies/dob
+    const schedRes = await apiRequest('GET', '/appointments/schedule?date=2026-12-21', {
+      token: tokenReceptionist,
+    });
+    assert.equal(schedRes.status, 200);
+    const schedAppt = schedRes.body.data.appointments.find((a) => a.id === apptB.id);
+    assert.ok(schedAppt);
+    assert.equal(schedAppt.patients[0].phoneNumber, '09****222');
+    assert.equal(schedAppt.patients[0].allergies, undefined);
+    assert.equal(schedAppt.patients[0].dob, undefined);
+
+    // H9: Receptionist bulk /admin/patients returns masked Patient PII
+    const recepPatients = await apiRequest('GET', '/admin/patients', { token: tokenReceptionist });
+    assert.equal(recepPatients.status, 200);
+    const patEntry = recepPatients.body.data.find((u) => u.id === patientB.id);
+    assert.ok(patEntry);
+    assert.equal(patEntry.email, 'p***@idor-test.com');
+    assert.equal(patEntry.phoneNumber, '09****222');
+
+    // H9: Receptionist /users/search cannot enumerate Doctors or Admins
+    const recepDocSearch = await apiRequest('GET', '/users/search?keyword=doctorA@idor-test.com', {
+      token: tokenReceptionist,
+    });
+    assert.equal(recepDocSearch.status, 200);
+    assert.equal(recepDocSearch.body.data.length, 0);
+
+    // H10: Authenticated Patient cannot search /admin/doctors by doctor's phone or email (PII oracle)
+    const oraclePhone = await apiRequest('GET', `/admin/doctors?search=${encodeURIComponent(doctorA.phoneNumber)}`, {
+      token: tokenPatientA,
+    });
+    assert.equal(oraclePhone.status, 200);
+    assert.equal(oraclePhone.body.data.length, 0, 'Authenticated patient must not match doctors via phone number');
+
+    const oracleEmail = await apiRequest('GET', `/admin/doctors?search=${encodeURIComponent(doctorA.email)}`, {
+      token: tokenPatientA,
+    });
+    assert.equal(oracleEmail.status, 200);
+    assert.equal(oracleEmail.body.data.length, 0, 'Authenticated patient must not match doctors via email');
+
+    // H10: Receptionist calling /admin/doctors receives public doctors (NOT Patients!)
+    const recepDocs = await apiRequest('GET', '/admin/doctors', { token: tokenReceptionist });
+    assert.equal(recepDocs.status, 200);
+    assert.ok(recepDocs.body.data.some((d) => d.id === doctorA.id));
+    assert.ok(!recepDocs.body.data.some((d) => d.id === patientA.id));
+    assert.equal(recepDocs.body.data[0].email, undefined);
+
+    await Prescription.deleteOne({ id: rx.id });
+    await Appointment.deleteOne({ id: apptB.id });
+  });
+
+  it('13. H11 Event-Exclusive Vouchers: hidden from /vouchers/public, blocked from free claim, GET /:id, and unowned booking', async () => {
+    const eventVoucher = await Voucher.create({
+      code: `VIP_EVENT_${Date.now()}`,
+      name: 'Voucher Tri Ân Sự Kiện Riêng',
+      discountValue: 50,
+      type: 'DISCOUNT',
+      enable: true,
+      expiryDate: new Date('2099-12-31T23:59:59Z'),
+    });
+    const linkedEvent = await Event.create({
+      title: 'Hội thảo Tim Mạch VIP',
+      description: 'Sự kiện nội bộ',
+      location: 'Hội trường A',
+      startDate: new Date('2099-06-01T08:00:00Z'),
+      endDate: new Date('2099-06-01T12:00:00Z'),
+      voucherId: eventVoucher.id,
+      enable: true,
+    });
+
+    // Hidden from /vouchers/public
+    const pubRes = await apiRequest('GET', '/vouchers/public');
+    assert.equal(pubRes.status, 200);
+    assert.equal(pubRes.body.data.some((v) => v.id === eventVoucher.id), false);
+
+    // Patient cannot inspect unowned event-exclusive voucher via GET /vouchers/:id
+    const inspectRes = await apiRequest('GET', `/vouchers/${eventVoucher.id}`, { token: tokenPatientA });
+    assert.equal(inspectRes.status, 404);
+
+    // Patient cannot self-claim event-exclusive voucher via POST /vouchers/:id/claim
+    const claimRes = await apiRequest('POST', `/vouchers/${eventVoucher.id}/claim`, { token: tokenPatientA });
+    assert.equal(claimRes.status, 403);
+    assert.equal(claimRes.body.error?.code, 'EVENT_EXCLUSIVE_VOUCHER');
+
+    // Patient cannot bypass ownership by passing event voucher code directly during booking
+    const voucherService = require('../src/services/voucher.service');
+    await assert.rejects(
+      () => voucherService.prepareBookingVouchers({ voucherCode: eventVoucher.code }, 200000, null, patientA.id),
+      (err) => err?.statusCode === 403 && err?.code === 'VOUCHER_NOT_OWNED',
+    );
+
+    // Once legitimately granted via Event attendance (UserVoucher exists), patient CAN inspect & preview it
+    const grantedUv = await UserVoucher.create({
+      userId: patientA.id,
+      voucherId: eventVoucher.id,
+      voucherCode: eventVoucher.code,
+      used: false,
+    });
+    const ownedInspect = await apiRequest('GET', `/vouchers/${eventVoucher.id}`, { token: tokenPatientA });
+    assert.equal(ownedInspect.status, 200);
+    const ownedPreview = await voucherService.prepareBookingVouchers(
+      { voucherCode: eventVoucher.code },
+      200000,
+      null,
+      patientA.id,
+    );
+    assert.equal(ownedPreview.fields.discountAmount, 100000);
+
+    await UserVoucher.deleteOne({ id: grantedUv.id });
+    await Event.deleteOne({ id: linkedEvent.id });
+    await Voucher.deleteOne({ id: eventVoucher.id });
   });
 });

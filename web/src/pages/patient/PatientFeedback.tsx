@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Form, Modal, Spinner } from "react-bootstrap";
+import { Link } from "react-router-dom";
 import {
   createFeedback,
   deleteFeedback,
@@ -262,10 +263,17 @@ export default function PatientFeedback() {
     <div className="patient-page feedback-container">
       {/* Header */}
       <header className="patient-header">
-        <h1>Đánh giá & Góp ý phòng khám</h1>
-        <p>
-          Ý kiến của bạn là động lực to lớn giúp chúng tôi nâng cao chất lượng dịch vụ chăm sóc sức khoẻ tốt hơn mỗi ngày.
-        </p>
+        <div className="d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <div>
+            <h1>Đánh giá &amp; Góp ý phòng khám</h1>
+            <p>
+              Ý kiến của bạn là động lực to lớn giúp chúng tôi nâng cao chất lượng dịch vụ chăm sóc sức khoẻ tốt hơn mỗi ngày.
+            </p>
+          </div>
+          <Link to="/ai-assistant" className="btn btn-outline-primary btn-sm fw-semibold">
+            ✨ Quay lại Trợ lý AI
+          </Link>
+        </div>
         {successMsg && (
           <Alert variant="success" className="mt-2" onClose={() => setSuccessMsg(null)} dismissible>
             {successMsg}

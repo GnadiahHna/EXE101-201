@@ -1,27 +1,28 @@
-/* Receptionist Dashboard Styles */
+/* Receptionist Dashboard Styles — Synced with Medical Blue & Dark Mode */
 
 .recep-dashboard {
-  padding: 1.5rem 0;
+  padding: 1rem 0 1.5rem;
 }
 
 .recep-dashboard__header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 2rem;
+  align-items: center;
+  margin-bottom: 1.75rem;
   flex-wrap: wrap;
   gap: 1.5rem;
 }
 
 .recep-dashboard__title {
+  font-family: var(--font-heading);
   font-size: 1.75rem;
   font-weight: 700;
-  color: #012047;
-  margin-bottom: 0.5rem;
+  color: var(--text, #0f172a);
+  margin-bottom: 0.35rem;
 }
 
 .recep-dashboard__subtitle {
-  color: #6b7a90;
+  color: var(--muted, #475569);
   font-size: 0.95rem;
   margin-bottom: 0;
 }
@@ -32,13 +33,13 @@
   justify-content: flex-end;
 }
 
-/* Total Users Circle Component */
+/* Total Patients Ring (Clinical Medical Blue -> Health Green) */
 .total-users-circle {
-  width: 180px;
-  height: 180px;
+  width: 164px;
+  height: 164px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #a78bfa 0%, #60a5fa 100%);
-  box-shadow: 0 10px 25px rgba(1, 32, 71, 0.1);
+  background: linear-gradient(135deg, var(--brand, #0077b6) 0%, var(--accent-health, #059669) 100%);
+  box-shadow: var(--shadow, 0 4px 16px rgba(0, 119, 182, 0.16));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -52,7 +53,7 @@
   position: absolute;
   inset: 4px;
   border-radius: 50%;
-  background: #ffffff;
+  background: var(--surface, #ffffff);
   z-index: 0;
 }
 
@@ -64,19 +65,21 @@
 }
 
 .total-users-circle__label {
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: #6b7a90;
-  margin-bottom: 0.5rem;
+  font-family: var(--font-heading);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted, #475569);
+  margin-bottom: 0.35rem;
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
 
 .total-users-circle__value {
+  font-family: var(--font-heading);
   font-size: 2rem;
   font-weight: 700;
-  color: #012047;
-  line-height: 1.2;
+  color: var(--brand-700, #004e7a);
+  line-height: 1.15;
 }
 
 .total-users-circle--loading {
@@ -88,25 +91,42 @@
 /* Management Card Component */
 .management-card {
   height: 100%;
-  border: 1px solid #e6e8ee;
-  border-radius: 16px;
-  background: #ffffff;
-  transition: all 0.3s ease;
+  border: 1px solid var(--border-subtle, #e2e8f0) !important;
+  border-radius: 16px !important;
+  background: var(--surface, #ffffff) !important;
+  transition:
+    transform var(--duration-base, 220ms) var(--ease-standard, ease),
+    border-color var(--duration-fast, 150ms) ease,
+    box-shadow var(--duration-base, 220ms) ease;
   text-decoration: none;
   color: inherit;
-  box-shadow: 0 2px 8px rgba(1, 32, 71, 0.05);
+  box-shadow: var(--shadow-sm, 0 1px 3px rgba(15, 23, 42, 0.06));
 }
 
 .management-card:hover {
-  border-color: #0e82fd;
-  box-shadow: 0 8px 24px rgba(14, 130, 253, 0.15);
+  border-color: var(--brand, #0077b6) !important;
+  box-shadow: var(--shadow-md, 0 10px 28px rgba(0, 119, 182, 0.14));
   transform: translateY(-2px);
   text-decoration: none;
   color: inherit;
 }
 
+.management-card:focus-visible {
+  outline: 3px solid rgba(0, 119, 182, 0.4);
+  outline-offset: 2px;
+}
+
+.management-card--alert {
+  border-color: rgba(217, 119, 6, 0.55) !important;
+}
+
+.management-card--alert:hover {
+  border-color: #d97706 !important;
+  box-shadow: 0 10px 24px rgba(217, 119, 6, 0.16);
+}
+
 .management-card__body {
-  padding: 1.5rem;
+  padding: 1.4rem !important;
   display: flex;
   gap: 1rem;
   align-items: flex-start;
@@ -116,16 +136,27 @@
   width: 48px;
   height: 48px;
   border-radius: 12px;
-  background: linear-gradient(135deg, #eef5ff 0%, #f0f9ff 100%);
+  background: var(--brand-50, #ebf6fc);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #0e82fd;
+  color: var(--brand, #0077b6);
   flex-shrink: 0;
+  transition: background var(--duration-fast, 150ms) ease, color var(--duration-fast, 150ms) ease;
 }
 
 .management-card:hover .management-card__icon {
-  background: linear-gradient(135deg, #0e82fd 0%, #06aed4 100%);
+  background: var(--brand, #0077b6);
+  color: #ffffff;
+}
+
+.management-card__icon--alert {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.management-card--alert:hover .management-card__icon--alert {
+  background: #d97706;
   color: #ffffff;
 }
 
@@ -135,26 +166,32 @@
 }
 
 .management-card__title {
-  font-size: 1.125rem;
-  font-weight: 600;
-  color: #012047;
-  margin-bottom: 0.5rem;
+  font-family: var(--font-heading);
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--text, #0f172a);
+  margin-bottom: 0.4rem;
 }
 
 .management-card__description {
   font-size: 0.875rem;
-  color: #6b7a90;
+  color: var(--muted, #475569);
   margin-bottom: 0.75rem;
   line-height: 1.5;
 }
 
 .management-card__count {
+  font-family: var(--font-heading);
   font-size: 0.875rem;
-  font-weight: 500;
-  color: #0e82fd;
+  font-weight: 600;
+  color: var(--brand-600, #00649a);
   display: flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+.management-card__count--alert {
+  color: #b45309;
 }
 
 /* Responsive */
@@ -170,8 +207,8 @@
   }
 
   .total-users-circle {
-    width: 150px;
-    height: 150px;
+    width: 144px;
+    height: 144px;
   }
 
   .total-users-circle__value {
@@ -181,7 +218,7 @@
 
 @media (max-width: 575.98px) {
   .recep-dashboard__title {
-    font-size: 1.5rem;
+    font-size: 1.45rem;
   }
 
   .total-users-circle {
@@ -190,20 +227,19 @@
   }
 
   .total-users-circle__value {
-    font-size: 1.5rem;
+    font-size: 1.45rem;
   }
 
   .total-users-circle__label {
-    font-size: 0.75rem;
+    font-size: 0.7rem;
   }
 
   .management-card__body {
-    padding: 1.25rem;
+    padding: 1.2rem !important;
   }
 
   .management-card__icon {
-    width: 40px;
-    height: 40px;
+    width: 42px;
+    height: 42px;
   }
 }
-

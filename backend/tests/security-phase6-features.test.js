@@ -19,10 +19,13 @@ const {
 const { APPOINTMENT_STATUSES } = require('../src/constants/enums');
 const { calculateNoShowRisk } = require('../src/utils/noShowRisk');
 const { checkDrugAllergies } = require('../src/utils/drugAllergyChecker');
-const { runReminderScan, generateReminderActionToken } = require('../src/jobs/appointmentReminder.job');
+const {
+  runReminderScan,
+  generateReminderActionToken,
+  verifyReminderActionToken,
+} = require('../src/jobs/appointmentReminder.job');
 const { runNoShowScan } = require('../src/jobs/noShow.job');
 const { addToWaitlist, processWaitlistForReleasedSlot } = require('../src/services/waitlist.service');
-const { defaultVideoProvider } = require('../src/services/videoProvider.service');
 
 test.describe('Phase 6: Advanced Clinic Features & Safety Suite', () => {
   let server;
@@ -140,9 +143,11 @@ test.describe('Phase 6: Advanced Clinic Features & Safety Suite', () => {
     const count24h = reloaded.remindersSent.filter((r) => r.type === 'T-24H').length;
     assert.equal(count24h, 1, 'T-24H reminder must remain strictly 1 without duplication');
 
-    // Test token signing
+    // Test token signing uses dedicated derived key (cannot be verified with raw auth jwtSecret)
     const token = generateReminderActionToken(appt, 'CONFIRM');
-    const decoded = jwt.verify(token, env.jwtSecret);
+    assert.throws(() => jwt.verify(token, env.jwtSecret));
+    const decoded = verifyReminderActionToken(token);
+    assert.equal(decoded.typ, 'reminder_action');
     assert.equal(decoded.appointmentId, appt.id);
     assert.equal(decoded.action, 'CONFIRM');
   });
@@ -215,40 +220,13 @@ test.describe('Phase 6: Advanced Clinic Features & Safety Suite', () => {
     assert.ok(notif, 'Patient should receive notification about held waitlist slot');
   });
 
-  test.test('4. Video consultation: Access verification & Jitsi HMAC room name', async () => {
-    const meetingCode = 'TESTMEETING123';
-    const room1 = defaultVideoProvider.generateRoomName(meetingCode);
-    const room2 = defaultVideoProvider.generateRoomName(meetingCode);
-    assert.equal(room1, room2, 'HMAC room name must be deterministic');
-    assert.ok(room1.startsWith('NanoClinic_'));
-
-    // Test API endpoint rejecting unauthorized caller
-    const videoApptNo = `VIDEO_${Date.now()}`;
-    const appt = await Appointment.create({
-      appointmentNo: videoApptNo,
-      patientId: testPatient.id,
-      doctorId: testDoctor.id,
-      specialtyId: 1,
-      shiftId: 101,
-      appointmentDate: '2026-11-12',
-      appointmentTime: '10:00',
-      type: 'ONLINE',
-      status: APPOINTMENT_STATUSES.CONFIRMED,
-      meeting: { code: meetingCode },
-    });
-
-    const resNoToken = await apiRequest('GET', `/api/appointments/${appt.id}/video-room`, {
-      headers: { Authorization: `Bearer ${patientToken}` },
-    });
-    assert.equal(resNoToken.status, 401, 'Should reject when joinToken is missing');
-
-    const joinSecret = env.joinTokenSecret || 'ci_test_join_token_secret_min_32_chars_12345';
-    const validJoinToken = jwt.sign({ appointmentId: appt.id }, joinSecret);
-    const resValid = await apiRequest('GET', `/api/appointments/${appt.id}/video-room?joinToken=${validJoinToken}`, {
-      headers: { Authorization: `Bearer ${patientToken}` },
-    });
-    assert.equal(resValid.status, 200);
-    assert.equal(resValid.body.data.roomName, room1);
+  test.test('4. Retired video routes are not mounted', async () => {
+    // Unmatched patient routes reach the doctor router guard. A doctor should get a plain 404.
+    const headers = { Authorization: `Bearer ${doctorToken}` };
+    const room = await apiRequest('GET', '/api/appointments/1/video-room', { headers });
+    const join = await apiRequest('POST', '/api/appointments/1/join-online', { headers });
+    assert.equal(room.status, 404);
+    assert.equal(join.status, 404);
   });
 
   test.test('5. Prescription Allergy Safety: Rejects cross-reactive drug without override', () => {
@@ -259,5 +237,39 @@ test.describe('Phase 6: Advanced Clinic Features & Safety Suite', () => {
     assert.equal(warnings.length, 1);
     assert.equal(warnings[0].allergyGroup, 'Penicillin');
     assert.ok(warnings[0].message.includes('Penicillin'));
+  });
+
+  test.test('6. M5/L1/L2 Security Hardening: Waitlist validation/caps, Notification limit clamp & Trace-Id sanitization', async () => {
+    const headers = { Authorization: `Bearer ${patientToken}` };
+
+    // M5: Reject NoSQL object injection & invalid date formats / oversized range on POST /api/waitlist
+    const badObj = await apiRequest('POST', '/api/waitlist', {
+      headers,
+      body: { dateFrom: { $ne: null }, dateTo: '2026-12-10' },
+    });
+    assert.equal(badObj.status, 400);
+
+    const badRange = await apiRequest('POST', '/api/waitlist', {
+      headers,
+      body: { dateFrom: '2026-01-01', dateTo: '2026-12-31' },
+    });
+    assert.equal(badRange.status, 400);
+    assert.equal(badRange.body.error?.code, 'WAITLIST_RANGE_EXCEEDED');
+
+    // L1: Negative or zero limit on GET /api/notifications is clamped safely to [1, 50]
+    const negNotif = await apiRequest('GET', '/api/notifications?limit=-5', { headers });
+    assert.equal(negNotif.status, 200);
+    assert.ok(Array.isArray(negNotif.body.data.notifications));
+
+    const badNotifId = await apiRequest('PATCH', '/api/notifications/not-a-number/read', { headers });
+    assert.equal(badNotifId.status, 400);
+
+    // L2: Unsafe / injection x-trace-id header is replaced by clean server-generated traceId
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      headers: { 'x-trace-id': 'bad trace id with spaces <script>alert(1)</script>' },
+    });
+    const returnedTraceId = res.headers.get('x-trace-id') || '';
+    assert.match(returnedTraceId, /^req-\d+-[a-f0-9]+$/);
+    assert.equal(returnedTraceId.includes('<script>'), false);
   });
 });

@@ -398,6 +398,13 @@ describe('Signed Per-Patient Check-in QR (Unit + Integration + Concurrency)', ()
     });
     assert.equal(onlineScanRes.status, 409);
     assert.equal(onlineScanRes.body.error.code, 'ONLINE_APPOINTMENT_NO_QR');
+
+    const manual = await apiRequest('PUT', `/appointments/checkin/${onlineAppt.id}`, {
+      token: receptionist1Token,
+      body: { patientIndex: 0, verificationType: 'ID_CARD' },
+    });
+    assert.equal(manual.status, 409);
+    assert.equal(manual.body.error.code, 'IN_PERSON_ONLY');
   });
 
   it('Scan API: checks in per-patient sequentially, transitions once, keeps 1 AuditLog without token, and handles idempotency', async () => {

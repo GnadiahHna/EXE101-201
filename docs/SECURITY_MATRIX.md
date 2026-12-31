@@ -10,7 +10,7 @@ Mục đích: Định nghĩa chi tiết quy tắc kiểm soát truy cập (Acces
 
 1. **Numeric ID Protection**: Hệ thống sử dụng ID số tuần tự tăng dần (`autoIncrement`), do đó mọi truy vấn theo ID số bắt buộc phải đi kèm điều kiện sở hữu (`ownerId === user.id` hoặc `patientId === user.id` hoặc `doctorId === user.id`) trực tiếp trong query database.
 2. **Timing-Safe / Enumeration Protection**: Khi người dùng A cố tình truy cập tài nguyên của người dùng B:
-   - Các API nhạy cảm (Đơn thuốc, Hồ sơ người thân, Lịch hẹn cá nhân, Tham gia phòng khám online, Voucher cá nhân) trả về `404 Not Found` (hoặc `403 Forbidden` tuỳ theo ngữ cảnh vai trò) với thông điệp chung nhằm tránh kẻ tấn công dò quét sự tồn tại của ID số.
+   - Các API nhạy cảm (Đơn thuốc, Hồ sơ người thân, Lịch hẹn cá nhân, Voucher cá nhân) trả về `404 Not Found` (hoặc `403 Forbidden` tuỳ theo ngữ cảnh vai trò) với thông điệp chung nhằm tránh kẻ tấn công dò quét sự tồn tại của ID số.
 3. **Role Scoping & Principle of Least Privilege**:
    - `Patient`: Chỉ có quyền đọc/ghi tài nguyên thuộc quyền sở hữu của chính mình hoặc hồ sơ người thân phụ thuộc (`ownerId`).
    - `Doctor`: Chỉ có quyền xem lịch hẹn, ca trực và kê đơn cho các ca khám được phân công (`doctorId === user.id`).
@@ -23,12 +23,11 @@ Mục đích: Định nghĩa chi tiết quy tắc kiểm soát truy cập (Acces
 
 | Endpoint | Method | Vai trò được phép | Quy tắc sở hữu (Ownership Rule) | Kịch bản kiểm thử âm (Negative Test Case) | Mã phản hồi |
 | :--- | :---: | :--- | :--- | :--- | :---: |
-| `/api/patients-info/:id` | `GET` | `Patient`, `Admin`, `Receptionist` | Nếu là `Patient`: bắt buộc `profile.ownerId === user.id` | Patient A dùng token của mình xem hồ sơ ID của Patient B | **`403 Forbidden`** |
+| `/api/patients-info/:id` | `GET` | `Patient`, `Admin`, `Receptionist`, `Doctor` | Bệnh nhân phải sở hữu hồ sơ. Bác sĩ phải có lịch đã xác nhận, đang tiếp nhận, đang khám hoặc đã hoàn thành khớp cả `patientId` và `patients.id`. | Patient A dùng token của mình xem hồ sơ ID của Patient B | **`403 Forbidden`** |
 | `/api/patients-info/update/:id` | `PUT` | `Patient` | Bắt buộc `profile.ownerId === user.id` | Patient A sửa họ tên/SĐT trong hồ sơ của Patient B | **`403 Forbidden`** |
 | `/api/patients-info/delete/:id` | `DELETE` | `Patient` | Bắt buộc `profile.ownerId === user.id` | Patient A yêu cầu xóa hồ sơ của Patient B | **`403 Forbidden`** |
 | `/api/appointments/:id` | `GET` | `Patient` | Bắt buộc `appointment.patientId === user.id` | Patient A đọc chi tiết lịch hẹn ID của Patient B | **`404 Not Found`** |
 | `/api/appointments/cancel/:id` | `PUT` | `Patient` | Bắt buộc `appointment.patientId === user.id` | Patient A hủy lịch khám của Patient B | **`403 Forbidden`** |
-| `/api/appointments/:id/join-online` | `POST` | `Patient` | Bắt buộc `appointment.patientId === user.id` & `type === 'ONLINE'` | Patient A lấy link/token phòng khám online của Patient B | **`404 Not Found`** |
 | `/api/prescriptions/by-appointment/:appointmentId` | `GET` | `Patient`, `Doctor` | Bệnh nhân: `patientId === user.id` hoặc bệnh nhân trong `patients[]` thuộc `PatientProfile` của mình. Bác sĩ: `doctorId === user.id` | Patient A xem đơn thuốc gắn với lịch hẹn của Patient B; Bác sĩ A xem đơn thuốc lịch phân công cho Bác sĩ B | **`404 Not Found`** (Patient) / **`404 Not Found`** (Doctor) |
 | `/api/prescriptions/create/:appointmentId` | `POST` | `Doctor` | Bác sĩ chỉ tạo đơn cho lịch khám của chính mình (`doctorId === user.id`) và trạng thái đang `IN_PROGRESS` | Bác sĩ A tạo đơn thuốc cho ca khám của Bác sĩ B | **`404 Not Found`** |
 | `/api/prescriptions/update/:appointmentId` | `PUT` | `Doctor` | Bác sĩ chỉ cập nhật đơn thuốc của chính mình (`doctorId === user.id`) | Bác sĩ A sửa đơn thuốc cho ca khám của Bác sĩ B | **`404 Not Found`** |
@@ -69,7 +68,7 @@ File kiểm thử tự động: `backend/tests/security-phase3-idor.test.js`
 - Test 2: Bệnh nhân A không thể xem chi tiết hoặc hủy lịch hẹn của Bệnh nhân B (`Appointment`).
 - Test 3: Bệnh nhân A không thể xem đơn thuốc của Bệnh nhân B (`Prescription`).
 - Test 4: Bác sĩ A không thể xem hoặc sửa đơn thuốc của lịch khám do Bác sĩ B phụ trách.
-- Test 5: Bệnh nhân A không thể tham gia phòng khám online (`join-online`) của Bệnh nhân B.
+- Test 5 kiểm tra bệnh nhân không thể dùng đường dẫn phòng khám đã ngừng cho lịch của người khác.
 - Test 6: Bệnh nhân A không thể sử dụng (`redeem`) voucher thuộc về Bệnh nhân B.
 - Test 7: Bệnh nhân A không thể sửa hoặc xóa feedback đánh giá của Bệnh nhân B.
 - Test 8: Public API bác sĩ (`/api/doctors/:id`, `/api/doctors/search`, `/api/doctors/by-specialty/:id`) tuyệt đối không trả về `email` hoặc `phoneNumber`.

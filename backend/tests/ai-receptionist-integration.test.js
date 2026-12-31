@@ -840,7 +840,7 @@ describe('AI Receptionist 24/7 Integration Tests (Mocked Gemini Tool Calling)', 
       slotIds: [1],
       appointmentDate: '2026-12-03',
       appointmentTime: '09:30',
-      type: 'ONLINE',
+      type: 'OFFLINE',
       paymentStatus: 'SUCCESS',
       status: APPOINTMENT_STATUSES.CONFIRMED,
     });

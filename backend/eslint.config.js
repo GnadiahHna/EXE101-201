@@ -23,6 +23,17 @@ module.exports = [
     }
   },
   {
+    files: ['**/*.mjs'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+        ...globals.es2021
+      }
+    }
+  },
+  {
     files: ['tests/**/*.js'],
     languageOptions: {
       globals: {

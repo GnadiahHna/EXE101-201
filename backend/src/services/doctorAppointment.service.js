@@ -1,4 +1,5 @@
 const { Appointment, DoctorShift, Prescription, User } = require('../models');
+const { requireInPerson } = require('./appointmentMode');
 const ApiError = require('../utils/ApiError');
 const { appointmentStateService } = require('./appointmentState.service');
 const { clock } = require('./clock.service');
@@ -100,6 +101,7 @@ const startAppointment = async (doctor, appointmentId) => {
   const id = idOf(appointmentId);
   const current = await getOwned(doctor, id).lean();
   if (!current) throw new ApiError(404, 'Appointment not found');
+  requireInPerson(current.type);
   if (current.status === 'IN_PROGRESS') return serialize(current, doctor.fullName);
   if (current.status !== 'CHECKED_IN') throw new ApiError(409, 'Only a checked-in appointment can be started');
 

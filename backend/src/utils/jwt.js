@@ -73,6 +73,15 @@ function getRefreshTokenCookieOptions() {
   };
 }
 
+function getRefreshTokenClearCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: env.isProduction,
+    sameSite: 'Lax',
+    path: '/api/auth',
+  };
+}
+
 module.exports = {
   signAccessToken,
   verifyAccessToken,
@@ -80,4 +89,5 @@ module.exports = {
   hashToken,
   issueRefreshToken,
   getRefreshTokenCookieOptions,
+  getRefreshTokenClearCookieOptions,
 };

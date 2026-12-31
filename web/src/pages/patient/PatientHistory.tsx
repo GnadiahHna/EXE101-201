@@ -23,7 +23,7 @@ const HISTORY_STATUS_META: Partial<
     title: "Đã hoàn thành",
     description: "Tổng hợp các lịch hẹn đã khám xong.",
     tone: "green",
-    badge: "Completed",
+    badge: "Đã hoàn thành",
     defaultReason: "Khám đã hoàn thành",
   },
 };
@@ -150,7 +150,7 @@ export default function PatientHistory() {
       <div className="patient-page">
         <header className="patient-header">
           <h1>Lịch sử khám</h1>
-          <p>Tra cứu các lịch hẹn đã hoàn thành hoặc đã hủy.</p>
+          <p>Tra cứu các lịch hẹn đã hoàn thành và đơn thuốc của bạn.</p>
           {error && !loading && (
             <Alert variant="danger" className="mt-3" onClose={() => setError(null)} dismissible>
               {error}
@@ -170,7 +170,7 @@ export default function PatientHistory() {
             <div className="patient-card">
               <div className="patient-placeholder">
                 <strong>Chưa có lịch sử khám.</strong>
-                Các lịch hẹn đã hoàn thành hoặc hủy sẽ hiển thị tại đây.
+                Các lịch hẹn đã hoàn thành sẽ hiển thị tại đây.
               </div>
             </div>
           ) : (

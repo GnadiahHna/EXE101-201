@@ -95,7 +95,7 @@ export default function UpcomingEvents() {
 
   const handleRegister = async (eventId: number) => {
     if (!isAuthenticated) {
-      navigate("/login");
+      navigate("/login?returnUrl=%2F");
       return;
     }
     if (!canRegister) return;
@@ -106,7 +106,7 @@ export default function UpcomingEvents() {
       await registerEvent(eventId);
       const updatedRegistered = await fetchRegisteredEventIds();
       setRegisteredIds(updatedRegistered);
-      setSuccessMessage("Bạn đã đăng ký sự kiện thành công! Vui lòng kiểm tra thông tin trong mục Sự kiện của tôi.");
+      setSuccessMessage("Bạn đã đăng ký sự kiện thành công! Bạn có thể kiểm tra lại danh sách sự kiện đã đăng ký trong tab Trợ lý AI.");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Không thể đăng ký sự kiện.";
       setError(message);

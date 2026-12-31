@@ -16,7 +16,7 @@ const getAllVouchers = async (_req, res) => {
 };
 
 const getVoucherById = async (req, res) => {
-  const voucher = await voucherService.getVoucherById(req.params.id);
+  const voucher = await voucherService.getVoucherById(req.params.id, req.user);
   return sendSuccess(res, { data: voucher });
 };
 
@@ -63,13 +63,13 @@ const claimVoucher = async (req, res) => {
   });
 };
 
-const getAllUserVouchers = async (_req, res) => {
-  const allUserVouchers = await voucherService.getAllUserVouchers();
+const getAllUserVouchers = async (req, res) => {
+  const allUserVouchers = await voucherService.getAllUserVouchers(req.user, req);
   return sendSuccess(res, { data: allUserVouchers });
 };
 
 const getVoucherOwners = async (req, res) => {
-  const owners = await voucherService.getVoucherOwners(req.params.voucherId);
+  const owners = await voucherService.getVoucherOwners(req.params.voucherId, req.user, req);
   return sendSuccess(res, { data: owners });
 };
 

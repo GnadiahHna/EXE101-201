@@ -44,7 +44,13 @@ export default function Appointment() {
     const previous = previousStep.current;
     previousStep.current = { url: stepParam, state: state.step };
     const value = Number(stepParam || 1);
-    const urlStep = value === 2 || value === 3 || value === 4 ? value : 1;
+    // An old video draft is discarded on load. Its URL may still point at confirmation.
+    const saved = currentSelection.current;
+    const linkedDoctor = positiveId(doctorIdParam);
+    let urlStep: typeof state.step = value === 2 || value === 3 || value === 4 ? value : 1;
+    if (!saved.doctorId && !linkedDoctor) urlStep = 1;
+    else if (urlStep > 2 && (!saved.shiftId || (linkedDoctor && linkedDoctor !== saved.doctorId))) urlStep = 2;
+    else if (urlStep === 4 && !saved.patientSelections.length) urlStep = 3;
 
     if (!previous || previous.url !== stepParam) {
       if (state.step !== urlStep) dispatch({ type: "SET_STEP", step: urlStep });
@@ -58,7 +64,7 @@ export default function Appointment() {
       next.set("step", String(state.step));
       setSp(next, { replace: true });
     }
-  }, [stepParam, state.step, sp, setSp, dispatch]);
+  }, [stepParam, state.step, doctorIdParam, sp, setSp, dispatch]);
 
   // Prefill only when the selection in the URL changes, not when a step changes.
   useEffect(() => {
@@ -208,25 +214,26 @@ export default function Appointment() {
         </div>
       </div>
 
-      {state.selectedVoucher && (
+      {state.selectedVouchers.map((voucher) => (
         <Alert
+          key={voucher.type}
           variant="info"
           className="d-flex justify-content-between align-items-center mb-3 rounded-4 border-0 shadow-sm"
         >
           <div>
             <strong>Đang áp dụng mã ưu đãi:</strong>{" "}
-            <span className="badge bg-primary me-2">{state.selectedVoucher.code}</span>
-            <span>{state.selectedVoucher.name || "Voucher ưu đãi"}</span>
+            <span className="badge bg-primary me-2">{voucher.code}</span>
+            <span>{voucher.name || "Voucher ưu đãi"}</span>
           </div>
           <button
             type="button"
             className="btn btn-sm btn-outline-secondary rounded-pill"
-            onClick={() => dispatch({ type: "SET_VOUCHER", value: null })}
+            onClick={() => dispatch({ type: "SET_VOUCHER", value: null, kind: voucher.type })}
           >
             Bỏ chọn
           </button>
         </Alert>
-      )}
+      ))}
       {doctorError && <Alert variant="danger">{doctorError}</Alert>}
       {loadingDoctor ? (
         <div className="d-flex align-items-center gap-2 py-4" role="status">

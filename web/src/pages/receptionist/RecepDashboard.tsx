@@ -1,12 +1,48 @@
 import { useEffect, useState } from "react";
-import { Card, Col, Row, Spinner, Modal, Table, Form, InputGroup, Badge } from "react-bootstrap";
+import { Card, Col, Row, Spinner, Modal, Table, Form, InputGroup, Badge, Toast, ToastContainer } from "react-bootstrap";
 import { Link } from "react-router-dom";
+import { CalendarCheck, CalendarClock, ShieldAlert, Sparkles, Ticket, Users, X } from "lucide-react";
 import { fetchAllShiftsByDate } from "../../api/shift";
 import { fetchAllByDate, toISODateInput } from "../../api/appointment";
 import { fetchReceptionEvents } from "../../api/receptionist";
 import { fetchVouchers } from "../../api/voucher";
-import { fetchAdminPatients, fetchAllUsersIncludingDisabled, fetchDisabledUsers, unbanUser, type AdminUser } from "../../api/admin";
+import {
+  fetchAdminPatients,
+  fetchAllUsersIncludingDisabled,
+  fetchDisabledUsers,
+  unbanUser,
+  unlockUserBooking,
+  type AdminUser,
+} from "../../api/admin";
 import "../../styles/recep-dashboard.css";
+
+function isBookingLockActive(user: AdminUser): boolean {
+  if (!user.isBookingLocked) return false;
+  if (!user.bookingLockedUntil) return true;
+  const untilMs = new Date(user.bookingLockedUntil).getTime();
+  return Number.isNaN(untilMs) ? true : untilMs > Date.now();
+}
+
+function formatUnlockTimeVi(iso?: string | null): string {
+  if (!iso) return "sau 24 giờ";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "sau 24 giờ";
+  return dt.toLocaleString("vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour12: false,
+  });
+}
+
+function isPatientAccount(u: AdminUser): boolean {
+  if (u.userType || u.role) {
+    return (u.userType || u.role) === "Patient";
+  }
+  return !u.degree && !u.description && !u.experience;
+}
 
 // Component hiển thị Total Patients ở góc phải trên
 function TotalPatientsCircle({ count }: { count: number }) {
@@ -14,7 +50,7 @@ function TotalPatientsCircle({ count }: { count: number }) {
     <div className="total-users-circle">
       <div className="total-users-circle__content">
         <div className="total-users-circle__label">Tổng bệnh nhân</div>
-        <div className="total-users-circle__value">{count.toLocaleString()}</div>
+        <div className="total-users-circle__value tabular-nums">{count.toLocaleString("vi-VN")}</div>
       </div>
     </div>
   );
@@ -30,6 +66,7 @@ function ManagementCard({
   count,
   loading,
   countLabel = "items",
+  highlightAlert = false,
 }: {
   title: string;
   description: string;
@@ -39,10 +76,13 @@ function ManagementCard({
   count?: number;
   loading?: boolean;
   countLabel?: string;
+  highlightAlert?: boolean;
 }) {
   const cardContent = (
-    <Card.Body>
-      <div className="management-card__icon">{icon}</div>
+    <Card.Body className="management-card__body">
+      <div className={`management-card__icon ${highlightAlert ? "management-card__icon--alert" : ""}`}>
+        {icon}
+      </div>
       <div className="management-card__content">
         <h5 className="management-card__title">{title}</h5>
         <p className="management-card__description">{description}</p>
@@ -51,67 +91,50 @@ function ManagementCard({
             <Spinner animation="border" size="sm" />
           </div>
         ) : count !== undefined ? (
-          <div className="management-card__count">
-            {count.toLocaleString()} {countLabel}
+          <div className={`management-card__count tabular-nums ${highlightAlert ? "management-card__count--alert" : ""}`}>
+            {count.toLocaleString("vi-VN")} {countLabel}
           </div>
         ) : null}
       </div>
     </Card.Body>
   );
 
+  const cardClass = `management-card ${highlightAlert ? "management-card--alert" : ""}`;
+
   if (onClick) {
     return (
-      <Card className="management-card" style={{ cursor: "pointer" }} onClick={onClick}>
+      <Card
+        className={cardClass}
+        style={{ cursor: "pointer" }}
+        onClick={onClick}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onClick();
+          }
+        }}
+      >
         {cardContent}
       </Card>
     );
   }
 
   return (
-    <Card className="management-card" as={Link} to={link || "#"}>
+    <Card className={cardClass} as={Link} to={link || "#"}>
       {cardContent}
     </Card>
   );
 }
 
-// Icons
-const IconShift = (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M19 4h-1V2h-2v2H8V2H6v2H5a2 2 0 00-2 2v12a2 2 0 002 2h14a2 2 0 002-2V6a2 2 0 00-2-2zm0 14H5V9h14v9z" fill="currentColor"/>
-    <path d="M7 11h5v5H7z" fill="currentColor"/>
-  </svg>
-);
-
-const IconUsers = (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" fill="currentColor"/>
-  </svg>
-);
-
-const IconAppointment = (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M19 4h-1V2h-2v2H8V2H6v2H5a2 2 0 00-2 2v12a2 2 0 002 2h14a2 2 0 002-2V6a2 2 0 00-2-2zm0 14H5V9h14v9z" fill="currentColor"/>
-    <path d="M7 11h2v2H7v-2zm4 0h2v2h-2v-2zm4 0h2v2h-2v-2z" fill="currentColor"/>
-  </svg>
-);
-
-const IconEvent = (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M17 12h-5v5h5v-5zM16 1v2M8 1v2m-5 4h18M3 5h18a2 2 0 012 2v12a2 2 0 01-2 2H3a2 2 0 01-2-2V7a2 2 0 012-2z" stroke="currentColor" strokeWidth="2" fill="none"/>
-  </svg>
-);
-
-const IconVoucher = (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M21 5h-8l-1-1h-2l-1 1H3v6h1a2 2 0 010 4H3v6h16l1 1h2l1-1h2v-6h-1a2 2 0 010-4h1V5z" fill="currentColor"/>
-  </svg>
-);
-
-const IconLocked = (
-  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6zm9 14H6V10h12v10z" fill="currentColor"/>
-  </svg>
-);
+// Icons (Lucide SVG, uniform strokeWidth)
+const IconShift = <CalendarClock size={24} strokeWidth={1.85} aria-hidden="true" />;
+const IconUsers = <Users size={24} strokeWidth={1.85} aria-hidden="true" />;
+const IconAppointment = <CalendarCheck size={24} strokeWidth={1.85} aria-hidden="true" />;
+const IconEvent = <Sparkles size={24} strokeWidth={1.85} aria-hidden="true" />;
+const IconVoucher = <Ticket size={24} strokeWidth={1.85} aria-hidden="true" />;
+const IconLocked = <ShieldAlert size={24} strokeWidth={1.85} aria-hidden="true" />;
 
 type PatientWithStatus = AdminUser & {
   isEnabled?: boolean;
@@ -141,9 +164,15 @@ export default function RecepDashboard() {
   const [searchTermDisabled, setSearchTermDisabled] = useState("");
   const [unbanningUserId, setUnbanningUserId] = useState<number | null>(null);
 
-  // Modal state for confirm unban
+  // Modal state for confirm unban / unlock booking
   const [showUnbanConfirmModal, setShowUnbanConfirmModal] = useState(false);
   const [patientToUnban, setPatientToUnban] = useState<AdminUser | null>(null);
+  const [unlockReason, setUnlockReason] = useState("");
+  const [toast, setToast] = useState<{
+    show: boolean;
+    msg: string;
+    variant: "success" | "danger";
+  }>({ show: false, msg: "", variant: "success" });
 
   // Load total patients
   useEffect(() => {
@@ -228,9 +257,9 @@ export default function RecepDashboard() {
         const vouchers = vouchersResult.status === 'fulfilled' ? vouchersResult.value : [];
         const allDisabled = disabledResult.status === 'fulfilled' ? disabledResult.value : [];
 
-        // Filter disabled patients
-        const disabledPatientsList = Array.isArray(allDisabled) 
-          ? allDisabled.filter(u => !u.degree && !u.description && !u.experience)
+        // Filter disabled or booking-locked patients
+        const disabledPatientsList = Array.isArray(allDisabled)
+          ? allDisabled.filter(isPatientAccount)
           : [];
         
         setDisabledPatients(disabledPatientsList);
@@ -354,11 +383,7 @@ export default function RecepDashboard() {
       console.log("✓ Loaded disabled users:", allDisabled.length);
       
       // Filter to get only patients (not doctors/receptionists)
-      const disabledPatientsList = allDisabled.filter(u => 
-        !u.degree && 
-        !u.description && 
-        !u.experience
-      );
+      const disabledPatientsList = allDisabled.filter(isPatientAccount);
       
       console.log("✓ Filtered disabled patients:", disabledPatientsList.length);
       setDisabledPatients(disabledPatientsList);
@@ -380,58 +405,95 @@ export default function RecepDashboard() {
     );
   });
 
-  // Handle click unban button - show confirm modal
+  // Handle click unban / unlock button - show confirm modal
   const handleClickUnban = (patient: AdminUser) => {
     setPatientToUnban(patient);
+    setUnlockReason("");
     setShowUnbanConfirmModal(true);
   };
 
-  // Handle confirm unban
+  // Handle confirm unban / unlock booking
   const handleConfirmUnban = async () => {
     if (!patientToUnban) return;
 
     const patientId = patientToUnban.id;
+    const isBookingOnlyLock = patientToUnban.isEnabled !== false && isBookingLockActive(patientToUnban);
+    const trimmedReason = unlockReason.trim() || undefined;
     setShowUnbanConfirmModal(false);
     setUnbanningUserId(patientId);
-    
+
     try {
-      // Unban (activate) - POST /admin/activate/{id}
-      await unbanUser(patientId);
-      console.log("✓ Patient unbanned successfully");
-      
-      // Reload disabled patients list
+      if (isBookingOnlyLock) {
+        await unlockUserBooking(patientId, trimmedReason);
+      } else {
+        await unbanUser(patientId, trimmedReason);
+      }
+
+      // Reload locked patients & update patients modal list if open
       setLoadingDisabledList(true);
       try {
         const allDisabled = await fetchDisabledUsers();
-        const disabledPatientsList = allDisabled.filter(u => 
-          !u.degree && 
-          !u.description && 
-          !u.experience
-        );
-        setDisabledPatients(disabledPatientsList);
-        
-        // Update total patients count
+        setDisabledPatients(allDisabled.filter(isPatientAccount));
+
         const activePatients = await fetchAdminPatients().catch(() => []);
         setTotalPatients(activePatients.length);
+        setPatients((prev) =>
+          prev.map((p) =>
+            p.id === patientId
+              ? {
+                  ...p,
+                  isEnabled: true,
+                  isBookingLocked: false,
+                  bookingLockedAt: null,
+                  bookingLockedUntil: null,
+                  bookingLockedReason: null,
+                }
+              : p,
+          ),
+        );
       } catch (reloadErr) {
-        console.error("Failed to reload disabled patients:", reloadErr);
-        // Remove from local state
-        setDisabledPatients(prev => prev.filter(p => p.id !== patientId));
+        console.error("Failed to reload locked patients:", reloadErr);
+        setDisabledPatients((prev) => prev.filter((p) => p.id !== patientId));
       } finally {
         setLoadingDisabledList(false);
       }
+
+      setToast({
+        show: true,
+        msg: isBookingOnlyLock
+          ? `Đã mở khóa quyền đặt lịch cho "${patientToUnban.fullName}" thành công.`
+          : `Đã mở khóa tài khoản "${patientToUnban.fullName}" thành công.`,
+        variant: "success",
+      });
     } catch (err) {
-      console.error("✗ Failed to unban patient:", err);
+      console.error("✗ Failed to unlock patient:", err);
       const errorMessage = err instanceof Error ? err.message : "Không thể thực hiện thao tác";
-      alert(`Lỗi: ${errorMessage}\n\nVui lòng kiểm tra quyền truy cập hoặc thử lại sau.`);
+      setToast({
+        show: true,
+        msg: `Lỗi: ${errorMessage}`,
+        variant: "danger",
+      });
     } finally {
       setUnbanningUserId(null);
       setPatientToUnban(null);
+      setUnlockReason("");
     }
   };
 
   return (
     <div className="recep-dashboard">
+      <ToastContainer position="top-end" className="p-3" style={{ zIndex: 1100 }}>
+        <Toast
+          show={toast.show}
+          bg={toast.variant}
+          onClose={() => setToast((prev) => ({ ...prev, show: false }))}
+          delay={4000}
+          autohide
+        >
+          <Toast.Body className="text-white fw-semibold">{toast.msg}</Toast.Body>
+        </Toast>
+      </ToastContainer>
+
       {/* Header với Total Users Circle */}
       <div className="recep-dashboard__header">
         <div>
@@ -514,12 +576,13 @@ export default function RecepDashboard() {
         <Col md={6} lg={4}>
           <ManagementCard
             title="Danh sách tài khoản bị khóa"
-            description="Xem và mở khóa các tài khoản bệnh nhân đã bị khóa"
+            description="Xem và mở khóa tài khoản hoặc quyền đặt lịch (24h) của bệnh nhân"
             icon={IconLocked}
             onClick={handleOpenDisabledModal}
             count={disabledPatients.length}
             loading={loadingStats}
             countLabel="tài khoản bị khóa"
+            highlightAlert={disabledPatients.length > 0}
           />
         </Col>
       </Row>
@@ -548,12 +611,14 @@ export default function RecepDashboard() {
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
               {searchTerm && (
-                <InputGroup.Text
-                  style={{ cursor: "pointer" }}
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary d-inline-flex align-items-center"
                   onClick={() => setSearchTerm("")}
+                  aria-label="Xóa từ khóa tìm kiếm"
                 >
-                  ✕
-                </InputGroup.Text>
+                  <X size={15} strokeWidth={2} aria-hidden="true" />
+                </button>
               )}
             </InputGroup>
           </Form.Group>
@@ -577,31 +642,58 @@ export default function RecepDashboard() {
                     <th>Họ và tên</th>
                     <th>Email</th>
                     <th>Số điện thoại</th>
-                    <th>Giới tính</th>
+                    <th>Trạng thái</th>
+                    <th style={{ width: "130px" }}>Hành động</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredPatients.map((patient) => (
-                    <tr key={patient.id}>
-                      <td>
-                        <Badge bg="secondary">#{patient.id}</Badge>
-                      </td>
-                      <td>
-                        <strong>{patient.fullName || "—"}</strong>
-                      </td>
-                      <td>{patient.email || "—"}</td>
-                      <td>{patient.phoneNumber || "—"}</td>
-                      <td>
-                        {patient.gender ? (
-                          <span style={{ color: "#0066cc", fontWeight: 500 }}>
-                            {patient.gender === "Male" ? "Nam" : patient.gender === "Female" ? "Nữ" : "Khác"}
-                          </span>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredPatients.map((patient) => {
+                    const bookingLocked = isBookingLockActive(patient);
+                    const disabled = patient.isEnabled === false;
+                    return (
+                      <tr key={patient.id}>
+                        <td>
+                          <Badge bg="secondary">#{patient.id}</Badge>
+                        </td>
+                        <td>
+                          <strong>{patient.fullName || "—"}</strong>
+                        </td>
+                        <td>{patient.email || "—"}</td>
+                        <td>{patient.phoneNumber || "—"}</td>
+                        <td>
+                          {disabled ? (
+                            <Badge bg="danger">Khóa tài khoản</Badge>
+                          ) : bookingLocked ? (
+                            <div>
+                              <Badge bg="warning" text="dark">Khóa đặt lịch</Badge>
+                              <div className="text-muted small" style={{ fontSize: "11.5px" }}>
+                                Tự mở: {formatUnlockTimeVi(patient.bookingLockedUntil)}
+                              </div>
+                            </div>
+                          ) : (
+                            <Badge bg="success">Hoạt động</Badge>
+                          )}
+                        </td>
+                        <td>
+                          {disabled || bookingLocked ? (
+                            unbanningUserId === patient.id ? (
+                              <Spinner animation="border" size="sm" />
+                            ) : (
+                              <button
+                                className="btn btn-sm btn-success"
+                                onClick={() => handleClickUnban(patient)}
+                                disabled={unbanningUserId !== null}
+                              >
+                                {disabled ? "Mở khóa TK" : "Mở đặt lịch"}
+                              </button>
+                            )
+                          ) : (
+                            <span className="text-muted small">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </Table>
             </div>
@@ -655,12 +747,14 @@ export default function RecepDashboard() {
                 onChange={(e) => setSearchTermDisabled(e.target.value)}
               />
               {searchTermDisabled && (
-                <InputGroup.Text
-                  style={{ cursor: "pointer" }}
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary d-inline-flex align-items-center"
                   onClick={() => setSearchTermDisabled("")}
+                  aria-label="Xóa từ khóa tìm kiếm"
                 >
-                  ✕
-                </InputGroup.Text>
+                  <X size={15} strokeWidth={2} aria-hidden="true" />
+                </button>
               )}
             </InputGroup>
           </Form.Group>
@@ -682,47 +776,67 @@ export default function RecepDashboard() {
                   <tr>
                     <th style={{ width: "50px" }}>ID</th>
                     <th>Họ và tên</th>
-                    <th>Email</th>
-                    <th>Số điện thoại</th>
-                    <th>Giới tính</th>
-                    <th style={{ width: "120px" }}>Hành động</th>
+                    <th>Email / SĐT</th>
+                    <th>Loại khóa &amp; Thời hạn</th>
+                    <th style={{ width: "135px" }}>Hành động</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredDisabledPatients.map((patient) => (
-                    <tr key={patient.id}>
-                      <td>
-                        <Badge bg="secondary">#{patient.id}</Badge>
-                      </td>
-                      <td>
-                        <strong>{patient.fullName || "—"}</strong>
-                      </td>
-                      <td>{patient.email || "—"}</td>
-                      <td>{patient.phoneNumber || "—"}</td>
-                      <td>
-                        {patient.gender ? (
-                          <span style={{ color: "#0066cc", fontWeight: 500 }}>
-                            {patient.gender === "Male" ? "Nam" : patient.gender === "Female" ? "Nữ" : "Khác"}
-                          </span>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td>
-                        {unbanningUserId === patient.id ? (
-                          <Spinner animation="border" size="sm" />
-                        ) : (
-                          <button
-                            className="btn btn-sm btn-success"
-                            onClick={() => handleClickUnban(patient)}
-                            disabled={unbanningUserId !== null}
-                          >
-                            Mở khóa
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredDisabledPatients.map((patient) => {
+                    const disabled = patient.isEnabled === false;
+                    const bookingLocked = isBookingLockActive(patient);
+                    return (
+                      <tr key={patient.id}>
+                        <td>
+                          <Badge bg="secondary">#{patient.id}</Badge>
+                        </td>
+                        <td>
+                          <strong>{patient.fullName || "—"}</strong>
+                        </td>
+                        <td>
+                          <div>{patient.email || "—"}</div>
+                          {patient.phoneNumber && (
+                            <div className="text-muted small">{patient.phoneNumber}</div>
+                          )}
+                        </td>
+                        <td>
+                          {disabled && (
+                            <div className="mb-1">
+                              <Badge bg="danger">Khóa tài khoản (đăng nhập)</Badge>
+                            </div>
+                          )}
+                          {bookingLocked && (
+                            <div>
+                              <Badge bg="warning" text="dark">
+                                Khóa đặt lịch (24h)
+                              </Badge>
+                              <div className="text-muted small mt-1" style={{ fontSize: "12px" }}>
+                                Tự mở: <strong>{formatUnlockTimeVi(patient.bookingLockedUntil)}</strong>
+                              </div>
+                              {patient.bookingLockedReason && (
+                                <div className="text-muted small" style={{ fontSize: "11.5px" }}>
+                                  {patient.bookingLockedReason}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {unbanningUserId === patient.id ? (
+                            <Spinner animation="border" size="sm" />
+                          ) : (
+                            <button
+                              className="btn btn-sm btn-success"
+                              onClick={() => handleClickUnban(patient)}
+                              disabled={unbanningUserId !== null}
+                            >
+                              {disabled ? "Mở khóa TK" : "Mở đặt lịch"}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </Table>
             </div>
@@ -762,13 +876,19 @@ export default function RecepDashboard() {
         centered
       >
         <Modal.Header closeButton>
-          <Modal.Title>Xác nhận Mở khóa Tài khoản</Modal.Title>
+          <Modal.Title>
+            {patientToUnban && patientToUnban.isEnabled !== false && isBookingLockActive(patientToUnban)
+              ? "Xác nhận Mở khóa Quyền đặt lịch"
+              : "Xác nhận Mở khóa Tài khoản"}
+          </Modal.Title>
         </Modal.Header>
         <Modal.Body>
           {patientToUnban && (
             <div>
               <p className="mb-3">
-                Bạn có chắc chắn muốn mở khóa tài khoản bệnh nhân này?
+                {patientToUnban.isEnabled !== false && isBookingLockActive(patientToUnban)
+                  ? "Bạn có chắc chắn muốn mở khóa quyền đặt lịch khám mới sớm cho bệnh nhân này?"
+                  : "Bạn có chắc chắn muốn mở khóa tài khoản bệnh nhân này?"}
               </p>
               <div className="border rounded p-3 bg-light">
                 <div className="mb-2">
@@ -783,18 +903,34 @@ export default function RecepDashboard() {
                 <div className="mb-2">
                   <strong>Số điện thoại:</strong> {patientToUnban.phoneNumber || "—"}
                 </div>
-                {patientToUnban.gender && (
-                  <div>
-                    <strong>Giới tính:</strong>{" "}
-                    <span style={{ color: "#0066cc", fontWeight: 500 }}>
-                      {patientToUnban.gender === "Male" ? "Nam" : patientToUnban.gender === "Female" ? "Nữ" : "Khác"}
+                {isBookingLockActive(patientToUnban) && (
+                  <div className="mb-0">
+                    <strong>Mốc tự mở khóa:</strong>{" "}
+                    <span className="text-danger fw-semibold">
+                      {formatUnlockTimeVi(patientToUnban.bookingLockedUntil)}
                     </span>
+                    {patientToUnban.bookingLockedReason && (
+                      <div className="small text-muted mt-1">{patientToUnban.bookingLockedReason}</div>
+                    )}
                   </div>
                 )}
               </div>
+              <Form.Group className="mt-3">
+                <Form.Label className="small fw-semibold">Lý do mở khóa (tùy chọn)</Form.Label>
+                <Form.Control
+                  size="sm"
+                  type="text"
+                  placeholder="VD: Bệnh nhân gọi hotline 1900 6868 xác nhận hủy nhầm..."
+                  value={unlockReason}
+                  onChange={(e) => setUnlockReason(e.target.value)}
+                />
+              </Form.Group>
               <div className="alert alert-warning mt-3 mb-0">
                 <small>
-                  <strong>Lưu ý:</strong> Sau khi mở khóa, tài khoản này sẽ có thể đăng nhập và sử dụng hệ thống bình thường.
+                  <strong>Lưu ý:</strong>{" "}
+                  {patientToUnban.isEnabled !== false && isBookingLockActive(patientToUnban)
+                    ? "Sau khi mở khóa, bệnh nhân có thể đặt lịch khám mới lại ngay lập tức (không cần chờ hết 24 giờ) và sẽ nhận được thông báo xác nhận."
+                    : "Sau khi mở khóa, tài khoản này sẽ có thể đăng nhập và đặt lịch bình thường."}
                 </small>
               </div>
             </div>

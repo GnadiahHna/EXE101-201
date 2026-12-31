@@ -178,6 +178,20 @@ class FeedbackService {
       }
 
       docDoctorId = appointment.doctorId || null;
+    } else {
+      // Bound unlinked general clinic feedback per patient to prevent review-spam abuse
+      const activeGeneralCount = await Feedback.countDocuments({
+        userId,
+        appointmentId: null,
+        deletedAt: null,
+      });
+      if (activeGeneralCount >= 3) {
+        throw new ApiError(
+          429,
+          'Bạn đã đạt giới hạn tối đa 3 đánh giá chung đang hiển thị. Vui lòng cập nhật đánh giá cũ hoặc gắn với lịch khám đã hoàn thành.',
+          'GENERAL_FEEDBACK_LIMIT_REACHED',
+        );
+      }
     }
 
     const initialStatus = numApptId ? FEEDBACK_STATUSES.PENDING : FEEDBACK_STATUSES.APPROVED;
@@ -318,8 +332,12 @@ class FeedbackService {
       feedback.isAnonymous = Boolean(payload.isAnonymous);
     }
 
-    // Nếu sửa bản PUBLISHED thì tự động quay về PENDING
-    if (feedback.status === FEEDBACK_STATUSES.PUBLISHED) {
+    // M6: Editing either PUBLISHED or APPROVED feedback by a non-Admin returns it to PENDING for re-moderation
+    if (
+      !isAdmin &&
+      (feedback.status === FEEDBACK_STATUSES.PUBLISHED ||
+        feedback.status === FEEDBACK_STATUSES.APPROVED)
+    ) {
       feedback.status = FEEDBACK_STATUSES.PENDING;
     }
 

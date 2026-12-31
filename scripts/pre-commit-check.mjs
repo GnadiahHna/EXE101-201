@@ -44,9 +44,9 @@ for (const file of staged) {
     errors.push(`[FORBIDDEN KEY] Staging private key or certificate files is forbidden: "${file}".`);
   }
 
-  // 3. Check SQL dump outside docs/
-  if (SQL_DUMP.test(file) && !file.startsWith('docs/')) {
-    errors.push(`[FORBIDDEN SQL] SQL dump files are only permitted inside docs/: "${file}".`);
+  // 3. Forbid SQL/database dump files anywhere in the repository
+  if (SQL_DUMP.test(file) || /\.dump$/i.test(file)) {
+    errors.push(`[FORBIDDEN DUMP] Committing SQL/database dump files is forbidden: "${file}".`);
   }
 
   // 4. Check file size > 5MB

@@ -181,7 +181,7 @@ describe('UC-PAT-10 & UC-SYS-03: VNPay Payment & Cleanup Job', () => {
       slotIds: [101],
       appointmentDate: '2026-11-05',
       appointmentTime: '08:30',
-      type: 'ONLINE',
+      type: 'OFFLINE',
       status: APPOINTMENT_STATUSES.PENDING_PAYMENT,
       patients: [{ fullName: 'Patient A' }],
     });
@@ -281,7 +281,7 @@ describe('UC-PAT-10 & UC-SYS-03: VNPay Payment & Cleanup Job', () => {
       slotIds: [104],
       appointmentDate: '2026-11-05',
       appointmentTime: '10:00',
-      type: 'ONLINE',
+      type: 'OFFLINE',
       status: APPOINTMENT_STATUSES.PENDING_PAYMENT,
       patients: [{ fullName: 'Patient B' }],
     });
@@ -356,7 +356,7 @@ describe('UC-PAT-10 & UC-SYS-03: VNPay Payment & Cleanup Job', () => {
     assert.equal(unchangedTxn.status, PAYMENT_STATUSES.PENDING);
   });
 
-  it('7. Callback IPN Thành công: Chuyển đúng state ONLINE sang CONFIRMED, ghi nhận outbox và audit', async () => {
+  it('7. Late IPN for a retired visit is recorded for review without confirming it', async () => {
     const appt = await Appointment.create({
       appointmentNo: 'ONL10007',
       patientId: patient1.id,
@@ -393,12 +393,13 @@ describe('UC-PAT-10 & UC-SYS-03: VNPay Payment & Cleanup Job', () => {
     assert.equal(res.status, 200);
     assert.equal(res.body.RspCode, '00');
 
-    // Kiểm tra state của lịch hẹn ONLINE -> CONFIRMED
     const updatedAppt = await Appointment.findOne({ id: appt.id });
-    assert.equal(updatedAppt.status, APPOINTMENT_STATUSES.CONFIRMED);
+    assert.equal(updatedAppt.status, APPOINTMENT_STATUSES.PENDING_PAYMENT);
+    assert.equal(updatedAppt.refundRequired, true);
 
     // Kiểm tra Transaction status
     const updatedTxn = await PaymentTransaction.findOne({ id: txn.id });
+    assert.equal(updatedTxn.needsReconcile, true);
     assert.equal(updatedTxn.status, PAYMENT_STATUSES.SUCCESS);
     assert.equal(updatedTxn.bankCode, 'NCB');
 
@@ -708,7 +709,7 @@ describe('UC-PAT-10 & UC-SYS-03: VNPay Payment & Cleanup Job', () => {
       slotIds: [114],
       appointmentDate: '2026-11-05',
       appointmentTime: '18:00',
-      type: 'ONLINE',
+      type: 'OFFLINE',
       status: APPOINTMENT_STATUSES.PENDING_PAYMENT,
     });
 
@@ -738,6 +739,6 @@ describe('UC-PAT-10 & UC-SYS-03: VNPay Payment & Cleanup Job', () => {
     assert.equal(res.body.data.status, PAYMENT_STATUSES.SUCCESS);
 
     const updatedAppt = await Appointment.findOne({ id: appt.id });
-    assert.equal(updatedAppt.status, APPOINTMENT_STATUSES.CONFIRMED);
+    assert.equal(updatedAppt.status, APPOINTMENT_STATUSES.PENDING_CONFIRMATION);
   });
 });

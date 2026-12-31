@@ -88,11 +88,8 @@ function buildAuditDiff(beforeObj, afterObj, trackedFields = null) {
 
 function extractClientIp(req) {
   if (!req) return null;
-  const forwarded = req.headers?.['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip || null;
+  // Rely strictly on Express req.ip (respects TRUST_PROXY config) instead of raw spoofable X-Forwarded-For
+  return req.ip || req.socket?.remoteAddress || null;
 }
 
 /**

@@ -1,9 +1,17 @@
 const { Router } = require('express');
 const patientAppointmentController = require('../controllers/patientAppointment.controller');
 const { authenticate, authorize } = require('../middlewares/auth.middleware');
+const { createRateLimiter } = require('../middlewares/rateLimiter.middleware');
 const { ROLES } = require('../constants/enums');
 
 const router = Router();
+
+const sendConfirmationLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  message: 'Bạn đã gửi yêu cầu gửi lại email xác nhận quá nhiều lần. Vui lòng thử lại sau 15 phút.',
+  keyGenerator: (req) => `send-confirm:${req.user?.id || req.ip}`,
+});
 
 router.post(
   '/create',
@@ -16,6 +24,7 @@ router.post(
   '/send-confirmation',
   authenticate,
   authorize(ROLES.PATIENT),
+  sendConfirmationLimiter,
   patientAppointmentController.sendConfirmationEmail,
 );
 
@@ -23,6 +32,7 @@ router.post(
   '/:appointmentNo/send-confirmation',
   authenticate,
   authorize(ROLES.PATIENT),
+  sendConfirmationLimiter,
   patientAppointmentController.sendConfirmationEmail,
 );
 
@@ -49,6 +59,13 @@ router.put(
     }
     return patientAppointmentController.cancelAppointment(req, res, next);
   },
+);
+
+router.post(
+  '/:id/apply-voucher',
+  authenticate,
+  authorize(ROLES.PATIENT),
+  patientAppointmentController.applyVoucher,
 );
 
 const RESERVED_APPOINTMENT_SUBPATHS = new Set([

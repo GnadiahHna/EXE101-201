@@ -3,6 +3,7 @@ import { Badge } from "react-bootstrap";
 /** ==== Public API (reuse across pages) ==== */
 export type UiStatus =
   | "PENDING_CONFIRM"
+  | "PENDING_PAYMENT"
   | "CONFIRMED"
   | "CHECK_IN"
   | "IN_PROGRESS"
@@ -14,6 +15,7 @@ export type UiStatus =
 
 export const STATUS_OPTIONS: UiStatus[] = [
   "PENDING_CONFIRM",
+  "PENDING_PAYMENT",
   "CONFIRMED",
   "CHECK_IN",
   "IN_PROGRESS",
@@ -28,6 +30,7 @@ export const STATUS_OPTIONS: UiStatus[] = [
 export function normStatus(s?: string): UiStatus {
   const up = (s || "").toUpperCase().trim();
   if (["PENDING_CONFIRM", "PENDING_CONFIRMATION"].includes(up)) return "PENDING_CONFIRM";
+  if (["PENDING_PAYMENT"].includes(up)) return "PENDING_PAYMENT";
   if (["CHECK_IN", "CHECKED_IN"].includes(up)) return "CHECK_IN";
   if (["RESCHEDULED", "RESHEDULED"].includes(up)) return "RESCHEDULED";
   if (["EXPIRED"].includes(up)) return "EXPIRED";
@@ -40,6 +43,7 @@ export function normStatus(s?: string): UiStatus {
 export function toBackendStatus(uiStatus: UiStatus): string {
   const mapping: Record<UiStatus, string> = {
     PENDING_CONFIRM: "PENDING_CONFIRMATION",
+    PENDING_PAYMENT: "PENDING_PAYMENT",
     CONFIRMED: "CONFIRMED",
     CHECK_IN: "CHECKED_IN",
     IN_PROGRESS: "IN_PROGRESS",
@@ -54,6 +58,7 @@ export function toBackendStatus(uiStatus: UiStatus): string {
 
 export const statusLabel: Record<UiStatus, string> = {
   PENDING_CONFIRM: "Chờ xác nhận",
+  PENDING_PAYMENT: "Chờ thanh toán",
   CONFIRMED: "Đã xác nhận",
   CHECK_IN: "Đã có mặt",
   IN_PROGRESS: "Đang khám",
@@ -72,6 +77,7 @@ export const statusTone: Record<UiStatus, Tone> = {
   IN_PROGRESS: "teal",
   CANCELLED: "red",
   PENDING_CONFIRM: "blue",
+  PENDING_PAYMENT: "blue",
   RESCHEDULED: "gray",
   EXPIRED: "gray",
   NO_SHOW: "red",

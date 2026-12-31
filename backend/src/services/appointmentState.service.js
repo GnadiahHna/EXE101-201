@@ -25,7 +25,6 @@ const VALID_TRANSITIONS = Object.freeze({
   ]),
   [APPOINTMENT_STATUSES.CONFIRMED]: Object.freeze([
     APPOINTMENT_STATUSES.CHECKED_IN,
-    APPOINTMENT_STATUSES.COMPLETED,
     APPOINTMENT_STATUSES.CANCELLED,
     APPOINTMENT_STATUSES.RESCHEDULED,
     APPOINTMENT_STATUSES.EXPIRED,
@@ -100,7 +99,7 @@ class AppointmentStateService {
    * @param {string[]} fromStatuses - Array of acceptable current statuses
    * @param {string} toStatus - Desired target status
    * @param {object} actor - Principal executing the transition ({ userId, role, email })
-   * @param {object} [extraFields={}] - Optional metadata (reason, meetingUrl, notes, etc.)
+   * @param {object} [extraFields={}] - Optional metadata (reason, notes, etc.)
    * @param {object} [options={}] - Options e.g. { session, skipAudit, skipOutbox }
    * @returns {Promise<{ appointment: object, changed: boolean, idempotent: boolean }>}
    */
@@ -123,7 +122,7 @@ class AppointmentStateService {
       appointmentIdOrParams &&
       typeof appointmentIdOrParams === 'object' &&
       !Array.isArray(appointmentIdOrParams) &&
-      appointmentIdOrParams.appointmentId !== undefined
+      ('appointmentId' in appointmentIdOrParams || 'toStatus' in appointmentIdOrParams)
     ) {
       appointmentId = appointmentIdOrParams.appointmentId;
       actualFromStatuses = appointmentIdOrParams.fromStatuses || appointmentIdOrParams.fromStatus;
@@ -241,6 +240,12 @@ class AppointmentStateService {
       _id: existing._id,
       status: existing.status,
     };
+
+    if (toStatus === APPOINTMENT_STATUSES.NO_SHOW) {
+      conditionalFilter.checkedIn = { $ne: true };
+      conditionalFilter.checkedInAt = null;
+      conditionalFilter['patients.checkedInAt'] = { $not: { $type: 'date' } };
+    }
 
     const updated = await Appointment.findOneAndUpdate(
       conditionalFilter,

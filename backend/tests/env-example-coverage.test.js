@@ -125,7 +125,6 @@ describe('backend/.env.example coverage and secret hygiene', () => {
       'VNP_HASH_SECRET',
       'SMTP_PASS',
       'ADMIN_BOOTSTRAP_SECRET',
-      'JOIN_TOKEN_SECRET',
       'SEED_DEFAULT_PASSWORD',
     ];
 

@@ -91,4 +91,12 @@ knowledgeEntrySchema.plugin(baseSchemaPlugin, {
 const KnowledgeEntry = mongoose.model('KnowledgeEntry', knowledgeEntrySchema, 'knowledge_entries');
 KnowledgeEntry.buildKnowledgeSearchText = buildKnowledgeSearchText;
 
+// Old installations may still contain the original video, payment and booking FAQs.
+// Leave them visible to administrators for review, but stop serving their instructions.
+KnowledgeEntry.patientFilter = () => ({
+  isActive: true,
+  requiresApproval: { $ne: true },
+  answer: { $not: /lịch khám Online đã được xác nhận|đối với (?:lịch )?khám Online/i },
+});
+
 module.exports = KnowledgeEntry;

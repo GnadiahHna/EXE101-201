@@ -481,11 +481,20 @@ const adjustShift = async (actor, shiftId, payload, req) => {
 /**
  * Detailed shift inspection including slots & linked appointments.
  */
-const getShiftDetailWithBookings = async (shiftId) => {
+const getShiftDetailWithBookings = async (shiftId, actor = null) => {
   const id = parsePositiveInt(shiftId, 'shiftId');
   const shift = await DoctorShift.findOne({ id }).lean();
   if (!shift) {
     throw new ApiError(404, `Không tìm thấy ca trực với ID #${id}`);
+  }
+
+  const actorRole = actor?.userType || actor?.role;
+  if (actorRole === ROLES.DOCTOR && Number(shift.doctorId) !== Number(actor.id)) {
+    throw new ApiError(
+      403,
+      'Bạn không có quyền xem chi tiết ca trực của bác sĩ khác',
+      'FORBIDDEN_SHIFT_ACCESS',
+    );
   }
 
   const [doctor, appointments] = await Promise.all([

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
-import { Link, useNavigate, useSearchParams, useOutletContext } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams, useOutletContext } from 'react-router-dom';
 import { loginApi } from '../../api/auth';
+import { base as apiBase } from '../../api/http';
 import { getErrorMessage } from '../../utils/error';
 import '../../styles/login.css';
 import { useToast } from '../../components/common/ToastProvider';
@@ -26,6 +27,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [failedOnce, setFailedOnce] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
   const { showSuccess } = useToast();
   const { login } = useAuth();
@@ -127,19 +129,24 @@ export default function Login() {
       const role = (res?.user?.userType || res?.user?.userType?.[0] || "").toString();
 
       showSuccess('Đăng nhập thành công!');
-      const rawReturnUrl = searchParams.get('returnUrl');
+      const stateFrom = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from;
+      const fromUrl = stateFrom?.pathname
+        ? `${stateFrom.pathname}${stateFrom.search || ''}${stateFrom.hash || ''}`
+        : null;
+      const rawReturnUrl = searchParams.get('returnUrl') || fromUrl;
       const isSafeInternalReturn =
-        rawReturnUrl &&
-        rawReturnUrl.startsWith('/') &&
-        !rawReturnUrl.startsWith('//') &&
-        !rawReturnUrl.startsWith('/\\');
+        Boolean(rawReturnUrl) &&
+        rawReturnUrl!.startsWith('/') &&
+        !rawReturnUrl!.startsWith('//') &&
+        !rawReturnUrl!.startsWith('/\\') &&
+        !rawReturnUrl!.startsWith('/login');
 
       if (isSafeInternalReturn) {
-        navigate(rawReturnUrl, { replace: true });
+        navigate(rawReturnUrl!, { replace: true });
       } else if (role === "Admin") {
         navigate("/admin/dashboard", { replace: true });
       } else if (role === "Patient") {
-        navigate("/patient/profile", { replace: true });
+        navigate("/ai-assistant", { replace: true });
       } else if (role === "Doctor") {
         navigate("/doctor/dashboard", { replace: true });
       } else if (role === "Receptionist") {
@@ -155,9 +162,7 @@ export default function Login() {
     }
   }
 
-  const authBase = (import.meta.env.VITE_API_URL
-      ? String(import.meta.env.VITE_API_URL).replace(/\/(?:api)(?:\/v1)?\/?$/, '')
-      : 'http://localhost:8080');
+  const authBase = apiBase.replace(/\/api(?:\/v1)?\/?$/, '');
 
   return (
     <div className={`lamp-room ${isOn ? 'on' : ''}`} id="room">
@@ -233,7 +238,7 @@ export default function Login() {
 
           <div className="login-heading">
             <h2>Đăng nhập</h2>
-            <p>Nhập thông tin để truy cập tài khoản ClinicBooking</p>
+            <p>Nhập thông tin để truy cập tài khoản Nano Clinic</p>
           </div>
 
           <form onSubmit={onSubmit} className="lamp-form">

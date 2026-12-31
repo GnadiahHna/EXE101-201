@@ -48,7 +48,7 @@ test.describe('ClinicBooking core flows (E2E)', () => {
     );
 
     await loginViaLampForm(page, 'patient.demo01@example.com', '123456');
-    await expect(page).toHaveURL(/\/patient\/profile/);
+    await expect(page).toHaveURL(/\/ai-assistant/);
 
     await page.goto('/patient/appointments');
     const res = await appointmentsResponsePromise;

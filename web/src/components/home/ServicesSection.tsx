@@ -52,7 +52,11 @@ export default function ServicesSection() {
                     </ListGroup.Item>
                   ))}
                 </ListGroup>
-                <NavLink to="/appointment" className="services-explore-link">
+                <NavLink
+                  to="/ai-assistant"
+                  state={{ autoPrompt: 'Tư vấn dịch vụ khám và đặt lịch' }}
+                  className="services-explore-link"
+                >
                   <span>Đặt khám theo dịch vụ</span>
                   <span className="link-arrow">→</span>
                 </NavLink>
@@ -67,7 +71,13 @@ export default function ServicesSection() {
                     <Card.Body className="p-4">
                       <h4 className="specialty-title mb-2">{specialty.title}</h4>
                       <p className="specialty-desc mb-3">{specialty.description}</p>
-                      <NavLink to="/appointment" className="specialty-action-link">
+                      <NavLink
+                        to="/ai-assistant"
+                        state={{
+                          autoPrompt: `Cho tôi xem bác sĩ và lịch trống chuyên khoa ${specialty.title}`,
+                        }}
+                        className="specialty-action-link"
+                      >
                         <span>Đặt lịch chuyên khoa này</span>
                         <span className="link-arrow">→</span>
                       </NavLink>

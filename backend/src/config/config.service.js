@@ -176,6 +176,27 @@ class ConfigService {
     return this.getNumber('OUTBOX_MAX_RETRIES', 5);
   }
 
+  // --- Email / SMTP ---
+  get smtpHost() {
+    return this.getString('SMTP_HOST', '');
+  }
+
+  get smtpPort() {
+    return this.getNumber('SMTP_PORT', 587);
+  }
+
+  get smtpUser() {
+    return this.getString('SMTP_USER', '');
+  }
+
+  get smtpPass() {
+    return this.getString('SMTP_PASS', '');
+  }
+
+  get smtpFrom() {
+    return this.getString('SMTP_FROM', '');
+  }
+
   // --- Uploads & File Management ---
   get uploadsDir() {
     return this.getString('UPLOADS_DIR', path.join(__dirname, '../../uploads'));
@@ -223,30 +244,9 @@ class ConfigService {
     return this.getNumber('RECEPTION_SEARCH_RATE_PER_MIN', 30);
   }
 
-  // --- Online Consultation (UC-PAT-09 / UC-PAT-10) ---
-  get joinEarlyMinutes() {
-    return this.getNumber('JOIN_EARLY_MINUTES', 15);
-  }
-
-  get joinLateGraceMinutes() {
-    return this.getNumber('JOIN_LATE_GRACE_MINUTES', 15);
-  }
-
-  get onlineRequirePaymentBeforeJoin() {
-    return this.getBoolean('ONLINE_REQUIRE_PAYMENT_BEFORE_JOIN', true);
-  }
-
-  get joinTokenSecret() {
-    return this.getString('JOIN_TOKEN_SECRET', '');
-  }
-
-  // --- Payment & VNPay (UC-PAT-07 / UC-PAT-08) ---
+  // --- Payment & VNPay (UC-PAT-10) ---
   get paymentPendingTtlMinutes() {
     return this.getNumber('PAYMENT_PENDING_TTL_MINUTES', 15);
-  }
-
-  get paymentSuccessTargetStateOnline() {
-    return this.getString('PAYMENT_SUCCESS_TARGET_STATE_ONLINE', 'CONFIRMED');
   }
 
   get paymentSuccessTargetStateOffline() {
@@ -501,6 +501,56 @@ class ConfigService {
     );
   }
 
+  // --- Patient AI Agent V3 (LangGraph + OpenAI GPT-6 Luna) ---
+  get openaiApiKey() {
+    return this.getString('OPENAI_API_KEY', '');
+  }
+
+  get openaiModel() {
+    return this.getString('OPENAI_MODEL', 'gpt-6-luna');
+  }
+
+  get openaiComplexModel() {
+    return this.getString('OPENAI_COMPLEX_MODEL', 'gpt-6.1-terra');
+  }
+
+  get openaiReasoningEffort() {
+    const raw = this.getString('OPENAI_REASONING_EFFORT', 'low').toLowerCase();
+    const allowed = ['none', 'low', 'medium', 'high'];
+    return allowed.includes(raw) ? raw : 'low';
+  }
+
+  get pdfTokenSecret() {
+    const explicit = this.getString('PDF_TOKEN_SECRET', '');
+    if (explicit) return explicit;
+    return crypto.createHmac('sha256', this.jwtSecret).update('clinic_pdf_report_token_v3').digest('hex');
+  }
+
+  get pdfTokenTtlSeconds() {
+    const raw = this.getNumber('PDF_TOKEN_TTL_SECONDS', 300);
+    return Math.max(60, Math.min(3600, Math.floor(raw || 300)));
+  }
+
+  get aiAgentRateLimitGuestMax() {
+    return Math.max(1, this.getNumber('AI_AGENT_RATE_LIMIT_GUEST_MAX', 12));
+  }
+
+  get aiAgentRateLimitUserMax() {
+    return Math.max(1, this.getNumber('AI_AGENT_RATE_LIMIT_USER_MAX', 20));
+  }
+
+  get aiAgentDailyBudget() {
+    return Math.max(0, this.getNumber('AI_AGENT_DAILY_BUDGET', 300));
+  }
+
+  get aiSpeechDailyBudget() {
+    return Math.max(0, this.getNumber('AI_SPEECH_DAILY_BUDGET', 150));
+  }
+
+  get aiGuestSessionSecret() {
+    return crypto.createHmac('sha256', this.jwtSecret).update('clinic_ai_guest_session_v3').digest('hex');
+  }
+
   /**
    * Export config snapshot object for backwards compatibility.
    */
@@ -522,6 +572,10 @@ class ConfigService {
       outboxEnableWorker: this.outboxEnableWorker,
       outboxPollIntervalMs: this.outboxPollIntervalMs,
       outboxMaxRetries: this.outboxMaxRetries,
+      smtpHost: this.smtpHost,
+      smtpPort: this.smtpPort,
+      smtpUser: this.smtpUser,
+      smtpFrom: this.smtpFrom,
       uploadsDir: this.uploadsDir,
       maxPatientsPerAppointment: this.maxPatientsPerAppointment,
       maxPendingAppointmentsPerPatient: this.maxPendingAppointmentsPerPatient,
@@ -533,12 +587,7 @@ class ConfigService {
       checkinEarlyMinutes: this.checkinEarlyMinutes,
       shiftCancelPolicy: this.shiftCancelPolicy,
       receptionSearchRatePerMin: this.receptionSearchRatePerMin,
-      joinEarlyMinutes: this.joinEarlyMinutes,
-      joinLateGraceMinutes: this.joinLateGraceMinutes,
-      onlineRequirePaymentBeforeJoin: this.onlineRequirePaymentBeforeJoin,
-      joinTokenSecret: this.joinTokenSecret,
       paymentPendingTtlMinutes: this.paymentPendingTtlMinutes,
-      paymentSuccessTargetStateOnline: this.paymentSuccessTargetStateOnline,
       paymentSuccessTargetStateOffline: this.paymentSuccessTargetStateOffline,
       vnpTmnCode: this.vnpTmnCode,
       vnpHashSecret: this.vnpHashSecret,
@@ -588,6 +637,16 @@ class ConfigService {
       handoffNotifyEmails: this.handoffNotifyEmails,
       slotSuggestMinLeadMinutes: this.slotSuggestMinLeadMinutes,
       emergencyGeneralNotice: this.emergencyGeneralNotice,
+      openaiApiKey: this.openaiApiKey,
+      openaiModel: this.openaiModel,
+      openaiComplexModel: this.openaiComplexModel,
+      openaiReasoningEffort: this.openaiReasoningEffort,
+      pdfTokenSecret: this.pdfTokenSecret,
+      pdfTokenTtlSeconds: this.pdfTokenTtlSeconds,
+      aiAgentRateLimitGuestMax: this.aiAgentRateLimitGuestMax,
+      aiAgentRateLimitUserMax: this.aiAgentRateLimitUserMax,
+      aiAgentDailyBudget: this.aiAgentDailyBudget,
+      aiSpeechDailyBudget: this.aiSpeechDailyBudget,
     };
   }
 }

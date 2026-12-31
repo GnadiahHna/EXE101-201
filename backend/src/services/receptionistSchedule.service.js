@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { Appointment, DoctorShift, User, Specialty } = require('../models');
 const { ROLES } = require('../constants/enums');
 const ApiError = require('../utils/ApiError');
+const { maskPhone } = require('../utils/masking');
 const { clock } = require('./clock.service');
 const { toClinicDateString, DEFAULT_TIMEZONE } = require('../utils/timezone');
 
@@ -66,7 +67,14 @@ function sanitizeAppointmentItem(appt, patientMap = new Map(), doctorMap = new M
     confirmedAt: appt.confirmedAt ? appt.confirmedAt.toISOString() : null,
     createdAt: appt.createdAt ? appt.createdAt.toISOString() : null,
     slotIds: Array.isArray(appt.slotIds) ? appt.slotIds : [],
-    patients: patientsList,
+    // Minimal operational patient snapshots: never leak raw phoneNumber, DOB, allergies, medicalHistory, or intake
+    patients: patientsList.map((p) => ({
+      id: p?.id ?? null,
+      fullName: p?.fullName || '—',
+      gender: p?.gender || null,
+      relationship: p?.relationship || null,
+      phoneNumber: maskPhone(p?.phoneNumber),
+    })),
   };
 }
 
@@ -261,8 +269,8 @@ async function getOperationalSchedule(actor, query = {}) {
   ];
 
   const [patients, doctors, specialties] = await Promise.all([
-    User.find({ id: { $in: patientIds } }, 'id fullName email phoneNumber').lean(),
-    User.find({ id: { $in: doctorIds } }, 'id fullName email specialtyId').lean(),
+    User.find({ id: { $in: patientIds } }, 'id fullName').lean(),
+    User.find({ id: { $in: doctorIds } }, 'id fullName specialtyId').lean(),
     Specialty.find({}, 'id name').lean(),
   ]);
 
@@ -342,8 +350,8 @@ async function getAppointmentsByShift(actor, shiftId) {
   const doctorIds = [...new Set(appointments.map((a) => a.doctorId).filter(Boolean))];
 
   const [patients, doctors, specialties] = await Promise.all([
-    User.find({ id: { $in: patientIds } }, 'id fullName email phoneNumber').lean(),
-    User.find({ id: { $in: doctorIds } }, 'id fullName email specialtyId').lean(),
+    User.find({ id: { $in: patientIds } }, 'id fullName').lean(),
+    User.find({ id: { $in: doctorIds } }, 'id fullName specialtyId').lean(),
     Specialty.find({}, 'id name').lean(),
   ]);
 
