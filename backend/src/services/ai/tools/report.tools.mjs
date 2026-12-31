@@ -62,7 +62,7 @@ export const exportMedicalPdfTool = tool(
       return JSON.stringify({
         status: issued.status,
         visitCount: issued.visitCount,
-        profileName: issued.profileName || 'Tất cả hồ sơ',
+        profileId: issued.profileId,
         fromDate: issued.fromDate,
         toDate: issued.toDate,
         expiresInMinutes: Math.round((issued.ttlSeconds || 300) / 60),

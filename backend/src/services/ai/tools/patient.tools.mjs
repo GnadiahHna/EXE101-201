@@ -258,7 +258,6 @@ export const getPatientProfilesTool = tool(
       count: profiles.length,
       profiles: profiles.map((p) => ({
         id: p.id,
-        fullName: p.fullName,
         gender: p.gender,
         relationship: p.relationship || 'Bản thân',
         hasDob: Boolean(p.dob),
@@ -267,7 +266,6 @@ export const getPatientProfilesTool = tool(
         hasMedicalHistory: Array.isArray(p.medicalHistory) && p.medicalHistory.length > 0,
       })),
       accountOwnerHint: {
-        fullName: auth.user.fullName || '',
         gender: auth.user.gender || 'Other',
       },
     });
@@ -289,9 +287,10 @@ export const getMyAppointmentsTool = tool(
     let history = [];
 
     if (filter === 'upcoming' || filter === 'all') {
-      upcoming = await patientAppointmentService.getMyUpcomingAppointments(auth.user, {
-        includeCancelled: true,
-      });
+      const today = clock.today();
+      const appointments = await patientAppointmentService.getMyUpcomingAppointments(auth.user);
+      upcoming = appointments.filter((a) =>
+        a.appointmentDate >= today && !['CANCELLED', 'EXPIRED'].includes(a.status));
     }
     if (filter === 'history' || filter === 'all') {
       history = await patientAppointmentService.getMyCompletedAppointments(auth.user);
@@ -318,7 +317,7 @@ export const getMyAppointmentsTool = tool(
         doctorName: a.doctorName,
         specialtyId: a.specialtyId,
         specialtyName: a.specialtyName,
-        patients: (a.patients || []).map((p) => p.fullName),
+        profileIds: (a.patients || []).map((p) => p.id).filter(Boolean),
         voucherCode: a.voucherCode || null,
         appliedVouchers: a.appliedVouchers?.map(({ code, type, discountAmount }) => ({ code, type, discountAmount })),
         originalAmount: a.originalAmount ?? null,
@@ -356,7 +355,6 @@ export const createPatientProfileTool = tool(
         ok: true,
         profile: {
           id: created.id,
-          fullName: created.fullName,
           gender: created.gender,
           relationship: created.relationship,
         },

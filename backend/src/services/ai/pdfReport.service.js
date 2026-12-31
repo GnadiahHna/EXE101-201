@@ -236,13 +236,14 @@ async function consumeAndBuildMedicalPdfBuffer({ token, user, req = null }) {
     toDate: tokenDoc.toDate,
   });
 
-  const appointments = await Appointment.find(filter)
+  const visits = await Appointment.find(filter)
     .sort({ appointmentDate: -1, appointmentTime: -1, id: -1 })
     .lean();
 
+  const appointments = visits.map((visit) => visitForReport(visit, tokenDoc.profileId));
   const doctorIds = [...new Set(appointments.map((a) => a.doctorId).filter(Boolean))];
   const specialtyIds = [...new Set(appointments.map((a) => a.specialtyId).filter(Boolean))];
-  const appointmentIds = appointments.map((a) => a.id).filter(Boolean);
+  const appointmentIds = appointments.filter((a) => !a.groupDetailsHidden).map((a) => a.id).filter(Boolean);
 
   const [doctors, specialties, allPrescriptions] = await Promise.all([
     doctorIds.length
@@ -429,7 +430,9 @@ function renderPdfBuffer({
         }
 
         const meds = prescriptionsByAppt.get(appt.id) || [];
-        if (meds.length > 0) {
+        if (appt.groupDetailsHidden) {
+          doc.font(fontRegular).fillColor('#666666').text(txt('   • Lịch nhóm. Đơn thuốc và thông tin chung chưa được tách theo hồ sơ.'));
+        } else if (meds.length > 0) {
           doc.font(fontBold).text(txt(`   • Đơn thuốc (${meds.length} mục):`));
           doc.font(fontRegular);
           for (const m of meds) {
@@ -467,7 +470,15 @@ function renderPdfBuffer({
   });
 }
 
+// Group-level intake, reason and prescriptions have no reliable profile attribution.
+function visitForReport(visit, profileId) {
+  if (!profileId || visit.patients?.length === 1) return visit;
+  const patients = (visit.patients || []).filter((p) => p.id === Number(profileId));
+  return { ...visit, patients, reason: null, intake: patients[0]?.intake, groupDetailsHidden: true };
+}
+
 module.exports = {
+  visitForReport,
   issueMedicalPdfReportToken,
   consumeAndBuildMedicalPdfBuffer,
   verifySignedToken,

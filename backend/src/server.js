@@ -7,6 +7,7 @@ const app = require('./app');
 const env = require('./config/env');
 const { validateConfig } = require('./config/validateConfig');
 const { connectDB, disconnectDB } = require('./config/db');
+const { startAiThreadCleanup, stopAiThreadCleanup } = require('./jobs/aiThreadCleanup.job');
 const paymentMaintenanceJob = require('./jobs/paymentMaintenance.job');
 const { startNoShowJob, stopNoShowJob, runNoShowScan } = require('./jobs/noShow.job');
 const { startReminderJob, stopReminderJob } = require('./jobs/appointmentReminder.job');
@@ -32,6 +33,7 @@ const start = async () => {
     if (env.nodeEnv !== 'test') {
       startNoShowJob(60000);
       startReminderJob(60000);
+      startAiThreadCleanup();
       // Chạy quét ngay khi server khởi động để đồng bộ trạng thái quá hạn
       runNoShowScan().catch(e => console.warn('[server] Initial noShow scan warning:', e.message));
     }
@@ -58,6 +60,7 @@ const start = async () => {
       stopNoShowJob();
       stopReminderJob();
       await Promise.allSettled([
+        stopAiThreadCleanup(),
         paymentMaintenanceJob.stop(),
         outboxService.stopOutboxWorker(),
       ]);

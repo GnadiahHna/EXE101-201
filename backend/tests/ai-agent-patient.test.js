@@ -209,7 +209,12 @@ function createScriptedMockLlm(recordedPrompts = []) {
   };
 }
 
+// Simulate the browser retaining the ID returned on each confirmation card.
+const displayedConfirmations = new Map();
 async function apiJson(method, path, { token, body, cookie } = {}) {
+  if (body?.threadId && (path.endsWith('/resume') || path.endsWith('/chat'))) {
+    body = { confirmationId: displayedConfirmations.get(body.threadId), ...body };
+  }
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (cookie) headers.Cookie = cookie;
@@ -220,6 +225,10 @@ async function apiJson(method, path, { token, body, cookie } = {}) {
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
+  if (json.data?.interruptState) {
+    assert.ok(json.data.interruptState.confirmationId);
+    displayedConfirmations.set(json.data.threadId, json.data.interruptState.confirmationId);
+  }
   const rawSetCookies =
     typeof res.headers.getSetCookie === 'function'
       ? res.headers.getSetCookie()
@@ -235,8 +244,11 @@ async function apiJson(method, path, { token, body, cookie } = {}) {
 
 describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI PDF)', () => {
   const recordedLlmPrompts = [];
+  const previousAiEnabled = process.env.AI_PROCESSING_ENABLED;
 
   before(async () => {
+    // Exercise the real policy gate with mock providers. The test bootstrap still blocks outbound traffic.
+    process.env.AI_PROCESSING_ENABLED = 'true';
     const coreMessages = await import('@langchain/core/messages');
     AIMessageClass = coreMessages.AIMessage;
 
@@ -392,6 +404,8 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
   });
 
   after(async () => {
+    if (previousAiEnabled === undefined) delete process.env.AI_PROCESSING_ENABLED;
+    else process.env.AI_PROCESSING_ENABLED = previousAiEnabled;
     delete app.locals.__testAiAgentLlm;
     if (server) {
       await new Promise((resolve) => server.close(resolve));
@@ -503,6 +517,20 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
     assert.equal(rejected.status, 409);
     assert.equal((await resume(false)).status, 200);
     assert.equal(await Appointment.countDocuments(), before);
+  });
+
+  it('prioritizes emergencies over pending confirmations and retires the card', async () => {
+    const count = await Appointment.countDocuments();
+    const pending = await apiJson('POST', '/api/ai-agent/chat', {
+      token: patientAToken, body: { message: 'Đặt lịch slot 1' },
+    });
+    const { threadId } = pending.body.data;
+    const result = await apiJson('POST', '/api/ai-agent/chat', {
+      token: patientAToken, body: { threadId, message: 'Xác nhận, tôi đang khó thở' },
+    });
+    assert.equal(result.body.data.urgency, 'emergency');
+    assert.equal((await approve(threadId)).status, 409);
+    assert.equal(await Appointment.countDocuments(), count);
   });
 
   it('5. Human-in-the-Loop Confirm Interrupt: pauses before DB write, supports cancel & approve, and prevents duplicate slot booking', async () => {
@@ -736,6 +764,7 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
 
     // Verify LLM still received full technical IDs
     const promptsAfter1 = JSON.stringify(recordedLlmPrompts.slice(promptIndexBefore));
+    assert.equal(promptsAfter1.includes(profileA.fullName), false);
     assert.equal(promptsAfter1.includes(`profileIds=[${profileA.id}]`), true);
     assert.equal(promptsAfter1.includes(`shiftId=${activeShift.id}`), true);
 
@@ -753,6 +782,20 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
     assert.equal(chat2.status, 200);
     assert.ok(chat2.body.data.interruptState);
     assert.equal(chat2.body.data.interruptState.items[0].summary.time, '08:20 - 08:40');
+
+    assert.equal(JSON.stringify(recordedLlmPrompts.slice(promptIndexBefore)).includes(profileA.fullName), false);
+    const staleId = chat1.body.data.interruptState.confirmationId;
+    assert.notEqual(staleId, chat2.body.data.interruptState.confirmationId);
+    for (const confirmationId of [staleId, undefined]) {
+      const stale = await apiJson('POST', '/api/ai-agent/resume', {
+        token: patientAToken, body: { threadId, confirmationId, approved: true },
+      });
+      assert.equal(stale.status, 409);
+    }
+    const staleVoice = await apiJson('POST', '/api/ai-agent/chat', {
+      token: patientAToken, body: { threadId, confirmationId: staleId, message: 'Đồng ý' },
+    });
+    assert.equal(staleVoice.status, 409);
 
     // Verify thread list title and thread detail turns stripped all internal IDs and marked card #1 SUPERSEDED
     const listRes = await apiJson('GET', '/api/ai-agent/threads', { token: patientAToken });
@@ -866,6 +909,12 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
   });
 
   it('loads public clinic, voucher and slot cards together and lists patient appointments', async (t) => {
+    t.after(() => Appointment.deleteMany({ patientId: patientA.id, appointmentNo: /^OLD_CARD_/ }));
+    await Appointment.create(Array.from({ length: 16 }, (_, i) => ({
+      appointmentNo: 'OLD_CARD_' + i, patientId: patientA.id, doctorId: doctorUser.id,
+      specialtyId: specialty1.id, shiftId: activeShift.id, appointmentDate: '2020-01-01',
+      appointmentTime: '09:00', status: i % 2 ? 'CANCELLED' : 'EXPIRED', type: 'OFFLINE',
+    })));
     const model = app.locals.__testAiAgentLlm;
     const script = model.invoke.bind(model);
     t.mock.method(model, 'invoke', async (messages) => {
@@ -928,6 +977,10 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
     assert.equal(detail.body.data.hasPendingInterrupt, false);
     assert.equal(detail.body.data.turns.at(-1).uiPayload[0].type, 'PROFILE_CREATED');
     assert.equal((await apiJson('DELETE', path, { token: patientAToken })).status, 200);
+    assert.equal(await require('../src/models').AiThread.countDocuments({ threadId }), 0);
+    for (const name of ['ai_agent_checkpoints', 'ai_agent_checkpoint_writes']) {
+      assert.equal(await mongoose.connection.db.collection(name).countDocuments({ thread_id: threadId }), 0);
+    }
     assert.equal((await apiJson('GET', path, { token: patientAToken })).status, 404);
   });
 
@@ -980,6 +1033,13 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
       shift: 'MORNING', startTime: '08:00', endTime: '11:00', status: 'ACTIVE',
       slots: [{ id: 1, slotNumber: 1, startTime: '08:00', endTime: '08:20', status: 'AVAILABLE' }],
     });
+    const before = recordedLlmPrompts.length;
+    const plain = await apiJson('POST', '/api/ai-agent/chat', {
+      token: patientAToken,
+      body: { message: `Đặt lịch khám cho hồ sơ (profileIds=[${profileA.id}]) với BS ngày mai (shiftId=${shift.id}, slotId=1, specialtyId=${specialty1.id}), triệu chứng/lý do khám: đau vai` },
+    });
+    assert.equal(plain.body.data.interruptState.items[0].summary.symptoms, 'đau vai');
+    assert.equal(recordedLlmPrompts.length, before);
     const message = `Đặt lịch khám cho hồ sơ "A" (profileIds=[${profileA.id}]) với BS ngày mai (shiftId=${shift.id}, slotId=1, specialtyId=${specialty1.id}) (voucherCodes=["FULL","SAVE20"])`;
     const preview = await apiJson('POST', '/api/ai-agent/chat', { token: patientAToken, body: { message } });
     const summary = preview.body.data.interruptState.items[0].summary;
@@ -1189,6 +1249,9 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
     assert.equal(matchVoiceConfirmDecision('Hủy bỏ giúp tôi'), 'reject');
     assert.equal(matchVoiceConfirmDecision('Đừng đặt'), 'reject');
 
+    for (const text of ['Xác nhận?', 'Tôi phải xác nhận ở đâu?', 'Đồng ý nếu đổi giờ', 'Xác nhận, tôi đang khó thở']) {
+      assert.equal(matchVoiceConfirmDecision(text), null);
+    }
     // Topic changes / normal questions must NOT be hijacked as confirm or reject
     assert.equal(matchVoiceConfirmDecision('Đổi sang 10 giờ sáng ngày mai được không?'), null);
     assert.equal(matchVoiceConfirmDecision('Cho tôi xem danh sách bác sĩ khoa Mắt'), null);
@@ -1264,6 +1327,39 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
     const { AiThread, AiUsage } = require('../src/models');
     const { sanitizeLogUrl } = require('../src/middlewares/logger.middleware');
 
+    const { cleanupAiThreads } = require('../src/jobs/aiThreadCleanup.job');
+    const guest = await apiJson('POST', '/api/ai-agent/chat', { body: { message: 'Xin chào' } });
+    const expiredId = guest.body.data.threadId;
+    const checkpoints = mongoose.connection.db.collection('ai_agent_checkpoints');
+    const writes = mongoose.connection.db.collection('ai_agent_checkpoint_writes');
+    const liveId = (await apiJson('POST', '/api/ai-agent/chat', { body: { message: 'Xin chào' } })).body.data.threadId;
+    assert.ok(await writes.countDocuments({ thread_id: expiredId }));
+    assert.ok(await checkpoints.countDocuments({ thread_id: expiredId }));
+    await AiThread.updateOne({ threadId: expiredId }, { $set: { expiresAt: new Date(0) } });
+    await cleanupAiThreads();
+    assert.equal(await checkpoints.countDocuments({ thread_id: expiredId }), 0);
+    assert.equal(await writes.countDocuments({ thread_id: expiredId }), 0);
+    assert.ok(await checkpoints.countDocuments({ thread_id: liveId }));
+    assert.ok(await writes.countDocuments({ thread_id: liveId }));
+    assert.equal(await AiThread.countDocuments({ threadId: expiredId }), 0);
+
+    for (const endpoint of ['chat', 'transcribe', 'tts']) {
+      const invalid = await apiJson('POST', '/api/ai-agent/' + endpoint, {
+        token: 'invalid-test-token', body: { message: 'Xin chào' },
+      });
+      assert.equal(invalid.status, 401);
+      assert.equal(invalid.cookie.includes('ai_guest_sid='), false);
+    }
+
+    const restore = await apiJson('POST', '/api/ai-agent/chat', { body: { message: 'Xin chào' } });
+    const path = '/api/ai-agent/threads/' + restore.body.data.threadId + '/open';
+    assert.equal((await apiJson('POST', path, { token: patientAToken })).status, 404);
+    const opened = await apiJson('POST', path, { token: patientAToken, cookie: restore.cookie });
+    assert.equal(opened.status, 200);
+    assert.equal(opened.body.data.turns[0].text, 'Xin chào');
+    assert.equal((await apiJson('POST', path, { token: patientBToken, cookie: restore.cookie })).status, 404);
+    assert.equal((await apiJson('POST', path, { token: patientAToken })).status, 200);
+
     // H5.1: Reject client-supplied unknown/attacker threadId (no thread fixation)
     const fixationRes = await apiJson('POST', '/api/ai-agent/chat', {
       body: { threadId: 'thr_attacker_fixed_id_12345', message: 'Xin chào' },
@@ -1313,6 +1409,7 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
     assert.equal(uiCard.profiles[0].phoneNumber, '0901112222');
 
     const sentToLlm = JSON.stringify(recordedLlmPrompts.slice(promptBeforeProfiles));
+    assert.equal(sentToLlm.includes(profileA.fullName), false);
     assert.equal(sentToLlm.includes('0901112222'), false, 'Phone number must NOT be sent to LLM');
     assert.equal(sentToLlm.includes(patientA.email), false, 'Email must NOT be sent to LLM');
     assert.equal(sentToLlm.includes('1995-05-10'), false, 'DOB must NOT be sent to LLM');
@@ -1403,4 +1500,43 @@ describe('Patient AI Agent V3 (LangGraph + Tools + Confirm Interrupt + Zero-AI P
       else process.env.AI_AGENT_DAILY_BUDGET = prevBudget;
     }
   });
+
+  it('expires unpaid bookings, releases held vouchers and counts missed visits once', async () => {
+    const { runNoShowScan } = require('../src/jobs/noShow.job');
+    const visit = (status, fields = {}) => Appointment.create({
+      appointmentNo: 'SCAN_' + status, patientId: patientB.id, doctorId: doctorUser.id,
+      specialtyId: specialty1.id, shiftId: activeShift.id, appointmentDate: '2020-01-01',
+      appointmentTime: '09:00', status, type: 'OFFLINE', ...fields,
+    });
+    const pending = await visit('PENDING_CONFIRMATION');
+    const absent = await visit('CONFIRMED');
+    const partial = await visit('CONFIRMED', {
+      appointmentNo: 'SCAN_PARTIAL', patients: [{ fullName: 'B', checkedInAt: new Date() }],
+    });
+    const held = await UserVoucher.create({
+      userId: patientB.id, voucherId: testVoucher.id, appointmentId: pending.id, used: true,
+    });
+    const count = async () => (await User.findOne({ id: patientB.id })).noShowCount || 0;
+    const before = await count();
+    await runNoShowScan();
+    await runNoShowScan();
+    assert.equal((await Appointment.findOne({ id: pending.id })).status, 'EXPIRED');
+    assert.equal((await UserVoucher.findOne({ id: held.id })).used, false);
+    assert.equal((await Appointment.findOne({ id: absent.id })).status, 'NO_SHOW');
+    assert.equal((await Appointment.findOne({ id: partial.id })).status, 'CONFIRMED');
+    assert.equal(await count(), before + 1);
+  });
+});
+
+it('isolates a profile PDF from shared visit details and other patients', () => {
+  const { visitForReport } = require('../src/services/ai/pdfReport.service');
+  const visit = { reason: 'shared', intake: { symptoms: 'shared' }, patients: [
+    { id: 1, fullName: 'A', intake: { symptoms: 'first' } }, { id: 2, fullName: 'B' },
+  ] };
+  const scoped = visitForReport(visit, 1);
+  assert.deepEqual(scoped.patients, [visit.patients[0]]);
+  assert.equal(scoped.intake.symptoms, 'first');
+  assert.equal(scoped.reason, null);
+  assert.equal(scoped.groupDetailsHidden, true);
+  assert.equal(visitForReport(visit, null), visit);
 });

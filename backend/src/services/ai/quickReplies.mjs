@@ -35,7 +35,7 @@ function references(cards) {
     if (card.type === 'SLOT_LIST') refs.slots = card.slots.map(({ specialtyId, doctorId, shiftId, slotId, date, startTime }) =>
       ({ specialtyId, doctorId, shiftId, slotId, date, startTime }));
     if (card.type === 'MY_APPOINTMENTS') refs.appointments = card.appointments.map((a) => [a.id, a.appointmentNo, a.appointmentDate]);
-    if (card.type === 'PATIENT_PROFILES') refs.profiles = card.profiles.map((p) => [p.id, p.fullName]);
+    if (card.type === 'PATIENT_PROFILES') refs.profiles = card.profiles.map((p) => [p.id]);
     if (card.type === 'EVENTS_VOUCHERS') {
       refs.events = card.events.slice(0, 12).map((e) => [e.id, e.title]);
       refs.vouchers = [...card.publicVouchers, ...card.myVouchers].slice(0, 24).map((v) => v.code);
@@ -46,33 +46,34 @@ function references(cards) {
 
 // Only exact selections made on a card are routed here. These tool calls still
 // pass through LangGraph's confirm node and the normal patient service checks.
-function voucherSelection(input) {
+function cardSelection(input) {
   const selection = / \(voucherCodes=(\[.*\])\)$/.exec(input);
-  if (!selection) return null;
   let voucherCodes;
-  try {
-    voucherCodes = JSON.parse(selection[1]);
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(voucherCodes) || !voucherCodes.length || voucherCodes.length > 2 ||
+  if (selection) {
+    try {
+      voucherCodes = JSON.parse(selection[1]);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(voucherCodes) || !voucherCodes.length || voucherCodes.length > 2 ||
       voucherCodes.some((v) => typeof v !== 'string' || !v.trim() || v.length > 50)) return null;
-  const prefix = input.slice(0, selection.index);
+  }
+  const prefix = selection ? input.slice(0, selection.index) : input;
   const apply = /^Áp ưu đãi cho lịch hẹn \(appointmentId=(\d+)\)$/.exec(prefix);
-  const book = /^Đặt lịch khám cho hồ sơ ".+" \(profileIds=\[([\d, ]+)\]\) với .+ \(shiftId=(\d+), slotId=(\d+), specialtyId=(\d+)\)(?:, triệu chứng\/lý do khám: ([\s\S]+))?$/.exec(prefix);
-  if (!apply && !book) return null;
+  const book = /^Đặt lịch khám cho hồ sơ(?: ".+")? \(profileIds=\[([\d, ]+)\]\) với .+ \(shiftId=(\d+), slotId=(\d+), specialtyId=(\d+)\)(?:, triệu chứng\/lý do khám: ([\s\S]+))?$/.exec(prefix);
+  if ((!apply || !selection) && !book) return null;
   const args = apply ? { appointmentId: Number(apply[1]), voucherCodes } : {
     profileIds: book[1].split(',').map(Number),
     shiftId: Number(book[2]), slotId: Number(book[3]), specialtyId: Number(book[4]),
     ...(book[5] ? { symptoms: book[5] } : {}),
-    voucherCodes,
+    ...(voucherCodes ? { voucherCodes } : {}),
   };
   const name = apply ? 'apply_voucher_to_appointment' : 'create_appointment';
   return new AIMessage({ content: '', tool_calls: [{ id: `offer_${randomUUID()}`, name, args }] });
 }
 
 export async function quickReply(input, config) {
-  const selection = voucherSelection(input);
+  const selection = cardSelection(input);
   if (selection) return selection;
   const text = input.trim().toLowerCase().replace(/[?!.]+$/, '').trim();
   const action = shortcuts.get(text);

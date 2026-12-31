@@ -1,4 +1,4 @@
-import { AIMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage } from '@langchain/core/messages';
 
 // Trim the model input only, never the checkpoint or the visible conversation.
 // Keep complete human turns so tool calls, results and Gemini signatures stay together.
@@ -19,9 +19,16 @@ export function recentMessages(messages, maxTurns = 6, maxChars = 18000) {
   return messages.slice(start === messages.length ? 0 : start).filter((msg) =>
     !msg.tool_call_id?.startsWith('offer_') && !msg.tool_calls?.some((tc) => tc.id?.startsWith('offer_'))
   ).map((msg) => {
+    if (msg._getType() === 'human' && typeof msg.content === 'string' && /\(profileIds?=/.test(msg.content)) {
+      // Keep technical IDs from earlier cards. Names and intake belong to the UI.
+      return new HumanMessage(msg.content
+        .replace(/"[^"]*" (?=\(profileIds?=)/gu, '')
+        .replace(/, triệu chứng\/lý do khám: [\s\S]*$/u, ''));
+    }
     const refs = msg.additional_kwargs?.clinicRefs;
     if (msg._getType() !== 'ai' || !refs || !Object.keys(refs).length) return msg;
-    return new AIMessage(msg.content + '\nTham chiếu thẻ đã hiển thị (dữ liệu cũ): ' + JSON.stringify(refs));
+    const safeRefs = refs.profiles ? { ...refs, profiles: refs.profiles.map(([id]) => [id]) } : refs;
+    return new AIMessage(msg.content + '\nTham chiếu thẻ đã hiển thị (dữ liệu cũ): ' + JSON.stringify(safeRefs));
   });
 }
 

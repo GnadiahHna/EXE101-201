@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { createRequire } from 'node:module';
 import {
   StateGraph,
@@ -109,39 +110,15 @@ function normalizeViPhrase(rawText) {
     .trim();
 }
 
-const CONFIRM_EXACT_ASCII =
-  /^(xac nhan|dong y|ok|oke|okay|yes|chot|dat di|dat luon|duoc roi|vang|u|da dong y|da xac nhan)$/;
-const CONFIRM_PHRASE_ASCII =
-  /\b(xac nhan|dong y|chot lich|dat luon|dat di|xac nhan giup)\b/;
-const REJECT_EXACT_ASCII =
-  /^(huy|huy bo|khong|thoi|cancel|no|tu choi|dung dat|khong dat nua|khong dong y)$/;
-const REJECT_PHRASE_ASCII =
-  /\b(huy bo|huy di|khong dat nua|khong dong y|thoi khong|dung dat|tu choi|thoi huy)\b/;
-const NEGATION_WORD_ASCII = /\b(khong|dung|chua|huy|thoi|cancel|no)\b/;
+// Accept a complete decision only. Never infer consent from a word in a longer message.
+const APPROVE = /^(?:da |toi )?(?:xac nhan|dong y|ok|oke|okay|yes|chot(?: lich)?|dat di|dat luon|duoc roi|vang)(?: dat lich| giup toi| nay)?(?: nhe| a)?$/;
+const REJECT = /^(?:thoi )?(?:huy|huy bo|huy di|khong|thoi|cancel|no|tu choi|dung dat|khong dat nua|khong dong y)(?: giup toi| nhe)?$/;
 
-/**
- * Matches natural typed or voice confirmation / rejection phrases while a CONFIRM_REQUIRED
- * interrupt is open, without hijacking longer topic-change sentences.
- */
 export function matchVoiceConfirmDecision(rawText) {
+  if (/[?？]/.test(rawText)) return null;
   const cleaned = normalizeViPhrase(rawText);
-
-  if (!cleaned || cleaned.length > 52) {
-    return null;
-  }
-
-  if (REJECT_EXACT_ASCII.test(cleaned) || REJECT_PHRASE_ASCII.test(cleaned)) {
-    return 'reject';
-  }
-
-  if (
-    !NEGATION_WORD_ASCII.test(cleaned) &&
-    (CONFIRM_EXACT_ASCII.test(cleaned) || CONFIRM_PHRASE_ASCII.test(cleaned))
-  ) {
-    return 'approve';
-  }
-
-  return null;
+  if (REJECT.test(cleaned)) return 'reject';
+  return APPROVE.test(cleaned) ? 'approve' : null;
 }
 
 export function extractAssistantText(message) {
@@ -211,6 +188,7 @@ async function buildConfirmCardPayload(toolCalls, user) {
             .lean()
         : null;
 
+      let selectedSlot;
       let slotLabel = args.appointmentTime || '';
       if (shift && Array.isArray(shift.slots)) {
         const matchedSlot = args.slotId
@@ -219,6 +197,7 @@ async function buildConfirmCardPayload(toolCalls, user) {
             ? shift.slots.find((s) => s.startTime === args.appointmentTime)
             : shift.slots.find((s) => s.status === 'AVAILABLE');
         if (matchedSlot) {
+          selectedSlot = matchedSlot;
           slotLabel = `${matchedSlot.startTime} - ${matchedSlot.endTime}`;
         }
       }
@@ -245,6 +224,8 @@ async function buildConfirmCardPayload(toolCalls, user) {
 
       items.push({
         actionType: 'CREATE_APPOINTMENT',
+        selectedSlotId: selectedSlot?.id,
+        selectedTime: selectedSlot?.startTime,
         toolName: tc.name,
         title: 'Xác nhận đặt lịch khám',
         summary: {
@@ -416,8 +397,8 @@ export function getCompiledClinicGraph() {
       if (lastMessage.tool_call_id?.startsWith('offer_')) {
         const appt = result.appointment;
         const content = result.ok
-          ? (lastMessage.name === 'create_appointment' ? 'Đã đặt lịch khám với ưu đãi bạn chọn.' : 'Đã cập nhật ưu đãi cho lịch hẹn.')
-          : result.message || 'Chưa áp dụng ưu đãi. Vui lòng kiểm tra lại lịch hẹn.';
+          ? (lastMessage.name === 'create_appointment' ? 'Đã ghi nhận lịch khám của bạn.' : 'Đã cập nhật ưu đãi cho lịch hẹn.')
+          : result.message || 'Vui lòng kiểm tra lại thông tin lịch hẹn.';
         const clinicRefs = appt ? { appointments: [[appt.id, appt.appointmentNo, appt.appointmentDate]] } : {};
         return { messages: [new AIMessage({ content, additional_kwargs: { clinicRefs } })] };
       }
@@ -569,6 +550,13 @@ export function getCompiledClinicGraph() {
       decision = interrupt(confirmPayload);
       // Recompute on resume, but never commit a different offer from the one confirmed.
       const priorItems = config.configurable.previousConfirmation?.items;
+      if (decision?.approved && (!priorItems || priorItems.length !== confirmPayload.items.length ||
+          confirmPayload.items.some((item, i) => item.toolName !== priorItems[i].toolName ||
+            item.selectedSlotId !== priorItems[i].selectedSlotId ||
+            item.selectedTime !== priorItems[i].selectedTime ||
+            !isDeepStrictEqual(item.args, priorItems[i].args)))) {
+        throw new ApiError(409, 'Yêu cầu đã thay đổi, vui lòng kiểm tra lại.', 'STALE_CONFIRMATION');
+      }
       if (decision?.approved && priorItems && confirmPayload.items.some(({ summary }, index) => {
         const before = priorItems[index]?.summary;
         if (!summary.appliedVouchers?.length && !before?.appliedVouchers?.length) return false;
@@ -610,7 +598,10 @@ export function getCompiledClinicGraph() {
     const toolCalls = Array.isArray(lastMsg?.tool_calls) ? lastMsg.tool_calls : [];
     const results = [];
 
+    let writeIndex = 0;
     for (const tc of toolCalls) {
+      const approvedItem = WRITE_TOOL_NAMES.has(tc.name)
+        ? config.configurable.previousConfirmation?.items?.[writeIndex++] : null;
       const targetTool = toolMap.get(tc.name);
       if (!targetTool) {
         results.push(
@@ -630,7 +621,11 @@ export function getCompiledClinicGraph() {
       try {
         const { uiCollector, onProgress } = config.configurable;
         const before = uiCollector.length;
-        const output = await targetTool.invoke(tc.args || {}, config);
+        // A preview without an explicit slot still showed a concrete time to the patient.
+        const args = tc.name === 'create_appointment' && approvedItem?.selectedSlotId
+          ? { ...tc.args, slotId: approvedItem.selectedSlotId, appointmentTime: approvedItem.selectedTime }
+          : tc.args;
+        const output = await targetTool.invoke(args || {}, config);
         if (uiCollector.length > before) onProgress?.('cards', uiCollector);
         results.push(
           new ToolMessage({
@@ -715,7 +710,10 @@ async function resolveAndAuthorizeThread({
     threadId && typeof threadId === 'string' && threadId.trim() ? threadId.trim() : null;
 
   if (requestedThreadId) {
-    const threadDoc = await AiThread.findOne({ threadId: requestedThreadId, isArchived: false });
+    const threadDoc = await AiThread.findOne({
+      threadId: requestedThreadId, isArchived: false,
+      $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+    });
     if (!threadDoc) {
       throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
     }
@@ -733,16 +731,21 @@ async function resolveAndAuthorizeThread({
     }
 
     if (numUserId) {
-      // Same browser user logged in as Patient -> bind ownership & clear guest expiry
-      threadDoc.userId = numUserId;
-      threadDoc.guestSessionHash = null;
-      threadDoc.expiresAt = null;
-      await threadDoc.save();
-    } else {
-      // Refresh guest thread sliding TTL
-      threadDoc.expiresAt = new Date(Date.now() + GUEST_THREAD_TTL_MS);
+      // A second tab may have opened the same guest thread concurrently.
+      const claimed = await AiThread.findOneAndUpdate(
+        {
+          _id: threadDoc._id, isArchived: false, userId: null, guestSessionHash,
+          expiresAt: { $gt: new Date() },
+        },
+        { $set: { userId: numUserId, guestSessionHash: null, expiresAt: null } },
+        { returnDocument: 'after' },
+      );
+      if (claimed) return claimed;
+      const owned = await AiThread.findOne({ _id: threadDoc._id, userId: numUserId, isArchived: false });
+      if (owned) return owned;
+      throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
     }
-
+    threadDoc.expiresAt = new Date(Date.now() + GUEST_THREAD_TTL_MS);
     return threadDoc;
   }
 
@@ -823,6 +826,7 @@ function settlePendingConfirmTurns(threadDoc, status) {
  */
 export async function runClinicAgentChat({
   threadId,
+  confirmationId,
   message,
   displayMessage = null,
   user = null,
@@ -849,31 +853,6 @@ export async function runClinicAgentChat({
     guestSessionHash,
     initialTitleSeed: userDisplayText,
   });
-
-  // If thread currently has a pending Confirm interrupt and user typed or spoke confirmation/rejection
-  if (threadDoc.hasPendingInterrupt) {
-    const decision = matchVoiceConfirmDecision(cleanMessage);
-    if (decision === 'approve') {
-      return resumeClinicAgent({
-        threadId: threadDoc.threadId,
-        approved: true,
-        user,
-        customLlm,
-        onProgress,
-        userConfirmText: cleanMessage,
-      });
-    }
-    if (decision === 'reject') {
-      return resumeClinicAgent({
-        threadId: threadDoc.threadId,
-        approved: false,
-        user,
-        customLlm,
-        onProgress,
-        userConfirmText: cleanMessage,
-      });
-    }
-  }
 
   // Layer 0: Deterministic 115 Emergency Red-Flag Gate BEFORE calling OpenAI
   if (checkEmergencyTrigger(cleanMessage)) {
@@ -914,6 +893,16 @@ export async function runClinicAgentChat({
     };
   }
 
+  if (threadDoc.hasPendingInterrupt) {
+    const decision = matchVoiceConfirmDecision(cleanMessage);
+    if (decision) {
+      return resumeClinicAgent({
+        threadId: threadDoc.threadId, confirmationId, approved: decision === 'approve',
+        user, customLlm, onProgress, userConfirmText: cleanMessage,
+      });
+    }
+  }
+
   const graph = getCompiledClinicGraph();
   const uiCollector = [];
   const usageAccumulator = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
@@ -939,7 +928,7 @@ export async function runClinicAgentChat({
       new Command({
         resume: {
           approved: false,
-          reason: `Bệnh nhân thay đổi yêu cầu sang: "${cleanMessage}"`,
+          reason: 'Bệnh nhân đã thay đổi yêu cầu.',
         },
       }),
       { ...graphConfig, configurable: { ...graphConfig.configurable, superseding: true, onProgress: null } },
@@ -956,7 +945,8 @@ export async function runClinicAgentChat({
   );
 
   const interrupts = Array.isArray(result?.__interrupt__) ? result.__interrupt__ : [];
-  const interruptPayload = interrupts.length > 0 ? interrupts[0].value : null;
+  const interruptPayload = interrupts.length > 0
+      ? { ...interrupts[0].value, confirmationId: crypto.randomUUID() } : null;
 
   let assistantText = '';
   if (interruptPayload) {
@@ -1022,6 +1012,7 @@ export async function runClinicAgentChat({
  */
 export async function resumeClinicAgent({
   threadId,
+  confirmationId,
   approved,
   user,
   customLlm = null,
@@ -1036,6 +1027,9 @@ export async function resumeClinicAgent({
   }
 
   const cleanThreadId = threadId.trim();
+  if (!confirmationId) {
+    throw new ApiError(409, 'Vui lòng mở lại yêu cầu để xác nhận.', 'STALE_CONFIRMATION');
+  }
   const staleCutoff = new Date(Date.now() - RESUME_LOCK_TTL_MS);
 
   // Atomic single-flight lock prevents duplicate write tool execution on concurrent double-resume
@@ -1045,6 +1039,7 @@ export async function resumeClinicAgent({
       userId: Number(user.id),
       isArchived: false,
       hasPendingInterrupt: true,
+      'pendingInterrupt.confirmationId': confirmationId,
       $or: [{ isResuming: { $ne: true } }, { resumingAt: { $lt: staleCutoff } }],
     },
     {
@@ -1064,6 +1059,9 @@ export async function resumeClinicAgent({
 
     if (!existing) {
       throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
+    }
+    if (existing.hasPendingInterrupt && !existing.isResuming) {
+      throw new ApiError(409, 'Thẻ đã thay đổi. Vui lòng mở lại hội thoại để kiểm tra.', 'STALE_CONFIRMATION');
     }
     if (existing.hasPendingInterrupt && existing.isResuming) {
       throw new ApiError(
@@ -1116,7 +1114,8 @@ export async function resumeClinicAgent({
     );
 
     const interrupts = Array.isArray(result?.__interrupt__) ? result.__interrupt__ : [];
-    const nextInterrupt = interrupts.length > 0 ? interrupts[0].value : null;
+    const nextInterrupt = interrupts.length > 0
+      ? { ...interrupts[0].value, confirmationId: crypto.randomUUID() } : null;
 
     let assistantText = '';
     if (nextInterrupt) {
@@ -1221,6 +1220,13 @@ export async function listPatientThreads(user) {
   }));
 }
 
+export async function openPatientThread(user, threadId, guestSessionHash) {
+  const cleanId = String(threadId || '').trim();
+  if (!cleanId) throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
+  await resolveAndAuthorizeThread({ user, threadId: cleanId, guestSessionHash });
+  return getPatientThreadDetail(user, cleanId);
+}
+
 export async function getPatientThreadDetail(user, threadId) {
   if (!user || !user.id || user.userType !== ROLES.PATIENT) {
     throw new ApiError(403, 'Chỉ bệnh nhân mới có quyền xem hội thoại', 'FORBIDDEN_ROLE');
@@ -1298,12 +1304,15 @@ export async function deletePatientThread(user, threadId) {
     throw new ApiError(404, 'Không tìm thấy cuộc trò chuyện', 'THREAD_NOT_FOUND');
   }
 
-  thread.isArchived = true;
-  thread.hasPendingInterrupt = false;
-  thread.pendingInterrupt = null;
-  await thread.save();
-
-  await deleteThreadCheckpoints(cleanId).catch(() => {});
+  const removed = await AiThread.deleteOne({
+    _id: thread._id, userId: Number(user.id),
+    $or: [{ isResuming: { $ne: true } }, { resumingAt: { $lt: new Date(Date.now() - RESUME_LOCK_TTL_MS) } }],
+  });
+  if (!removed.deletedCount) {
+    throw new ApiError(409, 'Hội thoại đang được xử lý, vui lòng thử lại.', 'THREAD_BUSY');
+  }
+  // The cleanup job retries orphan removal if the checkpoint store is unavailable.
+  await deleteThreadCheckpoints(cleanId);
 
   return { threadId: cleanId, deleted: true };
 }

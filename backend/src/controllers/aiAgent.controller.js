@@ -78,12 +78,14 @@ function loadClinicGraphModule() {
 }
 
 const chatSchema = z.object({
+  confirmationId: z.string().uuid().optional(),
   threadId: z.string().trim().max(120).optional().nullable(),
   message: z.string().trim().min(1, 'Nội dung tin nhắn không được để trống').max(2000),
   displayMessage: z.string().trim().max(2000).optional().nullable(),
 });
 
 const resumeSchema = z.object({
+  confirmationId: z.string().uuid().optional(),
   threadId: z.string().trim().min(1, 'Thiếu threadId').max(120),
   approved: z.boolean(),
 });
@@ -161,6 +163,7 @@ async function chat(req, res) {
   const guestSessionHash = resolveGuestSessionHash(req, res);
   const { runClinicAgentChat } = await loadClinicGraphModule();
   return respondTurn(req, res, runClinicAgentChat, {
+    confirmationId: parsed.data.confirmationId,
     threadId: parsed.data.threadId || null,
     message: parsed.data.message,
     displayMessage: parsed.data.displayMessage || null,
@@ -179,6 +182,7 @@ async function resume(req, res) {
 
   const { resumeClinicAgent } = await loadClinicGraphModule();
   return respondTurn(req, res, resumeClinicAgent, {
+    confirmationId: parsed.data.confirmationId,
     threadId: parsed.data.threadId,
     approved: parsed.data.approved,
     user: req.user,
@@ -193,6 +197,12 @@ async function listThreads(req, res) {
     message: 'Lấy danh sách cuộc trò chuyện thành công',
     data,
   });
+}
+
+async function openThread(req, res) {
+  const { openPatientThread } = await loadClinicGraphModule();
+  const data = await openPatientThread(req.user, req.params.threadId, resolveGuestSessionHash(req, res));
+  return sendSuccess(res, { message: 'Đã mở cuộc trò chuyện', data });
 }
 
 async function getThreadDetail(req, res) {
@@ -293,6 +303,7 @@ module.exports = {
   resume,
   listThreads,
   getThreadDetail,
+  openThread,
   deleteThread,
   downloadReportPdf,
   transcribeVoice,

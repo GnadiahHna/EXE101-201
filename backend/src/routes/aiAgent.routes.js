@@ -3,7 +3,6 @@ const multer = require('multer');
 const aiAgentController = require('../controllers/aiAgent.controller');
 const {
   authenticate,
-  optionalAuthenticate,
   requireRoles,
 } = require('../middlewares/auth.middleware');
 const { aiAgentRateLimiter } = require('../middlewares/rateLimiter.middleware');
@@ -12,6 +11,13 @@ const ApiError = require('../utils/ApiError');
 const { MAX_AUDIO_BYTES, isSupportedAudioMime } = require('../services/ai/speech.service');
 
 const router = Router();
+
+// Only requests without credentials may start a guest session. Return 401 on
+// expiration so the shared HTTP client can refresh before retrying the turn.
+function authenticateIfPresent(req, res, next) {
+  if (req.headers.authorization === undefined) return next();
+  return authenticate(req, res, next);
+}
 
 const voiceUpload = multer({
   storage: multer.memoryStorage(),
@@ -35,19 +41,19 @@ const voiceUpload = multer({
 });
 
 // Public/Guest + Patient chat (Guest can run Group A read tools; Group B/C/D return REQUIRE_LOGIN card)
-router.post('/chat', optionalAuthenticate, aiAgentRateLimiter, aiAgentController.chat);
+router.post('/chat', authenticateIfPresent, aiAgentRateLimiter, aiAgentController.chat);
 
 // Public/Guest + Patient voice speech-to-text (in-memory only, never saved to disk or DB)
 router.post(
   '/transcribe',
-  optionalAuthenticate,
+  authenticateIfPresent,
   aiAgentRateLimiter,
   voiceUpload.single('audio'),
   aiAgentController.transcribeVoice,
 );
 
 // Public/Guest + Patient neural female Vietnamese text-to-speech
-router.post('/tts', optionalAuthenticate, aiAgentRateLimiter, aiAgentController.synthesizeVoice);
+router.post('/tts', authenticateIfPresent, aiAgentRateLimiter, aiAgentController.synthesizeVoice);
 
 // Authenticated Patient-only Human-in-the-Loop resume, threads & Zero-AI PDF stream
 router.post(
@@ -59,6 +65,13 @@ router.post(
 );
 
 router.get('/threads', authenticate, requireRoles(ROLES.PATIENT), aiAgentController.listThreads);
+
+router.post(
+  '/threads/:threadId/open',
+  authenticate,
+  requireRoles(ROLES.PATIENT),
+  aiAgentController.openThread,
+);
 
 router.get(
   '/threads/:threadId',
