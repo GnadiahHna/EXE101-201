@@ -13,7 +13,7 @@ vi.mock('./http', () => ({
 }));
 
 import { normalizePatientInfo } from './patient';
-import { normalizeAppointment } from './appointment';
+import { formatIntakeSummaryNarrative, normalizeAppointment } from './appointment';
 import { createPrescriptions, updatePrescriptions } from './prescription';
 import { extractAppointmentAllergies } from '../utils/appointmentAllergies';
 
@@ -77,6 +77,41 @@ describe('Issue #56 normalizers, allergy extraction, and prescription API envelo
     expect(appt.intakeSummary).toBe('Tóm tắt ngắn');
     expect(appt.intakeSummaryDoc?.bullets).toEqual(['Dị ứng: Penicillin', 'Triệu chứng: Ho']);
     expect(appt.patients?.[1].intake?.allergies).toEqual(['Penicillin']);
+  });
+
+  it('preserves object intakeSummaryDoc.narrative and stale flag and formats safely to string', () => {
+    const appt = normalizeAppointment({
+      id: 101,
+      status: 'CHECKED_IN',
+      intakeSummaryDoc: {
+        source: 'ai',
+        stale: true,
+        narrative: {
+          chiefComplaint: 'Ho khan kéo dài',
+          onsetAndDuration: '5 ngày',
+          progression: 'Tăng dần về đêm',
+          associatedSymptoms: ['Sốt nhẹ', 'Đau họng'],
+          redFlagsMentioned: [],
+        },
+        bullets: ['Dị ứng: Chưa ghi nhận'],
+      },
+    });
+
+    expect(appt.intakeSummaryDoc?.stale).toBe(true);
+    expect(appt.intakeSummaryDoc?.narrative).toEqual({
+      chiefComplaint: 'Ho khan kéo dài',
+      onsetAndDuration: '5 ngày',
+      progression: 'Tăng dần về đêm',
+      associatedSymptoms: ['Sốt nhẹ', 'Đau họng'],
+      redFlagsMentioned: [],
+      suggestedQuestions: [],
+      missingInfo: [],
+    });
+
+    const formatted = formatIntakeSummaryNarrative(appt.intakeSummaryDoc?.narrative);
+    expect(formatted).toContain('Ho khan kéo dài');
+    expect(formatted).toContain('5 ngày');
+    expect(formatted).toContain('Sốt nhẹ, Đau họng');
   });
 
   it('extracts per-patient and unattributed allergies cleanly for multi-patient appointments', () => {

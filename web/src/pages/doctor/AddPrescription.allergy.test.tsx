@@ -139,4 +139,66 @@ describe('AddPrescription allergy safety banner and overrideReason', () => {
       'Bệnh nhân đã test nội bì âm tính, bác sĩ theo dõi trực tiếp'
     );
   });
+
+  it('clears allergy warning and overrideReason when adding or removing medication rows', async () => {
+    fetchDetailMock.mockResolvedValue({ ok: true, data: multiPatientAppt });
+    createPrescriptionsMock.mockResolvedValue({
+      ok: false,
+      isAllergyWarning: true,
+      errorCode: 'ALLERGY_WARNING',
+      error: 'CẢNH BÁO DỊ ỨNG THUỐC: Penicillin',
+      allergyDetails: [
+        {
+          medicineName: 'Amoxicillin 500mg',
+          matchedAllergy: 'penicillin',
+          allergyGroup: 'Penicillin',
+          patientIndex: 1,
+          patientId: 2,
+          patientName: 'Bé Minh',
+          message: '[Bé Minh] Thuốc Amoxicillin 500mg có nguy cơ dị ứng Penicillin.',
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/doctor/appointment/77/prescription']}>
+        <Routes>
+          <Route path="/doctor/appointment/:id/prescription" element={<AddPrescription />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByPlaceholderText('Nhập tên biệt dược/thuốc')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('Nhập tên biệt dược/thuốc'), {
+      target: { value: 'Amoxicillin 500mg' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Số lượng'), { target: { value: '500' } });
+    fireEvent.change(screen.getByPlaceholderText('Số ngày/tuần'), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu đơn thuốc' }));
+
+    const reasonInput = await screen.findByLabelText(/Lý do lâm sàng bắt buộc/i);
+    fireEvent.change(reasonInput, { target: { value: 'Lý do tạm thời' } });
+
+    // Adding a row MUST clear stale warning & overrideReason
+    fireEvent.click(screen.getByRole('button', { name: '+ Thêm thuốc' }));
+    await waitFor(() => {
+      expect(screen.queryByText(/CẢNH BÁO NGUY CƠ DỊ ỨNG THUỐC/i)).not.toBeInTheDocument();
+    });
+
+    // Re-trigger warning with 2 rows present, then remove a row -> MUST also clear warning
+    const medInputs = screen.getAllByPlaceholderText('Nhập tên biệt dược/thuốc');
+    const qtyInputs = screen.getAllByPlaceholderText('Số lượng');
+    const durInputs = screen.getAllByPlaceholderText('Số ngày/tuần');
+    fireEvent.change(medInputs[1], { target: { value: 'Paracetamol 500mg' } });
+    fireEvent.change(qtyInputs[1], { target: { value: '500' } });
+    fireEvent.change(durInputs[1], { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu đơn thuốc' }));
+
+    expect(await screen.findByText(/CẢNH BÁO NGUY CƠ DỊ ỨNG THUỐC/i)).toBeInTheDocument();
+    const removeButtons = screen.getAllByRole('button', { name: '×' });
+    fireEvent.click(removeButtons[0]);
+    await waitFor(() => {
+      expect(screen.queryByText(/CẢNH BÁO NGUY CƠ DỊ ỨNG THUỐC/i)).not.toBeInTheDocument();
+    });
+  });
 });
