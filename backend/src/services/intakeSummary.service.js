@@ -4,6 +4,7 @@ const { Appointment, AuditLog } = require('../models');
 const { configService } = require('../config/config.service');
 const { generateStructured } = require('./gemini.client');
 const { redactPII } = require('../utils/chatText');
+const { enrichWithProfileAllergies } = require('./patientAllergyEnrichment');
 const ApiError = require('../utils/ApiError');
 const logger = require('../utils/logger');
 
@@ -118,6 +119,32 @@ function formatBullets(data, facts) {
   return bullets;
 }
 
+function computeIntakeSummaryHashForAppointment(enrichedAppointment) {
+  const intake = enrichedAppointment?.intake || {};
+  const patients = Array.isArray(enrichedAppointment?.patients) ? enrichedAppointment.patients : [];
+  const facts = renderServerFacts(intake, patients);
+
+  let narrativeRaw = '';
+  if (patients.length > 1) {
+    narrativeRaw = patients
+      .map((p, idx) => {
+        const pIntake = p.intake || {};
+        return `Bệnh nhân ${idx + 1} (${p.fullName || 'Khách'}):
+- Triệu chứng: ${pIntake.symptoms || intake.symptoms || enrichedAppointment.reason || 'Chưa cung cấp'}
+- Thời gian: ${pIntake.duration || intake.duration || 'Chưa rõ'}
+- Ghi chú: ${pIntake.notes || 'Không'}`;
+      })
+      .join('\n\n');
+  } else {
+    narrativeRaw = `Triệu chứng: ${intake.symptoms || enrichedAppointment.reason || 'Chưa cung cấp'}
+Thời gian: ${intake.duration || 'Chưa rõ'}
+Ghi chú thêm: ${intake.notes || 'Không'}`;
+  }
+
+  const inputHash = calculateInputHash(JSON.stringify(facts), narrativeRaw);
+  return { facts, narrativeRaw, inputHash };
+}
+
 /**
  * Generates or retrieves medical intake summary for the attending doctor.
  *
@@ -135,29 +162,11 @@ async function getIntakeSummary(doctorUser, appointmentId, forceRegenerate = fal
     throw new ApiError(404, 'Không tìm thấy lịch hẹn hoặc bạn không phải bác sĩ phụ trách');
   }
 
-  const intake = appointment.intake || {};
-  const patients = appointment.patients || [];
-  const facts = renderServerFacts(intake, patients);
-
-  // Patient raw narrative input
-  let narrativeRaw = '';
-  if (patients.length > 1) {
-    narrativeRaw = patients
-      .map((p, idx) => {
-        const pIntake = p.intake || {};
-        return `Bệnh nhân ${idx + 1} (${p.fullName || 'Khách'}):
-- Triệu chứng: ${pIntake.symptoms || intake.symptoms || appointment.reason || 'Chưa cung cấp'}
-- Thời gian: ${pIntake.duration || intake.duration || 'Chưa rõ'}
-- Ghi chú: ${pIntake.notes || 'Không'}`;
-      })
-      .join('\n\n');
-  } else {
-    narrativeRaw = `Triệu chứng: ${intake.symptoms || appointment.reason || 'Chưa cung cấp'}
-Thời gian: ${intake.duration || 'Chưa rõ'}
-Ghi chú thêm: ${intake.notes || 'Không'}`;
-  }
-
-  const currentInputHash = calculateInputHash(JSON.stringify(facts), narrativeRaw);
+  // Enrich with live PatientProfile allergies/history so cached summaries auto-invalidate on updates
+  const enrichedAppointment = await enrichWithProfileAllergies(appointment);
+  const intake = enrichedAppointment.intake || {};
+  const { facts, narrativeRaw, inputHash: currentInputHash } =
+    computeIntakeSummaryHashForAppointment(enrichedAppointment);
 
   // Check cached doc on appointment
   if (!forceRegenerate && appointment.intakeSummaryDoc && appointment.intakeSummaryDoc.inputHash === currentInputHash) {
@@ -287,6 +296,7 @@ Hãy tóm tắt có cấu trúc theo đúng schema JSON.`,
 
 module.exports = {
   getIntakeSummary,
+  computeIntakeSummaryHashForAppointment,
   renderServerFacts,
   calculateInputHash,
   formatBullets,
