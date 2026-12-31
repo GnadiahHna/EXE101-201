@@ -207,6 +207,12 @@ describe('UC-PAT-04: Đặt lịch khám nguyên tử (POST /appointments/create
     assert.equal(data.patients.length, 1);
     assert.equal(data.patients[0].fullName, 'Nguyễn Bệnh Nhân');
 
+    assert.equal(data.requiresPayment, false);
+    const profile = await PatientProfile.findOne({ ownerId: patient1Id, fullName: data.patients[0].fullName });
+    assert.ok(profile);
+    assert.equal(data.patients[0].id, profile.id);
+    assert.ok(await Appointment.exists({ id: data.id, 'patients.id': profile.id }));
+
     // Verify slot 1001 is now BOOKED with bookingRef = appointmentNo
     const updatedShift = await DoctorShift.findOne({ id: shift.id });
     const s1 = updatedShift.slots.find((s) => s.id === 1001);
@@ -612,6 +618,24 @@ describe('UC-PAT-04: Đặt lịch khám nguyên tử (POST /appointments/create
       assert.match(slot.bookingRef, /^OFF[A-F0-9]{8}$/);
     }
   });
+  it('never substitutes a different slot when the selected one was taken', async () => {
+    const shift = await DoctorShift.create({
+      doctorId, date: '2099-11-29', shift: 'MORNING', startTime: '08:00', endTime: '10:00',
+      maxPatients: 2, status: 'ACTIVE',
+      slots: [
+        { id: 9010, slotNumber: 1, startTime: '08:00', endTime: '08:30', status: 'BOOKED' },
+        { id: 9011, slotNumber: 2, startTime: '08:30', endTime: '09:00', status: 'AVAILABLE' },
+      ],
+    });
+    const res = await apiRequest('POST', `/appointments/create?specialtyId=${specialty1Id}`, {
+      token: patient2Token,
+      body: { shiftId: shift.id, slotId: 9010, patients: [{ fullName: 'Patient Safe' }] },
+    });
+    assert.equal(res.status, 409);
+    assert.equal(await Appointment.countDocuments({ shiftId: shift.id }), 0);
+    assert.equal((await DoctorShift.findOne({ id: shift.id })).slots[1].status, 'AVAILABLE');
+  });
+
   it('10. Fault Tolerance: if updating bookingRef fails after Appointment.create, Appointment remains in DB and slots remain BOOKED', async () => {
     const shift = await DoctorShift.create({
       doctorId,

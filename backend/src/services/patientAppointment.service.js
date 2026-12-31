@@ -333,6 +333,7 @@ async function bookAppointment(user, query = {}, body = {}) {
       });
 
       newPatientsToSave.push({
+        snapshotIndex: snapshotPatients.length - 1,
         fullName,
         gender,
         phoneNumber,
@@ -389,13 +390,16 @@ async function bookAppointment(user, query = {}, body = {}) {
       let candidateSlots = [];
       if (body.slotId != null || body.appointmentTime != null) {
         const reqSlotId = body.slotId != null ? Number(body.slotId) : null;
-        const targetIndex = availableSlots.findIndex((s) => (reqSlotId != null && s.id === reqSlotId) || (body.appointmentTime && s.startTime === body.appointmentTime));
-        if (targetIndex !== -1) {
-          if (availableSlots.length - targetIndex >= requestedSlotsCount) {
-            candidateSlots = availableSlots.slice(targetIndex, targetIndex + requestedSlotsCount);
-          } else {
-            candidateSlots = [availableSlots[targetIndex], ...availableSlots.filter((_, idx) => idx !== targetIndex)].slice(0, requestedSlotsCount);
-          }
+        const targetIndex = availableSlots.findIndex((s) =>
+          (reqSlotId == null || s.id === reqSlotId) &&
+          (body.appointmentTime == null || s.startTime === body.appointmentTime));
+        if (targetIndex < 0) {
+          throw new ApiError(409, 'Khung giờ đã chọn không còn trống. Vui lòng chọn lại.', 'SLOT_ALREADY_BOOKED');
+        }
+        if (availableSlots.length - targetIndex >= requestedSlotsCount) {
+          candidateSlots = availableSlots.slice(targetIndex, targetIndex + requestedSlotsCount);
+        } else {
+          candidateSlots = [availableSlots[targetIndex], ...availableSlots.filter((_, idx) => idx !== targetIndex)].slice(0, requestedSlotsCount);
         }
       }
       if (!candidateSlots.length) {
@@ -582,7 +586,7 @@ async function bookAppointment(user, query = {}, body = {}) {
   // 10. Best-effort auto-save new patient profiles (failures will not roll back appointment)
   for (const newP of newPatientsToSave) {
     try {
-      const exists = await PatientProfile.findOne({
+      let profile = await PatientProfile.findOne({
         ownerId: user.id,
         fullName: newP.fullName,
         dob: newP.dob,
@@ -590,13 +594,13 @@ async function bookAppointment(user, query = {}, body = {}) {
         isArchived: false,
       });
 
-      if (!exists) {
+      if (!profile) {
         const count = await PatientProfile.countDocuments({
           ownerId: user.id,
           isArchived: false,
         });
         if (count < patientProfileService.MAX_PROFILES_PER_USER) {
-          await PatientProfile.create({
+          profile = await PatientProfile.create({
             ownerId: user.id,
             fullName: newP.fullName,
             gender: newP.gender,
@@ -611,8 +615,16 @@ async function bookAppointment(user, query = {}, body = {}) {
           });
         }
       }
+      if (profile) {
+        const path = `patients.${newP.snapshotIndex}.id`;
+        const linked = await Appointment.updateOne(
+          { id: appointment.id, patientId: user.id, [path]: null },
+          { $set: { [path]: profile.id } },
+        );
+        if (linked.matchedCount) appointment.patients[newP.snapshotIndex].id = profile.id;
+      }
     } catch (saveErr) {
-      // Log error silently, do not fail the appointment
+      console.warn('Could not link appointment profile', appointment.id, saveErr.name);
     }
   }
 
@@ -1331,7 +1343,7 @@ async function cancelPatientAppointment(user, appointmentId, body = {}, req = nu
 
 
 /**
- * Send email confirmation with deposit receipt for booked appointment
+ * Send appointment details for booked appointment
  */
 async function sendAppointmentConfirmationEmail(user, appointmentNoOrId) {
   if (!user || user.userType !== ROLES.PATIENT) {

@@ -25,7 +25,6 @@ const VALID_TRANSITIONS = Object.freeze({
   ]),
   [APPOINTMENT_STATUSES.CONFIRMED]: Object.freeze([
     APPOINTMENT_STATUSES.CHECKED_IN,
-    APPOINTMENT_STATUSES.COMPLETED,
     APPOINTMENT_STATUSES.CANCELLED,
     APPOINTMENT_STATUSES.RESCHEDULED,
     APPOINTMENT_STATUSES.EXPIRED,
@@ -241,6 +240,12 @@ class AppointmentStateService {
       _id: existing._id,
       status: existing.status,
     };
+
+    if (toStatus === APPOINTMENT_STATUSES.NO_SHOW) {
+      conditionalFilter.checkedIn = { $ne: true };
+      conditionalFilter.checkedInAt = null;
+      conditionalFilter['patients.checkedInAt'] = { $not: { $type: 'date' } };
+    }
 
     const updated = await Appointment.findOneAndUpdate(
       conditionalFilter,

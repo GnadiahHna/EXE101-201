@@ -7,6 +7,7 @@ const appointmentStateService = require('../services/appointmentState.service');
 const stateService = appointmentStateService.appointmentStateService || appointmentStateService;
 const auditService = require('../services/audit.service');
 const { parseClinicDateTimeToUtc } = require('../utils/timezone');
+const { releaseForAppointment } = require('../services/voucherRedemption.service');
 
 const JOB_LOCK_NAME = 'no_show_maintenance_job';
 const LOCK_TTL_MS = 120000; // 2 minutes
@@ -27,7 +28,7 @@ async function runNoShowScan() {
   try {
     const now = clock.now();
     const tz = env.clinicTimeZone || 'Asia/Ho_Chi_Minh';
-    const todayStr = now.toISOString().slice(0, 10);
+    const todayStr = clock.today();
 
     // 1. Quá ngày hoặc quá giờ hẹn trong ngày: Lịch hẹn chờ phê duyệt (PENDING_CONFIRMATION) quá giờ hẹn mà chưa được xác nhận -> chuyển EXPIRED (Quá hạn)
     const currentTimeStr = clock.currentTime();
@@ -58,7 +59,10 @@ async function runNoShowScan() {
             fromStatuses: [APPOINTMENT_STATUSES.PENDING_CONFIRMATION],
             toStatus: APPOINTMENT_STATUSES.EXPIRED,
             actor: { id: 0, role: 'SYSTEM' },
-            extraFields: { note: 'Tự động chuyển sang Quá hạn do qua giờ/ngày hẹn mà chưa được xác nhận' },
+            extraFields: {
+              voucherReleasePending: true,
+              note: 'Tự động chuyển sang Quá hạn do qua giờ/ngày hẹn mà chưa được xác nhận',
+            },
           });
         } catch (err) {
           console.warn(`[noShowScan] Lỗi chuyển trạng thái EXPIRED cho lịch #${apptIdentifier}:`, err.message);
@@ -68,49 +72,44 @@ async function runNoShowScan() {
       if (pendingExpiredList.length < BATCH_SIZE) break;
     }
 
-    // 2. Quá ngày: Lịch hẹn đã xác nhận (CONFIRMED) quá ngày hẹn -> chuyển COMPLETED (Đã xong)
-    let confirmedLastId = 0;
+    // 2. Mark release in the same atomic transition so a failed release can be retried (batched)
+    let voucherLastId = 0;
     for (let batchIdx = 0; batchIdx < MAX_BATCHES_PER_RUN; batchIdx += 1) {
-      const confirmedQuery = {
-        type: { $ne: 'ONLINE' },
-        status: APPOINTMENT_STATUSES.CONFIRMED,
-        appointmentDate: { $lt: todayStr },
+      const voucherQuery = {
+        status: APPOINTMENT_STATUSES.EXPIRED,
+        voucherReleasePending: true,
       };
-      if (confirmedLastId > 0) confirmedQuery.id = { $gt: confirmedLastId };
+      if (voucherLastId > 0) voucherQuery.id = { $gt: voucherLastId };
 
-      const confirmedPassedList = await Appointment.find(confirmedQuery)
+      const expired = await Appointment.find(voucherQuery)
         .sort({ id: 1 })
         .limit(BATCH_SIZE)
         .lean();
-      if (confirmedPassedList.length === 0) break;
-      confirmedLastId = confirmedPassedList[confirmedPassedList.length - 1].id || confirmedLastId;
+      if (expired.length === 0) break;
+      voucherLastId = expired[expired.length - 1].id || voucherLastId;
 
-      for (const appt of confirmedPassedList) {
-        const apptIdentifier = appt.id ?? String(appt._id);
+      for (const appt of expired) {
         try {
-          await stateService.transition({
-            appointmentId: apptIdentifier,
-            fromStatuses: [APPOINTMENT_STATUSES.CONFIRMED],
-            toStatus: APPOINTMENT_STATUSES.COMPLETED,
-            actor: { id: 0, role: 'SYSTEM' },
-            extraFields: { note: 'Tự động chuyển sang Đã xong do lịch hẹn đã xác nhận và đã qua ngày khám' },
-          });
+          await releaseForAppointment(appt, { role: 'SYSTEM' });
+          await Appointment.updateOne({ _id: appt._id }, { $unset: { voucherReleasePending: 1 } });
         } catch (err) {
-          console.warn(`[noShowScan] Lỗi chuyển trạng thái COMPLETED cho lịch #${apptIdentifier}:`, err.message);
+          console.warn(`[noShowScan] Voucher release pending for #${appt.id}`, err.code);
         }
       }
 
-      if (confirmedPassedList.length < BATCH_SIZE) break;
+      if (expired.length < BATCH_SIZE) break;
     }
 
-    // 3. Trong ngày hôm nay: Find appointments that are CONFIRMED but past shift end (batch-fetch shifts to avoid N+1)
+    // 3. Catch missed scans after downtime without assuming a visit took place (batched + batch shift lookup)
     let todayLastId = 0;
     for (let batchIdx = 0; batchIdx < MAX_BATCHES_PER_RUN; batchIdx += 1) {
       const todayQuery = {
         type: { $ne: 'ONLINE' },
         status: APPOINTMENT_STATUSES.CONFIRMED,
-        appointmentDate: todayStr,
-        checkedIn: false,
+        appointmentDate: { $lte: todayStr },
+        checkedIn: { $ne: true },
+        checkedInAt: null,
+        'patients.checkedInAt': { $not: { $type: 'date' } },
       };
       if (todayLastId > 0) todayQuery.id = { $gt: todayLastId };
 
@@ -139,7 +138,7 @@ async function runNoShowScan() {
           // Transition to NO_SHOW via State Machine
           const apptIdentifier = appt.id ?? String(appt._id);
           try {
-            await stateService.transition({
+            const { changed } = await stateService.transition({
               appointmentId: apptIdentifier,
               fromStatuses: [APPOINTMENT_STATUSES.CONFIRMED],
               toStatus: APPOINTMENT_STATUSES.NO_SHOW,
@@ -147,11 +146,15 @@ async function runNoShowScan() {
               extraFields: { note: 'Tự động đánh dấu No-show do bệnh nhân không đến khám trong ca trực' },
             });
 
-            // Increment patient penalty counter & apply booking lock if threshold reached
-            const patientUser = await User.findOne({ id: appt.patientId });
-            if (patientUser) {
-              patientUser.noShowCount = (patientUser.noShowCount || 0) + 1;
+            if (!changed) continue;
 
+            // Increment patient penalty counter atomically & apply booking lock if threshold reached
+            const patientUser = await User.findOneAndUpdate(
+              { id: appt.patientId },
+              { $inc: { noShowCount: 1 } },
+              { returnDocument: 'after' },
+            );
+            if (patientUser) {
               const lockThreshold = env.cancelLockThreshold || 3;
               if (patientUser.noShowCount >= lockThreshold) {
                 const lockDurationHours = env.bookingLockDurationHours || 24;
@@ -160,15 +163,14 @@ async function runNoShowScan() {
                 patientUser.bookingLockedUntil = new Date(now.getTime() + lockDurationHours * 3600 * 1000);
                 patientUser.bookingLockedReason = `Đạt ngưỡng ${lockThreshold} lần không đến khám (No-show)`;
 
+                await patientUser.save();
                 await auditService.log({
                   actor: { id: 0, role: 'SYSTEM' },
-                  action: AUDIT_ACTIONS.PATIENT_LOCKED,
-                  target: { id: patientUser.id, role: 'Patient' },
-                  note: `Khóa tài khoản bệnh nhân do No-show ${patientUser.noShowCount} lần`,
+                  action: AUDIT_ACTIONS.USER_LOCK,
+                  resource: { id: patientUser.id, type: 'User' },
+                  reason: `Khóa tài khoản bệnh nhân do No-show ${patientUser.noShowCount} lần`,
                 });
               }
-
-              await patientUser.save();
             }
           } catch (transErr) {
             console.warn(`[noShowScan] Lỗi chuyển trạng thái NO_SHOW cho lịch #${apptIdentifier}:`, transErr.message);

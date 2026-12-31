@@ -23,7 +23,7 @@ Mục đích: Định nghĩa chi tiết quy tắc kiểm soát truy cập (Acces
 
 | Endpoint | Method | Vai trò được phép | Quy tắc sở hữu (Ownership Rule) | Kịch bản kiểm thử âm (Negative Test Case) | Mã phản hồi |
 | :--- | :---: | :--- | :--- | :--- | :---: |
-| `/api/patients-info/:id` | `GET` | `Patient`, `Admin`, `Receptionist` | Nếu là `Patient`: bắt buộc `profile.ownerId === user.id` | Patient A dùng token của mình xem hồ sơ ID của Patient B | **`403 Forbidden`** |
+| `/api/patients-info/:id` | `GET` | `Patient`, `Admin`, `Receptionist`, `Doctor` | Bệnh nhân phải sở hữu hồ sơ. Bác sĩ phải có lịch đã xác nhận, đang tiếp nhận, đang khám hoặc đã hoàn thành khớp cả `patientId` và `patients.id`. | Patient A dùng token của mình xem hồ sơ ID của Patient B | **`403 Forbidden`** |
 | `/api/patients-info/update/:id` | `PUT` | `Patient` | Bắt buộc `profile.ownerId === user.id` | Patient A sửa họ tên/SĐT trong hồ sơ của Patient B | **`403 Forbidden`** |
 | `/api/patients-info/delete/:id` | `DELETE` | `Patient` | Bắt buộc `profile.ownerId === user.id` | Patient A yêu cầu xóa hồ sơ của Patient B | **`403 Forbidden`** |
 | `/api/appointments/:id` | `GET` | `Patient` | Bắt buộc `appointment.patientId === user.id` | Patient A đọc chi tiết lịch hẹn ID của Patient B | **`404 Not Found`** |

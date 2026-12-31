@@ -150,6 +150,7 @@ const appointmentSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    voucherReleasePending: { type: Boolean, index: { sparse: true } },
     paymentStatus: {
       type: String,
       default: null,

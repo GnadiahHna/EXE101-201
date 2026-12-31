@@ -398,6 +398,16 @@ describe('PHASE 3: Authorization (IDOR) & Public Data Leakage Security Suite', (
     assert.equal(treatingDocRes.status, 200);
     assert.deepEqual(treatingDocRes.body.data.allergies, ['Penicillin']);
 
+    const sibling = await PatientProfile.create({
+      ownerId: patientB.id, fullName: 'Người thân', gender: 'Male',
+      dob: '1994-01-01', phoneNumber: '0908765432', relationship: 'Khác',
+    });
+    const readAsDoctor = (id) => apiRequest('GET', `/patients-info/${id}`, { token: tokenDoctorA });
+    assert.equal((await readAsDoctor(sibling.id)).status, 403);
+    await PatientProfile.deleteOne({ id: sibling.id });
+    await Appointment.updateOne({ id: linkedAppt.id }, { $set: { status: 'CANCELLED' } });
+    assert.equal((await readAsDoctor(profileB.id)).status, 403);
+
     // Receptionist gets masked non-clinical operational DTO only
     const recepRes = await apiRequest('GET', `/patients-info/${profileB.id}`, {
       token: tokenReceptionist,

@@ -698,6 +698,7 @@ async function unlockUser(actor, targetId, { reason = null, req = null } = {}) {
     user.bookingLockedAt = null;
     user.bookingLockedUntil = null;
     user.bookingLockedReason = null;
+    user.noShowCount = 0;
     user.bookingUnlockedAt = clock.now();
   }
   await user.save();
@@ -772,6 +773,7 @@ async function unlockBookingLock(actor, targetId, { reason = null, req = null } 
   user.bookingLockedAt = null;
   user.bookingLockedUntil = null;
   user.bookingLockedReason = null;
+  user.noShowCount = 0;
   user.bookingUnlockedAt = now;
   await user.save();
 

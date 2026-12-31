@@ -2,7 +2,7 @@ const { PatientProfile, Appointment } = require('../models');
 const ApiError = require('../utils/ApiError');
 const { parsePositiveInt, normalizeGender } = require('../utils/normalizers');
 const { maskPhone } = require('../utils/masking');
-const { ROLES, AUDIT_ACTIONS } = require('../constants/enums');
+const { ROLES, AUDIT_ACTIONS, APPOINTMENT_STATUSES } = require('../constants/enums');
 const { recordAudit } = require('./audit.service');
 const env = require('../config/env');
 
@@ -92,7 +92,12 @@ async function getProfileById(user, profileId, req = null) {
   if (actorRole === ROLES.DOCTOR) {
     const hasTreatingLink = await Appointment.exists({
       doctorId: Number(user.id),
-      $or: [{ 'patients.id': profile.id }, { patientId: profile.ownerId }],
+      patientId: profile.ownerId,
+      'patients.id': profile.id,
+      status: { $in: [
+        APPOINTMENT_STATUSES.CONFIRMED, APPOINTMENT_STATUSES.CHECKED_IN,
+        APPOINTMENT_STATUSES.IN_PROGRESS, APPOINTMENT_STATUSES.COMPLETED,
+      ] },
     });
     if (!hasTreatingLink) {
       throw new ApiError(

@@ -1113,10 +1113,8 @@ async function markNoShowByStaff(actor, appointmentId, { note } = {}) {
 
   // Tăng số lần noShow của bệnh nhân
   try {
-    const patientUser = await User.findOne({ id: appointment.patientId });
-    if (patientUser) {
-      patientUser.noShowCount = (patientUser.noShowCount || 0) + 1;
-      await patientUser.save();
+    if (transitionResult.changed) {
+      await User.updateOne({ id: appointment.patientId }, { $inc: { noShowCount: 1 } });
     }
   } catch (userErr) {
     console.warn('[receptionistAppointment] Failed to increment user noShowCount:', userErr.message);
