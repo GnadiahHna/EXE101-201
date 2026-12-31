@@ -1,3 +1,4 @@
+import { readDraft, writeDraft } from '../../../utils/patientDraft';
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Col, Form, Row, Spinner } from "react-bootstrap";
 import {
@@ -83,6 +84,7 @@ function mapToPatientSelection(p: PatientInfo): PatientSelection {
 export default function Step3Patients() {
   const { state, dispatch } = useAppt();
   const { user, isAuthenticated } = useAuth();
+  const ownerId = String(user?.id ?? 'guest');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [patients, setPatients] = useState<PatientInfo[]>([]);
@@ -105,11 +107,11 @@ export default function Step3Patients() {
   // Load form data from sessionStorage on mount (including pre-fill from Chatbot)
   useEffect(() => {
     try {
-      const saved = sessionStorage.getItem(STORAGE_KEY);
+      const saved = readDraft(STORAGE_KEY, ownerId);
       let initialData = saved ? JSON.parse(saved) : {};
 
       // Check chatbot pre-fill draft
-      const chatbotDraft = sessionStorage.getItem('appointment_intake_draft');
+      const chatbotDraft = readDraft('appointment_intake_draft', ownerId);
       if (chatbotDraft) {
         const parsedDraft = JSON.parse(chatbotDraft);
         if (parsedDraft.symptoms && !initialData.symptoms) {
@@ -124,16 +126,16 @@ export default function Step3Patients() {
     } catch (err) {
       console.error('Error loading form from sessionStorage:', err);
     }
-  }, []);
+  }, [ownerId]);
 
   // Save form data to sessionStorage whenever it changes
   useEffect(() => {
     try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(manualForm));
+      writeDraft(STORAGE_KEY, ownerId, JSON.stringify(manualForm));
     } catch (err) {
       console.error('Error saving form to sessionStorage:', err);
     }
-  }, [manualForm]);
+  }, [manualForm, ownerId]);
 
   useEffect(() => {
     let active = true;
@@ -579,7 +581,7 @@ export default function Step3Patients() {
                   <span className="me-2">⚠️</span>
                   <span><strong>Chế độ thử nghiệm:</strong> Bản demo học thuật, dùng dữ liệu giả, không thay thế bác sĩ.</span>
                 </div>
-                {sessionStorage.getItem('appointment_intake_draft') && (
+                {readDraft('appointment_intake_draft', ownerId) && (
                   <div className="alert alert-info py-1 px-2 mb-2 small d-flex justify-content-between align-items-center">
                     <span>💡 <em>Thông tin triệu chứng đã được điền sẵn từ cuộc trò chuyện với Trợ lý AI. Vui lòng kiểm tra và chỉnh sửa nếu cần.</em></span>
                     <button

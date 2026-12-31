@@ -37,6 +37,7 @@ import {
   deleteAiAgentThread,
   downloadAiMedicalReportPdf,
   fetchAiAgentThreadDetail,
+  openAiAgentThread,
   fetchAiAgentThreads,
   resumeAiAgentAction,
   sendAiAgentChat,
@@ -86,6 +87,7 @@ type RetryAction =
     }
   | {
       kind: 'resume';
+      confirmationId: string;
       approved: boolean;
     };
 
@@ -190,6 +192,12 @@ const QUICK_SUGGESTIONS: QuickSuggestion[] = [
 ];
 
 export default function AiAssistantPage() {
+  const { user, authReady } = useAuth();
+  if (!authReady) return null;
+  return <AssistantSession key={user?.id ?? 'guest'} />;
+}
+
+function AssistantSession() {
   const navigate = useNavigate();
   const location = useLocation();
   const { setTheme } = useTheme();
@@ -236,9 +244,6 @@ export default function AiAssistantPage() {
       options?: { startFreshThread?: boolean; skipUserBubble?: boolean; replaceErrorId?: string },
     ) => Promise<void>
   >(async () => {});
-  const handleResumeConfirmRef = useRef<
-    (approved: boolean, options?: { replaceErrorId?: string }) => Promise<void>
-  >(async () => {});
   const handleStartNewChatRef = useRef<() => void>(() => {});
   const startVoiceListenRef = useRef<() => void>(() => {});
 
@@ -274,13 +279,14 @@ export default function AiAssistantPage() {
     };
   }, []);
 
-  const hasPendingConfirm = useMemo(
-    () =>
-      messages.some((m) =>
-        m.cards?.some((c) => c.type === 'CONFIRM_REQUIRED' && !c.settledStatus),
-      ),
-    [messages],
-  );
+  const pendingConfirmationId = useMemo(() => {
+    for (const message of [...messages].reverse()) {
+      for (const card of message.cards ?? []) {
+        if (card.type === 'CONFIRM_REQUIRED' && !card.settledStatus) return card.confirmationId;
+      }
+    }
+    return undefined;
+  }, [messages]);
 
   const latestPdfToken = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -337,7 +343,6 @@ export default function AiAssistantPage() {
       if (!cleanTranscript || isStaffRole || isSendingRef.current) return;
 
       const localCmd = parseLocalVoiceCommand(cleanTranscript, {
-        hasPendingConfirm,
         hasLatestPdf: Boolean(latestPdfToken),
       });
 
@@ -353,12 +358,6 @@ export default function AiAssistantPage() {
         }
         if (localCmd.type === 'STOP_SPEAKING') {
           voiceOutput.stop();
-          return;
-        }
-        if (localCmd.type === 'CONFIRM_PENDING') {
-          clearPendingVoiceSend();
-          clearRelistenTimer();
-          void handleResumeConfirmRef.current(localCmd.approved);
           return;
         }
         if (localCmd.type === 'NEW_CHAT') {
@@ -422,7 +421,6 @@ export default function AiAssistantPage() {
       autoSendVoice,
       clearPendingVoiceSend,
       clearRelistenTimer,
-      hasPendingConfirm,
       isStaffRole,
       latestPdfToken,
       navigate,
@@ -526,7 +524,7 @@ export default function AiAssistantPage() {
   }, [refreshThreads]);
 
   const loadThreadDetail = useCallback(
-    async (targetThreadId: string) => {
+    async (targetThreadId: string, restore = false) => {
       if (!authReady || !isPatient || isSending) return;
       clearPendingVoiceSend();
       clearRelistenTimer();
@@ -536,7 +534,8 @@ export default function AiAssistantPage() {
       }
       try {
         setIsSending(true);
-        const detail = await fetchAiAgentThreadDetail(targetThreadId);
+        const detail = await (restore ? openAiAgentThread : fetchAiAgentThreadDetail)(targetThreadId);
+        if (restore) void refreshThreads();
         setThreadId(detail.threadId);
         sessionStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, detail.threadId);
         setMessages(
@@ -570,6 +569,7 @@ export default function AiAssistantPage() {
       clearRelistenTimer,
       isPatient,
       isSending,
+      refreshThreads,
       showError,
       voiceInput,
       voiceOutput,
@@ -579,7 +579,7 @@ export default function AiAssistantPage() {
   // Restore saved thread once auth hydration completes if logged in and no query prompt overrides
   useEffect(() => {
     if (authReady && isPatient && threadId && messages.length === 0 && !searchParams.get('prompt')) {
-      void loadThreadDetail(threadId);
+      void loadThreadDetail(threadId, true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authReady, isPatient]);
@@ -635,6 +635,7 @@ export default function AiAssistantPage() {
         const replyId = `a_${Date.now()}`;
         const res = await sendAiAgentChat({
           threadId: effectiveThreadId,
+          confirmationId: startFresh ? undefined : pendingConfirmationId,
           message: clean,
           displayMessage: cleanDisplay,
         }, (part) => setPreview({ id: replyId, role: 'assistant', ...part }));
@@ -679,6 +680,7 @@ export default function AiAssistantPage() {
       clearPendingVoiceSend,
       clearRelistenTimer,
       isPatient,
+      pendingConfirmationId,
       isSending,
       isStaffRole,
       refreshThreads,
@@ -719,7 +721,7 @@ export default function AiAssistantPage() {
   }, [isStaffRole, searchParams, setSearchParams]);
 
   const handleResumeConfirm = useCallback(
-    async (approved: boolean, options?: { replaceErrorId?: string }) => {
+    async (approved: boolean, confirmationId: string, options?: { replaceErrorId?: string }) => {
       if (!threadId || isSending) return;
       clearPendingVoiceSend();
       clearRelistenTimer();
@@ -738,6 +740,7 @@ export default function AiAssistantPage() {
         const res = await resumeAiAgentAction(
           {
             threadId,
+            confirmationId,
             approved,
           },
           (part) => setPreview({ id: replyId, role: 'assistant', ...part }),
@@ -764,7 +767,7 @@ export default function AiAssistantPage() {
             role: 'assistant',
             text: failure.text,
             isError: true,
-            retryAction: failure.retry ? { kind: 'resume', approved } : undefined,
+            retryAction: failure.retry ? { kind: 'resume', approved, confirmationId } : undefined,
           },
         ]);
       } finally {
@@ -793,7 +796,7 @@ export default function AiAssistantPage() {
         replaceErrorId: errorMsgId,
       });
     } else {
-      await handleResumeConfirm(action.approved, { replaceErrorId: errorMsgId });
+      await handleResumeConfirm(action.approved, action.confirmationId, { replaceErrorId: errorMsgId });
     }
   };
 
@@ -813,9 +816,8 @@ export default function AiAssistantPage() {
 
   useEffect(() => {
     handleSendMessageRef.current = handleSendMessage;
-    handleResumeConfirmRef.current = handleResumeConfirm;
     handleStartNewChatRef.current = handleStartNewChat;
-  }, [handleSendMessage, handleResumeConfirm, handleStartNewChat]);
+  }, [handleSendMessage, handleStartNewChat]);
 
   const handleToggleMic = () => {
     if (isSending || isStaffRole || voiceInput.isTranscribing) return;
@@ -1251,7 +1253,7 @@ export default function AiAssistantPage() {
                         disabled={isSending}
                         isLatestMessage={msgIdx === visibleMessages.length - 1}
                         onSendPrompt={(p, display) => void handleSendMessage(p, display)}
-                        onResumeConfirm={(approved) => void handleResumeConfirm(approved)}
+                        onResumeConfirm={(approved, id) => void handleResumeConfirm(approved, id)}
                         onOpenQrCheckin={(target) => setQrTarget(target)}
                       />
                     )}

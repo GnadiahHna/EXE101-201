@@ -149,7 +149,7 @@ export type AiUiCard =
       ttlSeconds: number;
     }
   | {
-      type: 'CONFIRM_REQUIRED';
+      type: 'CONFIRM_REQUIRED'; confirmationId: string;
       items: AiConfirmItem[];
       settledStatus?: 'APPROVED' | 'CANCELLED' | 'SUPERSEDED';
     }
@@ -165,7 +165,7 @@ export type AiAgentTurnResponse = {
   text: string;
   urgency: 'normal' | 'emergency';
   uiPayload: AiUiCard[];
-  interruptState: { type: 'CONFIRM_REQUIRED'; items: AiConfirmItem[] } | null;
+  interruptState: { type: 'CONFIRM_REQUIRED'; confirmationId: string; items: AiConfirmItem[] } | null;
   approved?: boolean;
 };
 
@@ -192,7 +192,7 @@ export type AiThreadDetail = {
   threadId: string;
   title: string;
   hasPendingInterrupt: boolean;
-  pendingInterrupt: { type: 'CONFIRM_REQUIRED'; items: AiConfirmItem[] } | null;
+  pendingInterrupt: { type: 'CONFIRM_REQUIRED'; confirmationId: string; items: AiConfirmItem[] } | null;
   turns: AiThreadTurn[];
   updatedAt: string | null;
 };
@@ -265,6 +265,7 @@ async function requestTurn(path: string, payload: object, preview?: PreviewHandl
 }
 
 export async function sendAiAgentChat(payload: {
+  confirmationId?: string;
   threadId?: string | null;
   message: string;
   displayMessage?: string | null;
@@ -273,6 +274,7 @@ export async function sendAiAgentChat(payload: {
 }
 
 export async function resumeAiAgentAction(payload: {
+  confirmationId: string;
   threadId: string;
   approved: boolean;
 }, preview?: PreviewHandler): Promise<AiAgentTurnResponse> {
@@ -282,6 +284,11 @@ export async function resumeAiAgentAction(payload: {
 export async function fetchAiAgentThreads(): Promise<AiThreadSummary[]> {
   const res = await http.get('/ai-agent/threads');
   return Array.isArray(res.data?.data) ? (res.data.data as AiThreadSummary[]) : [];
+}
+
+export async function openAiAgentThread(threadId: string): Promise<AiThreadDetail> {
+  const res = await http.post(`/ai-agent/threads/${encodeURIComponent(threadId)}/open`);
+  return res.data.data;
 }
 
 export async function fetchAiAgentThreadDetail(threadId: string): Promise<AiThreadDetail> {

@@ -1,4 +1,5 @@
 import axios, { type AxiosRequestConfig } from 'axios';
+import { draftOwner } from '../utils/patientDraft';
 
 export const base: string = (import.meta.env.VITE_API_URL || 'http://localhost:3000/api').replace(/\/+$/, '');
 
@@ -122,14 +123,23 @@ http.interceptors.response.use(
       !originalRequest.url?.includes('/auth/logout')
     ) {
       originalRequest._retry = true;
+      const previousOwner = draftOwner();
 
       try {
         const refreshed = await refreshAccessToken();
-        if (originalRequest.headers) {
-          originalRequest.headers.Authorization = `Bearer ${refreshed.token}`;
+        // A different account may have replaced the shared refresh cookie in another tab.
+        // Never replay the previous account's mutation under that new identity.
+        if (refreshed?.token && previousOwner === String(refreshed.user?.id)) {
+          if (originalRequest.headers) {
+            originalRequest.headers.Authorization = `Bearer ${refreshed.token}`;
+          }
+          return http(originalRequest);
         }
-        return http(originalRequest);
+        window.dispatchEvent(new Event('auth-expired'));
       } catch (refreshErr) {
+        if (!getAccessToken()) {
+          window.dispatchEvent(new Event('auth-expired'));
+        }
         return Promise.reject(refreshErr);
       }
     }

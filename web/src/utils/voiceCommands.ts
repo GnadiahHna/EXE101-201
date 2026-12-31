@@ -3,7 +3,6 @@ import type { AiConfirmItem, AiUiCard } from '../api/aiAgent';
 export type LocalVoiceCommand =
   | { type: 'STOP_VOICE' }
   | { type: 'STOP_SPEAKING' }
-  | { type: 'CONFIRM_PENDING'; approved: boolean }
   | { type: 'NEW_CHAT' }
   | { type: 'SET_THEME'; mode: 'dark' | 'light' }
   | { type: 'NAVIGATE'; path: string; label: string }
@@ -21,22 +20,13 @@ function normalizeCommandText(raw: string): string {
     .trim();
 }
 
-const CONFIRM_EXACT =
-  /^(xac nhan|dong y|ok|oke|okay|yes|chot|dat di|dat luon|duoc roi|vang|u|da dong y|da xac nhan)$/;
-const CONFIRM_PHRASE = /\b(xac nhan|dong y|chot lich|dat luon|dat di|xac nhan giup)\b/;
-const REJECT_EXACT =
-  /^(huy|huy bo|khong|thoi|cancel|no|tu choi|dung dat|khong dat nua|khong dong y)$/;
-const REJECT_PHRASE =
-  /\b(huy bo|huy di|khong dat nua|khong dong y|thoi khong|dung dat|tu choi|thoi huy)\b/;
-const NEGATION_WORD = /\b(khong|dung|chua|huy|thoi|cancel|no)\b/;
-
 /**
- * Matches instant client-side voice commands (navigation, dark mode, confirm/cancel pending card,
+ * Matches instant client-side voice commands (navigation, dark mode,
  * stop mic/speaker, download latest PDF, new chat). Returns null for regular AI clinic queries.
  */
 export function parseLocalVoiceCommand(
   rawText: string,
-  context: { hasPendingConfirm: boolean; hasLatestPdf: boolean },
+  context: { hasLatestPdf: boolean },
 ): LocalVoiceCommand | null {
   const clean = normalizeCommandText(rawText);
   if (!clean || clean.length > 64) {
@@ -55,16 +45,6 @@ export function parseLocalVoiceCommand(
   // Stop TTS speaker only
   if (/^(im lang|ngung doc|dung doc|tat loa)$/.test(clean)) {
     return { type: 'STOP_SPEAKING' };
-  }
-
-  // Confirm / Cancel active CONFIRM_REQUIRED card by voice
-  if (context.hasPendingConfirm && clean.length <= 52) {
-    if (REJECT_EXACT.test(clean) || REJECT_PHRASE.test(clean)) {
-      return { type: 'CONFIRM_PENDING', approved: false };
-    }
-    if (!NEGATION_WORD.test(clean) && (CONFIRM_EXACT.test(clean) || CONFIRM_PHRASE.test(clean))) {
-      return { type: 'CONFIRM_PENDING', approved: true };
-    }
   }
 
   // Start new conversation

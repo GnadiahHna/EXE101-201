@@ -1,7 +1,7 @@
 import { Row, Col, Card, Button } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
 import type { Doctor } from '../../api/doctor';
-import '../../styles/doctor-card.css';
+import { getDoctorImagePath } from '../../utils/doctorImage';
 
 interface DoctorCardListProps {
   doctors: Doctor[];
@@ -23,16 +23,15 @@ export default function DoctorCardList({ doctors }: DoctorCardListProps) {
       {doctors.map((doctor) => (
         <Col key={doctor.id} md={6} lg={4}>
           <Card className="doctor-card h-100">
-            <div className="doctor-card__image-wrapper">
-              <img
-                src="/img/doctor-placeholder.jpg"
+            {(doctor.avatarUrl || doctor.imageUrl || getDoctorImagePath(doctor.fullName)) && (
+              <Card.Img
+                variant="top"
+                src={doctor.avatarUrl || doctor.imageUrl || getDoctorImagePath(doctor.fullName) || undefined}
                 alt={doctor.fullName}
-                className="doctor-card__image"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = '/img/doctor-placeholder.jpg';
-                }}
+                className="object-fit-cover"
+                onError={(event) => { event.currentTarget.hidden = true; }}
               />
-            </div>
+            )}
             <Card.Body className="doctor-card__body">
               <Card.Title className="doctor-card__name">{doctor.fullName}</Card.Title>
               {doctor.degree && (

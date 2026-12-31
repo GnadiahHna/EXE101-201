@@ -1,3 +1,5 @@
+import { readDraft, writeDraft } from '../utils/patientDraft';
+import { useAuth } from '../hooks/useAuth';
 import { createContext, useContext, useEffect, useMemo, useReducer } from "react";
 
 export type ShiftName = "MORNING" | "AFTERNOON" | "EVENING";
@@ -242,8 +244,15 @@ export const useAppt = () => {
 };
 
 export function AppointmentProvider({ children }: { children: React.ReactNode }) {
-  const saved = typeof window !== "undefined" ? sessionStorage.getItem("appt") : null;
+  const { user, authReady } = useAuth();
+  if (!authReady) return null;
+  const ownerId = String(user?.id ?? 'guest');
+  return <AppointmentState key={ownerId} ownerId={ownerId}>{children}</AppointmentState>;
+}
+
+function AppointmentState({ ownerId, children }: { ownerId: string; children: React.ReactNode }) {
   const initializer = () => {
+    const saved = readDraft('appt', ownerId);
     if (!saved) return initial;
     try {
       const parsed = JSON.parse(saved) as Partial<State> & { appointmentType?: string; selectedVoucher?: SelectedVoucherInfo };
@@ -263,7 +272,7 @@ export function AppointmentProvider({ children }: { children: React.ReactNode })
     }
   };
   const [state, dispatch] = useReducer(reducer, undefined, initializer);
-  useEffect(() => sessionStorage.setItem("appt", JSON.stringify(state)), [state]);
+  useEffect(() => writeDraft('appt', ownerId, JSON.stringify(state)), [ownerId, state]);
   const value = useMemo(() => ({ state, dispatch }), [state]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

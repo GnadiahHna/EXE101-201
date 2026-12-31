@@ -1,3 +1,4 @@
+import { draftOwner, writeDraft } from '../../utils/patientDraft';
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Markdown from 'react-markdown';
@@ -78,7 +79,7 @@ export default function ChatbotPage() {
       });
     }
     if (userSymptoms) {
-      sessionStorage.setItem('appointment_intake_draft', JSON.stringify({
+      writeDraft('appointment_intake_draft', draftOwner(), JSON.stringify({
         symptoms: userSymptoms,
         source: 'chatbot',
       }));

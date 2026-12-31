@@ -71,7 +71,7 @@ interface AiGenerativeCardsProps {
   disabled?: boolean;
   isLatestMessage?: boolean;
   onSendPrompt: (prompt: string, displayText?: string) => void;
-  onResumeConfirm: (approved: boolean) => void;
+  onResumeConfirm: (approved: boolean, confirmationId: string) => void;
   onOpenQrCheckin: (target: QrCheckinTarget) => void;
 }
 
@@ -617,7 +617,7 @@ function PatientProfilesCard({
     setShowCreateForm(false);
     setActionNotice({ type: 'success', text: `Đã tạo hồ sơ "${created.fullName}".` });
     onSendPrompt(
-      `Tôi vừa tạo xong hồ sơ bệnh nhân "${created.fullName}" (profileId=${created.id}), hãy dùng hồ sơ này để tiếp tục.`,
+      `Tôi vừa tạo xong hồ sơ bệnh nhân (profileId=${created.id}), hãy dùng hồ sơ này để tiếp tục.`,
       `Tôi vừa tạo xong hồ sơ bệnh nhân "${created.fullName}", hãy dùng hồ sơ này để tiếp tục.`,
     );
   };
@@ -748,7 +748,7 @@ function PatientProfilesCard({
                       disabled={disabled || isDeleting}
                       onClick={() =>
                         onSendPrompt(
-                          `Chọn hồ sơ bệnh nhân "${p.fullName}" (profileId=${p.id}) để thực hiện.`,
+                          `Chọn hồ sơ bệnh nhân (profileId=${p.id}) để thực hiện.`,
                           `Chọn hồ sơ bệnh nhân "${p.fullName}" để thực hiện.`,
                         )
                       }
@@ -1224,7 +1224,7 @@ function CombinedBookingPickerCard({
     const specClause = selectedSlot.specialtyId ? `, specialtyId=${selectedSlot.specialtyId}` : '';
 
     const selectedOffers = codes.length ? ` (voucherCodes=${JSON.stringify(codes)})` : '';
-    const llmPrompt = `Đặt lịch khám cho hồ sơ "${profileNames}" (profileIds=[${profileIdsCsv}]) với ${selectedSlot.doctorName} ngày ${selectedSlot.date} khung giờ ${selectedSlot.startTime} - ${selectedSlot.endTime} (shiftId=${selectedSlot.shiftId}, slotId=${selectedSlot.slotId}${specClause})${symptomClause}${selectedOffers}`;
+    const llmPrompt = `Đặt lịch khám cho hồ sơ (profileIds=[${profileIdsCsv}]) với ${selectedSlot.doctorName} ngày ${selectedSlot.date} khung giờ ${selectedSlot.startTime} - ${selectedSlot.endTime} (shiftId=${selectedSlot.shiftId}, slotId=${selectedSlot.slotId}${specClause})${symptomClause}${selectedOffers}`;
     const displayText = `Đặt lịch khám cho ${profileNames} với ${selectedSlot.doctorName} ngày ${formatDateVi(selectedSlot.date)} khung giờ ${selectedSlot.startTime} - ${selectedSlot.endTime}${voucherClause}${symptomClause}`;
     onSendPrompt(llmPrompt, displayText);
   };
@@ -1851,6 +1851,9 @@ export default function AiGenerativeCards({
         }
 
         if (card.type === 'CONFIRM_REQUIRED') {
+          if (!card.confirmationId && !card.settledStatus) {
+            return <div key={index} role="alert">Yêu cầu cũ đã hết hiệu lực. Vui lòng gửi lại yêu cầu.</div>;
+          }
           if (card.items.some((item) => item.summary.appointmentType === 'ONLINE')) {
             return (
               <div key={index} className="ai-gen-card">
@@ -1899,7 +1902,7 @@ export default function AiGenerativeCards({
                     size="sm"
                     className="fw-semibold px-3 py-2"
                     disabled={disabled}
-                    onClick={() => onResumeConfirm(true)}
+                    onClick={() => onResumeConfirm(true, card.confirmationId)}
                   >
                     <CheckCircle2 size={15} aria-hidden="true" />
                     <span>Xác nhận thực hiện</span>
@@ -1909,7 +1912,7 @@ export default function AiGenerativeCards({
                     size="sm"
                     className="px-3 py-2"
                     disabled={disabled}
-                    onClick={() => onResumeConfirm(false)}
+                    onClick={() => onResumeConfirm(false, card.confirmationId)}
                   >
                     <X size={15} aria-hidden="true" />
                     <span>Hủy bỏ</span>
@@ -1942,7 +1945,7 @@ export default function AiGenerativeCards({
                   disabled={disabled}
                   onClick={() =>
                     onSendPrompt(
-                      `Tôi muốn đặt lịch khám cho hồ sơ "${p.fullName}" (profileId=${p.id})`,
+                      `Tôi muốn đặt lịch khám cho hồ sơ (profileId=${p.id})`,
                       `Tôi muốn đặt lịch khám cho hồ sơ "${p.fullName}"`,
                     )
                   }

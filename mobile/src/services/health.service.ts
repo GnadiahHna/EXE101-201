@@ -1,9 +1,10 @@
 import { apiFetch } from './api';
 
 export interface HealthResponse {
-  status: 'ok' | 'degraded';
+  status: 'ok';
   uptime: number;
-  database: 'connected' | 'disconnected';
+  timestamp: string;
+  env: string;
 }
 
 export const getHealth = () => apiFetch<HealthResponse>('/health');

@@ -1,3 +1,4 @@
+import { clearPatientDrafts, draftOwner } from '../utils/patientDraft';
 import { createContext, useState, useContext, useCallback, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -57,6 +58,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   // On initial mount, attempt silent refresh via single-flight helper when in-memory access token is absent
   useEffect(() => {
     let isMounted = true;
+    const expire = () => {
+      setAccessToken(null);
+      if (sessionStorage.getItem('user_meta')) {
+        clearPatientDrafts();
+        sessionStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+      }
+      sessionStorage.removeItem('user_meta');
+      setUser(null);
+    };
+    window.addEventListener('auth-expired', expire);
     const initAuth = async () => {
       if (getAccessToken()) {
         if (isMounted) setAuthReady(true);
@@ -68,6 +79,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           if (refreshed.user) {
             const existing = loadStoredUserMeta();
             const sameUser = existing && String(existing.id) === String(refreshed.user.id);
+            if (!sameUser) {
+              clearPatientDrafts();
+              if (existing) sessionStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+            }
             const fullUser: User = {
               ...(sameUser ? existing : {}),
               id: refreshed.user.id,
@@ -79,17 +94,13 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             sessionStorage.setItem('user_meta', JSON.stringify(fullUser));
           }
         } else if (isMounted && !getAccessToken()) {
-          setAccessToken(null);
-          sessionStorage.removeItem('user_meta');
-          setUser(null);
+          expire();
         }
       } catch (err) {
         const status = (err as { response?: { status?: number }; status?: number })?.response?.status
           ?? (err as { status?: number })?.status;
         if (isMounted && !getAccessToken() && (status === 401 || status === 403 || !status)) {
-          setAccessToken(null);
-          sessionStorage.removeItem('user_meta');
-          setUser(null);
+          expire();
         }
       } finally {
         if (isMounted) {
@@ -99,6 +110,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     };
     void initAuth();
     return () => {
+      window.removeEventListener('auth-expired', expire);
       isMounted = false;
     };
   }, []);
@@ -110,6 +122,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       userType: userData.userType || userData.role,
     };
     invalidateAuthSession();
+    const previous = draftOwner();
+    if (previous !== String(formattedUser.id)) {
+      clearPatientDrafts();
+      if (previous !== 'guest') sessionStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
+    }
     setAccessToken(token);
     sessionStorage.setItem('user_meta', JSON.stringify(formattedUser));
     setUser(formattedUser);
@@ -141,8 +158,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       invalidateAuthSession();
       sessionStorage.removeItem('user_meta');
       sessionStorage.removeItem(ACTIVE_THREAD_STORAGE_KEY);
-      sessionStorage.removeItem('appointment_step3_manual_form');
-      sessionStorage.removeItem('appt');
+      clearPatientDrafts();
       localStorage.removeItem('access_token');
       localStorage.removeItem('user');
       setUser(null);
