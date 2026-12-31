@@ -2,10 +2,20 @@
 import { http } from "../api/http";
 import type { UiStatus } from "../components/appointment/AppointmentStatus";
 import { normStatus, toBackendStatus } from "../components/appointment/AppointmentStatus";
-import { normalizePatientInfo, type PatientInfo } from "./patient";
+import { normalizeIntake, normalizePatientInfo, normalizeStringList, type PatientInfo, type PatientIntake } from "./patient";
 
 
 type UnknownRecord = Record<string, unknown>;
+
+export type IntakeSummaryDoc = {
+  narrative?: string | null;
+  bullets?: string[];
+  source?: "ai" | "rule";
+  inputHash?: string | null;
+  promptVersion?: string | null;
+  model?: string | null;
+  generatedAt?: string | null;
+};
 
 /** ===== Types ===== */
 export type Appointment = {
@@ -23,6 +33,9 @@ export type Appointment = {
   specialtyName?: string;
   reason?: string;
   patients?: PatientInfo[];
+  intake?: PatientIntake | null;
+  intakeSummary?: string | null;
+  intakeSummaryDoc?: IntakeSummaryDoc | null;
   slotIds?: number[];
   type?: "ONLINE" | "OFFLINE";
   voucherId?: number;
@@ -85,6 +98,24 @@ export const toISODateInput = (d = new Date()): string => {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+};
+
+const normalizeIntakeSummaryDoc = (raw: unknown): IntakeSummaryDoc | null => {
+  if (!isRecord(raw)) return null;
+  const narrative = typeof raw.narrative === "string" ? raw.narrative : null;
+  const bullets = normalizeStringList(raw.bullets);
+  const source = raw.source === "ai" || raw.source === "rule" ? raw.source : undefined;
+  const generatedAt = pickString(raw.generatedAt) ?? null;
+  if (!narrative && bullets.length === 0 && !source && !generatedAt) return null;
+  return {
+    narrative,
+    bullets,
+    source,
+    inputHash: pickString(raw.inputHash) ?? null,
+    promptVersion: pickString(raw.promptVersion) ?? null,
+    model: pickString(raw.model) ?? null,
+    generatedAt,
+  };
 };
 
 export const normalizeAppointment = (raw: unknown): Appointment => {
@@ -152,6 +183,9 @@ export const normalizeAppointment = (raw: unknown): Appointment => {
     specialtyName,
     reason: pickString(record.reason),
     patients,
+    intake: normalizeIntake(record.intake),
+    intakeSummary: pickString(record.intakeSummary) ?? null,
+    intakeSummaryDoc: normalizeIntakeSummaryDoc(record.intakeSummaryDoc),
     slotIds: Array.isArray(record.slotIds) ? (record.slotIds as number[]) : undefined,
     type,
     voucherId: pickNumber(record.voucherId),
@@ -288,6 +322,7 @@ export type BookAppointmentPatientPayload = {
   phoneNumber?: string;
   dob?: string;
   relationship?: string;
+  intake?: PatientIntake;
 };
 
 export type BookAppointmentPayload = {

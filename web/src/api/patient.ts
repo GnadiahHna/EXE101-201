@@ -3,6 +3,18 @@ import { http } from "./http";
 
 type UnknownRecord = Record<string, unknown>;
 
+export type PatientIntake = {
+  symptoms?: string | null;
+  duration?: string | null;
+  currentMedications?: string | null;
+  allergies?: string[];
+  medicalHistory?: string[];
+  weightKg?: number | null;
+  heightCm?: number | null;
+  notes?: string | null;
+  submittedAt?: string | null;
+};
+
 export type PatientInfo = {
   id: number;
   fullName: string;
@@ -14,6 +26,7 @@ export type PatientInfo = {
   medicalHistory?: string[];
   weightKg?: number | null;
   heightCm?: number | null;
+  intake?: PatientIntake | null;
   slotId?: number;
   appointmentTime?: string;
   slotStartTime?: string;
@@ -52,8 +65,74 @@ function pickArray<T>(data: unknown): T[] {
 const pickString = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 
+const pickNullableNumber = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+export function normalizeStringList(value: unknown): string[] {
+  const rawItems = Array.isArray(value)
+    ? value
+    : typeof value === "string" && value.trim()
+      ? value.split(/[,;\n]+/)
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawItems) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+export function normalizeIntake(raw: unknown): PatientIntake | null {
+  if (!isRecord(raw)) return null;
+  const symptoms = pickString(raw.symptoms) ?? null;
+  const duration = pickString(raw.duration) ?? null;
+  const currentMedications = pickString(raw.currentMedications) ?? null;
+  const allergies = normalizeStringList(raw.allergies);
+  const medicalHistory = normalizeStringList(raw.medicalHistory);
+  const weightKg = pickNullableNumber(raw.weightKg);
+  const heightCm = pickNullableNumber(raw.heightCm);
+  const notes = pickString(raw.notes) ?? null;
+  const submittedAt = pickString(raw.submittedAt) ?? null;
+
+  if (
+    !symptoms &&
+    !duration &&
+    !currentMedications &&
+    allergies.length === 0 &&
+    medicalHistory.length === 0 &&
+    weightKg === null &&
+    heightCm === null &&
+    !notes &&
+    !submittedAt
+  ) {
+    return null;
+  }
+
+  return {
+    symptoms,
+    duration,
+    currentMedications,
+    allergies,
+    medicalHistory,
+    weightKg,
+    heightCm,
+    notes,
+    submittedAt,
+  };
+}
+
 export function normalizePatientInfo(raw: unknown): PatientInfo {
   const record = isRecord(raw) ? raw : {};
+  const allergies = record.allergies !== undefined ? normalizeStringList(record.allergies) : undefined;
+  const medicalHistory =
+    record.medicalHistory !== undefined ? normalizeStringList(record.medicalHistory) : undefined;
   return {
     id: Number(record.id ?? 0),
     fullName: pickString(record.fullName) ?? pickString(record.name) ?? "",
@@ -61,10 +140,11 @@ export function normalizePatientInfo(raw: unknown): PatientInfo {
     phoneNumber: pickString(record.phoneNumber) ?? pickString(record.phone),
     dob: pickString(record.dob) ?? pickString(record.dateOfBirth),
     relationship: pickString(record.relationship),
-    allergies: Array.isArray(record.allergies) ? (record.allergies as string[]) : undefined,
-    medicalHistory: Array.isArray(record.medicalHistory) ? (record.medicalHistory as string[]) : undefined,
-    weightKg: typeof record.weightKg === "number" ? record.weightKg : null,
-    heightCm: typeof record.heightCm === "number" ? record.heightCm : null,
+    allergies,
+    medicalHistory,
+    weightKg: pickNullableNumber(record.weightKg),
+    heightCm: pickNullableNumber(record.heightCm),
+    intake: normalizeIntake(record.intake),
     slotId: typeof record.slotId === "number" ? record.slotId : undefined,
     appointmentTime: pickString(record.appointmentTime) ?? pickString(record.time),
     slotStartTime: pickString(record.slotStartTime),

@@ -31,6 +31,7 @@ import type { UiStatus } from "../../components/appointment/AppointmentStatus";
 import { normStatus, STATUS_OPTIONS, statusLabel, statusTone } from "../../components/appointment/AppointmentStatus";
 
 import { fetchMyShifts, fetchShiftsByDoctorAndDate, type DoctorShift, type DoctorShiftSlot } from "../../api/shift";
+import { extractAppointmentAllergies } from "../../utils/appointmentAllergies";
 import "../../styles/appointmentlist.css";
 import Paging from "../../components/common/Paging";
 
@@ -425,7 +426,18 @@ export default function DoctorAppointment() {
                     variant="outline-primary"
                     onClick={async () => {
                       setAddedPrescription(false);
-                      setIntakeSummary(null);
+                      if (a.intakeSummaryDoc && ((a.intakeSummaryDoc.bullets?.length ?? 0) > 0 || a.intakeSummaryDoc.narrative)) {
+                        setIntakeSummary({
+                          summary: a.intakeSummaryDoc.narrative ?? a.intakeSummary ?? undefined,
+                          bullets: a.intakeSummaryDoc.bullets,
+                          source: a.intakeSummaryDoc.source,
+                          generatedAt: a.intakeSummaryDoc.generatedAt ?? undefined,
+                        });
+                      } else if (a.intakeSummary) {
+                        setIntakeSummary({ summary: a.intakeSummary });
+                      } else {
+                        setIntakeSummary(null);
+                      }
                       setShowRawIntake(false);
                       setViewItem(a);
                       // Check if appointment already has prescription
@@ -454,25 +466,30 @@ export default function DoctorAppointment() {
           <Modal.Title>Chi tiết lịch hẹn #{viewItem?.appointmentNo || viewItem?.id}</Modal.Title>
         </Modal.Header>
         <Modal.Body>
-          {viewItem && (
+          {viewItem && (() => {
+            const allergySummary = extractAppointmentAllergies(viewItem);
+            const primaryIntake = viewItem.intake ?? viewItem.patients?.[0]?.intake ?? null;
+            const patientsList = Array.isArray(viewItem.patients) ? viewItem.patients : [];
+
+            return (
             <div className="detail-grid">
               <Detail label="Ngày khám">{viewItem.appointmentDate}</Detail>
               <Detail label="Giờ khám">{viewItem.appointmentTime}</Detail>
               <Detail label="Bệnh nhân">
                 <div>
                   <strong>{viewItem.patientName}</strong>
-                  {(viewItem as any).patients && (viewItem as any).patients.length > 1 && (
+                  {patientsList.length > 1 && (
                     <span className="badge bg-primary-subtle text-primary ms-2">
-                      {(viewItem as any).patients.length} người khám
+                      {patientsList.length} người khám
                     </span>
                   )}
                 </div>
               </Detail>
-              {(viewItem as any).patients && (viewItem as any).patients.length > 1 && (
+              {patientsList.length > 1 && (
                 <div className="col-12 mt-2 p-2 rounded bg-light border">
                   <div className="small fw-bold text-secondary mb-1">Danh sách người khám:</div>
                   <div className="d-flex flex-column gap-1">
-                    {(viewItem as any).patients.map((p: any, idx: number) => (
+                    {patientsList.map((p, idx) => (
                       <div key={idx} className="small d-flex justify-content-between align-items-center py-1 border-bottom border-light">
                         <span>
                           <strong>{idx + 1}. {p.fullName}</strong> ({p.gender === 'Male' ? 'Nam' : p.gender === 'Female' ? 'Nữ' : 'Khác'})
@@ -501,12 +518,12 @@ export default function DoctorAppointment() {
               {/* Patient Intake Information Card */}
               <div className="mt-3 p-3 border rounded-3 bg-light shadow-sm">
                 <div className="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom">
-                  <div className="d-flex align-items-center gap-2">
+                  <div className="d-flex align-items-center gap-2 flex-wrap">
                     <h6 className="mb-0 fw-bold text-dark">📋 Thông tin Tiền khám</h6>
-                    {/* Cảnh báo dị ứng nổi bật ngay tiêu đề nếu có */}
-                    {((viewItem as any).intake?.allergies && (viewItem as any).intake.allergies.length > 0) && (
+                    {/* Cảnh báo dị ứng nổi bật ngay tiêu đề nếu bất kỳ người khám nào có dị ứng */}
+                    {allergySummary.hasAnyAllergy && (
                       <span className="badge bg-danger-subtle text-danger border border-danger small px-2 py-1">
-                        ⚠️ Dị ứng: {Array.isArray((viewItem as any).intake.allergies) ? (viewItem as any).intake.allergies.join(", ") : (viewItem as any).intake.allergies}
+                        ⚠️ Dị ứng: {allergySummary.allAllergies.join(", ")}
                       </span>
                     )}
                   </div>
@@ -583,39 +600,38 @@ export default function DoctorAppointment() {
                 {/* Thông tin tiền khám gốc (Hiển thị khi chưa có tóm tắt hoặc khi bác sĩ chủ động bấm xem) */}
                 {(!intakeSummary || showRawIntake) && (
                   <div className={`small text-secondary ${intakeSummary ? "mt-2 pt-2 border-top" : ""}`}>
-                    {Array.isArray((viewItem as any).patients) && (viewItem as any).patients.length > 1 ? (
+                    {patientsList.length > 1 ? (
                       <div className="d-flex flex-column gap-3">
-                        {(viewItem as any).patients.map((p: any, idx: number) => {
-                          const pIntake = p.intake || {};
+                        {patientsList.map((p, idx) => {
+                          const pIntake = p.intake ?? null;
+                          const pAllergies = allergySummary.perPatient[idx]?.allergies ?? [];
                           return (
                             <div key={idx} className="p-2 border rounded bg-white">
                               <div className="d-flex justify-content-between align-items-center mb-1">
                                 <span className="fw-bold text-dark">
                                   #{idx + 1}. {p.fullName} ({p.gender === "Male" ? "Nam" : p.gender === "Female" ? "Nữ" : "Khác"} - {p.relationship || "Chính chủ"})
                                 </span>
-                                {pIntake.allergies && pIntake.allergies.length > 0 && (
+                                {pAllergies.length > 0 && (
                                   <span className="badge bg-danger-subtle text-danger border border-danger px-1 py-0.5" style={{ fontSize: "11px" }}>
-                                    ⚠️ {Array.isArray(pIntake.allergies) ? pIntake.allergies.join(", ") : pIntake.allergies}
+                                    ⚠️ {pAllergies.join(", ")}
                                   </span>
                                 )}
                               </div>
                               <div className="row g-1 text-muted" style={{ fontSize: "12px" }}>
                                 <div className="col-12">
-                                  <strong>Triệu chứng:</strong> {pIntake.symptoms || (idx === 0 ? (viewItem as any).intake?.symptoms || viewItem.reason : "—")}
-                                  {pIntake.duration ? ` (${pIntake.duration})` : ""}
+                                  <strong>Triệu chứng:</strong> {pIntake?.symptoms || (idx === 0 ? viewItem.intake?.symptoms || viewItem.reason : "—")}
+                                  {pIntake?.duration ? ` (${pIntake.duration})` : ""}
                                 </div>
                                 <div className="col-md-6">
                                   <strong>Dị ứng:</strong>{" "}
-                                  <span className={pIntake.allergies && pIntake.allergies.length > 0 ? "text-danger fw-semibold" : ""}>
-                                    {pIntake.allergies && pIntake.allergies.length > 0
-                                      ? (Array.isArray(pIntake.allergies) ? pIntake.allergies.join(", ") : pIntake.allergies)
-                                      : "Chưa ghi nhận"}
+                                  <span className={pAllergies.length > 0 ? "text-danger fw-semibold" : ""}>
+                                    {pAllergies.length > 0 ? pAllergies.join(", ") : "Chưa ghi nhận"}
                                   </span>
                                 </div>
                                 <div className="col-md-6">
                                   <strong>Bệnh lý:</strong>{" "}
-                                  {pIntake.medicalHistory && pIntake.medicalHistory.length > 0
-                                    ? (Array.isArray(pIntake.medicalHistory) ? pIntake.medicalHistory.join(", ") : pIntake.medicalHistory)
+                                  {pIntake?.medicalHistory && pIntake.medicalHistory.length > 0
+                                    ? pIntake.medicalHistory.join(", ")
                                     : "—"}
                                 </div>
                               </div>
@@ -626,28 +642,31 @@ export default function DoctorAppointment() {
                     ) : (
                       <div className="row g-2">
                         <div className="col-md-6">
-                          <strong>Triệu chứng:</strong> {(viewItem as any).intake?.symptoms || viewItem.reason || "Chưa ghi nhận"}
+                          <strong>Triệu chứng:</strong> {primaryIntake?.symptoms || viewItem.reason || "Chưa ghi nhận"}
                         </div>
                         <div className="col-md-6">
-                          <strong>Thời gian xuất hiện:</strong> {(viewItem as any).intake?.duration || "—"}
+                          <strong>Thời gian xuất hiện:</strong> {primaryIntake?.duration || "—"}
                         </div>
                         <div className="col-md-6">
                           <strong>Dị ứng thuốc/thực phẩm:</strong>{" "}
                           <span className="text-danger fw-semibold">
-                            {(viewItem as any).intake?.allergies && (viewItem as any).intake.allergies.length > 0
-                              ? (Array.isArray((viewItem as any).intake.allergies) ? (viewItem as any).intake.allergies.join(", ") : (viewItem as any).intake.allergies)
+                            {allergySummary.allAllergies.length > 0
+                              ? allergySummary.allAllergies.join(", ")
                               : "Không có / Chưa ghi nhận"}
                           </span>
                         </div>
                         <div className="col-md-6">
-                          <strong>Tiền sử bệnh lý:</strong> {(viewItem as any).intake?.medicalHistory && (viewItem as any).intake.medicalHistory.length > 0 ? (Array.isArray((viewItem as any).intake.medicalHistory) ? (viewItem as any).intake.medicalHistory.join(", ") : (viewItem as any).intake.medicalHistory) : "—"}
+                          <strong>Tiền sử bệnh lý:</strong>{" "}
+                          {primaryIntake?.medicalHistory && primaryIntake.medicalHistory.length > 0
+                            ? primaryIntake.medicalHistory.join(", ")
+                            : "—"}
                         </div>
                         <div className="col-md-6">
-                          <strong>Thuốc đang dùng:</strong> {(viewItem as any).intake?.currentMedications || "—"}
+                          <strong>Thuốc đang dùng:</strong> {primaryIntake?.currentMedications || "—"}
                         </div>
-                        {((viewItem as any).intake?.heightCm || (viewItem as any).intake?.weightKg) && (
+                        {(primaryIntake?.heightCm || primaryIntake?.weightKg) && (
                           <div className="col-md-6">
-                            <strong>Thể trạng:</strong> Chiều cao: {(viewItem as any).intake?.heightCm || "—"} cm, Cân nặng: {(viewItem as any).intake?.weightKg || "—"} kg
+                            <strong>Thể trạng:</strong> Chiều cao: {primaryIntake?.heightCm || "—"} cm, Cân nặng: {primaryIntake?.weightKg || "—"} kg
                           </div>
                         )}
                       </div>
@@ -673,7 +692,8 @@ export default function DoctorAppointment() {
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
         </Modal.Body>
         <Modal.Footer>
           <Stack direction="horizontal" gap={2} className="ms-auto">
