@@ -515,4 +515,72 @@ test.describe('Issue #57: Drug formulary (ATC), cross-reactivity, DDI, contraind
     assert.equal(tabletUnverified.summary.hasBlockingWarnings, false);
     assert.equal(tabletUnverified.summary.hasWarnings, true);
   });
+
+  test.test('8. PR #92 Round 2 regressions: decimal countable doses and conjunction/comma/unseparated combination drugs', () => {
+    // 8a. Decimal countable doses must preserve fractional values
+    assert.equal(
+      evaluatePrescriptionSafety([
+        { medicineName: 'Paracetamol 500mg', dosage: '0.5 viên', instructions: 'Ngày uống 3 lần' },
+      ]).doseWarnings.length,
+      0,
+    );
+    assert.equal(
+      evaluatePrescriptionSafety([
+        { medicineName: 'Paracetamol 500mg', dosage: '0,5 viên', instructions: 'Ngày uống 3 lần' },
+      ]).doseWarnings.length,
+      0,
+    );
+    assert.equal(
+      evaluatePrescriptionSafety([
+        { medicineName: 'Paracetamol 500mg', dosage: '1.5 viên', instructions: 'Ngày uống 4 lần' },
+      ]).doseWarnings.length,
+      0,
+    );
+    assert.equal(
+      evaluatePrescriptionSafety([
+        { medicineName: 'Paracetamol 500mg', dosage: '1,5 viên', instructions: 'Ngày uống 4 lần' },
+      ]).doseWarnings.length,
+      0,
+    );
+
+    const attachedDecimal = evaluatePrescriptionSafety([
+      { medicineName: 'Paracetamol 500mg', dosage: '1.5viên', instructions: 'Ngày uống 6 lần' },
+    ]);
+    assert.ok(attachedDecimal.doseWarnings.some((w) => w.code === 'MAX_DAILY_DOSE_EXCEEDED' && w.estimatedDailyMg === 4500));
+
+    const ninePointFive = evaluatePrescriptionSafety([
+      { medicineName: 'Paracetamol 100mg', dosage: '9.5 viên', instructions: 'Ngày uống 5 lần' },
+    ]);
+    assert.ok(ninePointFive.doseWarnings.some((w) => w.code === 'MAX_DAILY_DOSE_EXCEEDED' && w.estimatedDailyMg === 4750));
+    assert.equal(ninePointFive.summary.hasBlockingWarnings, true);
+
+    // 8b. Conjunction, comma, and unseparated multi-drug combination inputs
+    for (const comboName of [
+      'Paracetamol và Ibuprofen',
+      'Paracetamol, Ibuprofen',
+      'Paracetamol and Ibuprofen',
+      'Paracetamol với Ibuprofen',
+      'Paracetamol Ibuprofen',
+    ]) {
+      const report = evaluatePrescriptionSafety(
+        [{ medicineName: comboName }],
+        { currentMedications: 'Warfarin 5mg' },
+      );
+      assert.ok(
+        report.interactionWarnings.some((w) => w.code === 'DDI_WARFARIN_NSAID' && w.severity === 'MAJOR'),
+        `Expected DDI_WARFARIN_NSAID for '${comboName}'`,
+      );
+      assert.equal(report.unlistedDrugs.length, 0, `Expected no unlistedDrugs for '${comboName}'`);
+      assert.equal(report.catalogMatches[0].found, true, `Expected found=true for '${comboName}'`);
+    }
+
+    const conjUnlisted = evaluatePrescriptionSafety([{ medicineName: 'Paracetamol và ThuocLa' }]);
+    assert.equal(conjUnlisted.unlistedDrugs.length, 1);
+    assert.equal(conjUnlisted.catalogMatches[0].found, false);
+    assert.ok(conjUnlisted.unlistedDrugs[0].message.includes('ThuocLa'));
+
+    const augmentinFixed = evaluatePrescriptionSafety([{ medicineName: 'Augmentin 875/125mg', dosage: '1 viên' }]);
+    assert.equal(augmentinFixed.unlistedDrugs.length, 0);
+    assert.equal(augmentinFixed.catalogMatches[0].canonicalName, 'Augmentin');
+  });
 });
