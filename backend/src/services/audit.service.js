@@ -118,6 +118,7 @@ async function log({
   summary = null,
   changes = null,
   req = null,
+  session = null,
 }) {
   if (!actor) {
     throw new Error('AuditService.log requires an actor definition');
@@ -151,7 +152,7 @@ async function log({
   const normalizedReason = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
   const normalizedSummary = typeof summary === 'string' && summary.trim() ? summary.trim() : null;
 
-  return AuditLog.create({
+  const payload = {
     actorId,
     actorEmail,
     actorRole,
@@ -164,7 +165,14 @@ async function log({
     changes: sanitizedChanges,
     ipAddress: extractClientIp(req),
     userAgent: req?.headers?.['user-agent'] || null,
-  });
+  };
+
+  if (session) {
+    const [created] = await AuditLog.create([payload], { session });
+    return created;
+  }
+
+  return AuditLog.create(payload);
 }
 
 /**
@@ -179,6 +187,7 @@ async function recordAudit({
   summary = null,
   changes = null,
   req = null,
+  session = null,
 }) {
   return log({
     actor,
@@ -188,6 +197,7 @@ async function recordAudit({
     summary,
     changes,
     req,
+    session,
   });
 }
 

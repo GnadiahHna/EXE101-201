@@ -9,10 +9,17 @@ import {
   Table,
 } from "react-bootstrap";
 import { fetchDetail } from "../../api/appointment";
-import { createPrescriptions, updatePrescriptions, getPrescriptionsByAppointment, type Prescription } from "../../api/prescription";
+import {
+  createPrescriptions,
+  updatePrescriptions,
+  getPrescriptionsByAppointment,
+  type AllergyWarningDetail,
+  type Prescription,
+} from "../../api/prescription";
 import type { Appointment } from "../../api/appointment";
 import AppointmentStatus from "../../components/appointment/AppointmentStatus";
 import { normStatus } from "../../components/appointment/AppointmentStatus";
+import { extractAppointmentAllergies } from "../../utils/appointmentAllergies";
 
 /* ============================== Types ============================== */
 type PrescriptionRow = {
@@ -83,8 +90,16 @@ export default function AddPrescription() {
   const [errors, setErrors] = useState<Record<string, RowErrors>>({});
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
-  const [allergyWarning, setAllergyWarning] = useState<{ isWarning: boolean; message: string; details: string[] } | null>(null);
+  const [allergyWarning, setAllergyWarning] = useState<{
+    isWarning: boolean;
+    message: string;
+    details: AllergyWarningDetail[];
+  } | null>(null);
+  const [overrideReason, setOverrideReason] = useState<string>("");
+  const [overrideReasonError, setOverrideReasonError] = useState<string>("");
   const [loadingPrescriptions, setLoadingPrescriptions] = useState<boolean>(false);
+
+  const allergySummary = extractAppointmentAllergies(appointment);
 
   /* ---- Parse dosage from string (e.g., "500 mg" -> {amount: "500", unit: "mg"}) ---- */
   const parseDosage = (dosage: string | null | undefined): { amount: string; unit: string } => {
@@ -165,8 +180,17 @@ export default function AddPrescription() {
     })();
   }, [appointmentId, isEditMode]);
 
+  const clearAllergyWarningState = () => {
+    setAllergyWarning(null);
+    setOverrideReason("");
+    setOverrideReasonError("");
+  };
+
   /* ---- Add new row ---- */
   const addRow = () => {
+    if (allergyWarning) {
+      clearAllergyWarningState();
+    }
     setRows([
       ...rows,
       {
@@ -188,6 +212,9 @@ export default function AddPrescription() {
       setError("Phải có ít nhất 1 dòng thuốc trong đơn thuốc");
       return;
     }
+    if (allergyWarning) {
+      clearAllergyWarningState();
+    }
     setRows(rows.filter((r) => r.id !== rowId));
     const newErrors = { ...errors };
     delete newErrors[rowId];
@@ -199,6 +226,9 @@ export default function AddPrescription() {
     setRows((prevRows) =>
       prevRows.map((r) => (r.id === rowId ? { ...r, [field]: value } : r))
     );
+    if (allergyWarning) {
+      clearAllergyWarningState();
+    }
     // Clear error when user starts typing
     setErrors((prevErrors) => {
       if (prevErrors[rowId]?.[field as keyof RowErrors]) {
@@ -302,9 +332,20 @@ export default function AddPrescription() {
       return;
     }
 
+    const trimmedReason = overrideReason.trim();
+    if (overrideConfirmation && trimmedReason.length < 5) {
+      setOverrideReasonError(
+        "Vui lòng nhập lý do lâm sàng tối thiểu 5 ký tự trước khi ghi đè cảnh báo dị ứng."
+      );
+      return;
+    }
+
     setLoading(true);
     setError("");
-    setAllergyWarning(null);
+    setOverrideReasonError("");
+    if (!overrideConfirmation) {
+      setAllergyWarning(null);
+    }
 
     try {
       const prescriptions = rows.map((row) => {
@@ -327,8 +368,18 @@ export default function AddPrescription() {
 
       // Use update or create based on edit mode
       const res = isEditMode
-        ? await updatePrescriptions(appointmentId, prescriptions, overrideConfirmation)
-        : await createPrescriptions(appointmentId, prescriptions, overrideConfirmation);
+        ? await updatePrescriptions(
+            appointmentId,
+            prescriptions,
+            overrideConfirmation,
+            overrideConfirmation ? trimmedReason : undefined
+          )
+        : await createPrescriptions(
+            appointmentId,
+            prescriptions,
+            overrideConfirmation,
+            overrideConfirmation ? trimmedReason : undefined
+          );
       
       if (res.ok) {
         navigate(-1); // Go back to previous page
@@ -364,7 +415,7 @@ export default function AddPrescription() {
       <Modal.Body>
         {/* Appointment Info */}
         {appointment && (
-          <div className="mb-4 p-3 bg-light rounded">
+          <div className="mb-3 p-3 bg-light rounded">
             <div className="row">
               <div className="col-md-6">
                 <div><strong>Bệnh nhân:</strong> {appointment.patientName || "N/A"}</div>
@@ -378,27 +429,95 @@ export default function AddPrescription() {
           </div>
         )}
 
+        {/* Upfront Allergy Banner */}
+        {appointment && allergySummary.hasAnyAllergy && (
+          <div className="alert alert-danger border border-danger p-3 mb-3" role="alert">
+            <div className="fw-bold mb-1">⚠️ Tiền sử dị ứng đã ghi nhận — kiểm tra kỹ trước khi kê đơn:</div>
+            {allergySummary.perPatient.length > 1 ? (
+              <ul className="mb-0 ps-3 small">
+                {allergySummary.perPatient.map((entry) => (
+                  <li key={entry.patientIndex}>
+                    <strong>
+                      #{entry.patientIndex + 1}. {entry.fullName}
+                      {entry.relationship ? ` (${entry.relationship})` : ""}:
+                    </strong>{" "}
+                    {entry.allergies.length > 0 ? (
+                      <span className="fw-semibold">{entry.allergies.join(", ")}</span>
+                    ) : (
+                      <span className="text-muted">Chưa ghi nhận dị ứng</span>
+                    )}
+                  </li>
+                ))}
+                {allergySummary.unattributedAllergies.length > 0 && (
+                  <li>
+                    <strong>Dị ứng khác của lịch hẹn:</strong>{" "}
+                    <span className="fw-semibold">{allergySummary.unattributedAllergies.join(", ")}</span>
+                  </li>
+                )}
+              </ul>
+            ) : (
+              <div className="small fw-semibold">
+                {allergySummary.allAllergies.join(", ")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {appointment && !allergySummary.hasAnyAllergy && (
+          <div className="alert alert-light border py-2 px-3 mb-3 small text-muted">
+            Chưa ghi nhận tiền sử dị ứng thuốc/thực phẩm trên hồ sơ lịch hẹn. Bác sĩ vui lòng hỏi lại bệnh nhân trước khi kê đơn.
+          </div>
+        )}
+
         {error && <div className="alert alert-danger">{error}</div>}
 
         {allergyWarning && (
-          <div className="alert alert-warning border border-warning p-3 mb-3">
+          <div className="alert alert-warning border border-warning p-3 mb-3" role="alert">
             <h5 className="alert-heading text-danger fw-bold">⚠️ CẢNH BÁO NGUY CƠ DỊ ỨNG THUỐC</h5>
             <p className="mb-2">{allergyWarning.message}</p>
             {allergyWarning.details.length > 0 && (
               <ul className="mb-3">
                 {allergyWarning.details.map((item, idx) => (
-                  <li key={idx} className="fw-semibold text-danger">{item}</li>
+                  <li key={idx} className="fw-semibold text-danger">
+                    {item.patientName && (
+                      <span className="badge bg-danger text-white me-2">{item.patientName}</span>
+                    )}
+                    {item.message}
+                  </li>
                 ))}
               </ul>
             )}
-            <p className="text-muted small mb-3">
-              Thuốc kê đơn trùng hoặc phản ứng chéo với nhóm dị ứng đã ghi nhận của bệnh nhân. Bác sĩ chỉ tiếp tục nếu đã đánh giá nguy cơ lâm sàng.
+            <p className="text-muted small mb-2">
+              Thuốc kê đơn trùng hoặc phản ứng chéo với nhóm dị ứng đã ghi nhận của bệnh nhân. Bác sĩ chỉ tiếp tục nếu đã đánh giá nguy cơ lâm sàng và nhập lý do ghi đè (sẽ được lưu vào AuditLog).
             </p>
+            <Form.Group className="mb-3" controlId="allergy-override-reason">
+              <Form.Label className="fw-semibold small text-dark">
+                Lý do lâm sàng bắt buộc khi ghi đè cảnh báo dị ứng *
+              </Form.Label>
+              <Form.Control
+                as="textarea"
+                rows={2}
+                maxLength={500}
+                placeholder="Ví dụ: Bệnh nhân đã dung nạp tốt sau test nội bì, không có phác đồ thay thế phù hợp..."
+                value={overrideReason}
+                onChange={(e) => {
+                  setOverrideReason(e.target.value);
+                  if (overrideReasonError) setOverrideReasonError("");
+                }}
+                isInvalid={!!overrideReasonError}
+              />
+              <Form.Control.Feedback type="invalid">
+                {overrideReasonError}
+              </Form.Control.Feedback>
+            </Form.Group>
             <div className="d-flex gap-2">
               <Button variant="danger" onClick={() => handleSubmit(true)} disabled={loading}>
                 Xác nhận ghi đè (Override) & Lưu đơn thuốc
               </Button>
-              <Button variant="secondary" onClick={() => setAllergyWarning(null)}>
+              <Button
+                variant="secondary"
+                onClick={clearAllergyWarningState}
+              >
                 Xem lại danh sách thuốc
               </Button>
             </div>

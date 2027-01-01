@@ -64,6 +64,11 @@ const prescriptionSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    allergyOverrideReason: {
+      type: String,
+      default: null,
+      trim: true,
+    },
     version: {
       type: Number,
       default: 1,

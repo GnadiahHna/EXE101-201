@@ -3,6 +3,8 @@ const ApiError = require('../utils/ApiError');
 const { appointmentStateService } = require('./appointmentState.service');
 const { clock } = require('./clock.service');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
+const { enrichWithProfileAllergies } = require('./patientAllergyEnrichment');
+const { computeIntakeSummaryHashForAppointment } = require('./intakeSummary.service');
 
 const STATUSES = new Set(['CANCELLED', 'CHECKED_IN', 'COMPLETED', 'CONFIRMED', 'EXPIRED', 'IN_PROGRESS', 'NO_SHOW', 'PENDING_CONFIRMATION', 'PENDING_PAYMENT', 'RESCHEDULED']);
 const idOf = (value) => { const id = Number(value); if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, 'Invalid numeric ID'); return id; };
@@ -16,6 +18,19 @@ const serialize = (appointment, doctorName, fallbackName) => {
     } else {
       patientName = patientsList[0].fullName;
     }
+  }
+
+  let intakeSummaryDoc = null;
+  if (appointment.intakeSummaryDoc && typeof appointment.intakeSummaryDoc === 'object') {
+    const rawDoc =
+      typeof appointment.intakeSummaryDoc.toObject === 'function'
+        ? appointment.intakeSummaryDoc.toObject()
+        : { ...appointment.intakeSummaryDoc };
+    const { inputHash } = computeIntakeSummaryHashForAppointment(appointment);
+    intakeSummaryDoc = {
+      ...rawDoc,
+      stale: Boolean(rawDoc.inputHash && rawDoc.inputHash !== inputHash),
+    };
   }
 
   return {
@@ -37,6 +52,7 @@ const serialize = (appointment, doctorName, fallbackName) => {
     patients: patientsList,
     intake: appointment.intake || null,
     intakeSummary: appointment.intakeSummary || null,
+    intakeSummaryDoc,
   };
 };
 const getOwned = (doctor, appointmentId) => Appointment.findOne({ id: idOf(appointmentId), doctorId: doctor.id });
@@ -64,7 +80,8 @@ const getMyByStatus = async (doctor, status, date, paginationQuery = {}) => {
     const users = await User.find({ id: { $in: missingUserIds } }).select('id fullName').lean();
     for (const u of users) userMap.set(u.id, u.fullName);
   }
-  const items = appointments.map((a) => serialize(a, doctor.fullName, userMap.get(a.patientId)));
+  const enriched = await enrichWithProfileAllergies(appointments);
+  const items = enriched.map((a) => serialize(a, doctor.fullName, userMap.get(a.patientId)));
   return paginationQuery?.withPagination ? { items, pagination } : items;
 };
 const getByMyShift = async (doctor, shiftId, paginationQuery = {}) => {
@@ -88,19 +105,20 @@ const getByMyShift = async (doctor, shiftId, paginationQuery = {}) => {
     const users = await User.find({ id: { $in: missingUserIds } }).select('id fullName').lean();
     for (const u of users) userMap.set(u.id, u.fullName);
   }
-  const items = appointments.map((a) => serialize(a, doctor.fullName, userMap.get(a.patientId)));
+  const enriched = await enrichWithProfileAllergies(appointments);
+  const items = enriched.map((a) => serialize(a, doctor.fullName, userMap.get(a.patientId)));
   return paginationQuery?.withPagination ? { items, pagination } : items;
 };
 const getMyDetail = async (doctor, appointmentId) => {
   const appointment = await getOwned(doctor, appointmentId).lean();
   if (!appointment) throw new ApiError(404, 'Appointment not found');
-  return serialize(appointment, doctor.fullName);
+  return serialize(await enrichWithProfileAllergies(appointment), doctor.fullName);
 };
 const startAppointment = async (doctor, appointmentId) => {
   const id = idOf(appointmentId);
   const current = await getOwned(doctor, id).lean();
   if (!current) throw new ApiError(404, 'Appointment not found');
-  if (current.status === 'IN_PROGRESS') return serialize(current, doctor.fullName);
+  if (current.status === 'IN_PROGRESS') return serialize(await enrichWithProfileAllergies(current), doctor.fullName);
   if (current.status !== 'CHECKED_IN') throw new ApiError(409, 'Only a checked-in appointment can be started');
 
   const nowIso = clock.toISOString();
@@ -121,13 +139,13 @@ const startAppointment = async (doctor, appointmentId) => {
     },
   });
 
-  return serialize(appointment, doctor.fullName);
+  return serialize(await enrichWithProfileAllergies(appointment), doctor.fullName);
 };
 const completeAppointment = async (doctor, appointmentId) => {
   const id = idOf(appointmentId);
   const current = await getOwned(doctor, id).lean();
   if (!current) throw new ApiError(404, 'Appointment not found');
-  if (current.status === 'COMPLETED') return serialize(current, doctor.fullName);
+  if (current.status === 'COMPLETED') return serialize(await enrichWithProfileAllergies(current), doctor.fullName);
   if (current.status !== 'IN_PROGRESS') throw new ApiError(409, 'Only an in-progress appointment can be completed');
   if (!(await Prescription.exists({ appointmentId: id }))) throw new ApiError(409, 'Add at least one prescription before completing this appointment');
 
@@ -149,6 +167,6 @@ const completeAppointment = async (doctor, appointmentId) => {
     },
   });
 
-  return serialize(appointment, doctor.fullName);
+  return serialize(await enrichWithProfileAllergies(appointment), doctor.fullName);
 };
 module.exports = { getMyByStatus, getByMyShift, getMyDetail, startAppointment, completeAppointment };

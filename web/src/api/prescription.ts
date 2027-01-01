@@ -8,8 +8,20 @@ export type Prescription = {
   dosage?: string | null;
   duration?: string | null;
   instructions?: string | null;
+  allergyWarningAcknowledged?: boolean;
+  allergyOverrideReason?: string | null;
   createdAt?: string;
   appointmentId?: number | string;
+};
+
+export type AllergyWarningDetail = {
+  medicineName?: string;
+  matchedAllergy?: string;
+  allergyGroup?: string;
+  patientIndex?: number | null;
+  patientId?: number | null;
+  patientName?: string | null;
+  message: string;
 };
 
 export type CreatePrescriptionPayload = {
@@ -25,14 +37,16 @@ export type CreatePrescriptionPayload = {
   route?: string | null;
   activeIngredient?: string | null;
   overrideAllergyConfirmation?: boolean;
+  overrideReason?: string;
 };
 
 export type ActionResponse<T = unknown> = {
   ok: boolean;
   data?: T;
   error?: string;
+  errorCode?: string;
   isAllergyWarning?: boolean;
-  allergyDetails?: string[];
+  allergyDetails?: AllergyWarningDetail[];
 };
 
 /** ===== Utilities ===== */
@@ -52,6 +66,12 @@ const normalizePrescription = (raw: unknown): Prescription => {
     dosage: typeof record.dosage === "string" ? record.dosage : null,
     duration: typeof record.duration === "string" ? record.duration : null,
     instructions: typeof record.instructions === "string" ? record.instructions : null,
+    allergyWarningAcknowledged:
+      typeof record.allergyWarningAcknowledged === "boolean"
+        ? record.allergyWarningAcknowledged
+        : undefined,
+    allergyOverrideReason:
+      typeof record.allergyOverrideReason === "string" ? record.allergyOverrideReason : null,
     createdAt: typeof record.createdAt === "string" ? record.createdAt : undefined,
     appointmentId:
       typeof rawAppointmentId === "number" || typeof rawAppointmentId === "string"
@@ -72,6 +92,76 @@ const extractObject = (data: unknown): unknown =>
 const toErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
 
+const parseAllergyDetails = (rawDetails: unknown): AllergyWarningDetail[] => {
+  if (!Array.isArray(rawDetails)) return [];
+  const results: AllergyWarningDetail[] = [];
+  for (const item of rawDetails) {
+    if (typeof item === "string" && item.trim()) {
+      results.push({ message: item.trim() });
+    } else if (isRecord(item)) {
+      const message =
+        typeof item.message === "string" && item.message.trim()
+          ? item.message.trim()
+          : `Cảnh báo dị ứng thuốc ${typeof item.medicineName === "string" ? item.medicineName : ""}`.trim();
+      results.push({
+        medicineName: typeof item.medicineName === "string" ? item.medicineName : undefined,
+        matchedAllergy: typeof item.matchedAllergy === "string" ? item.matchedAllergy : undefined,
+        allergyGroup: typeof item.allergyGroup === "string" ? item.allergyGroup : undefined,
+        patientIndex: typeof item.patientIndex === "number" ? item.patientIndex : null,
+        patientId: typeof item.patientId === "number" ? item.patientId : null,
+        patientName: typeof item.patientName === "string" ? item.patientName : null,
+        message,
+      });
+    }
+  }
+  return results;
+};
+
+const extractApiErrorResponse = <T,>(
+  error: unknown,
+  fallback: string
+): ActionResponse<T> => {
+  const responseData =
+    isRecord(error) && isRecord(error.response) && isRecord(error.response.data)
+      ? error.response.data
+      : null;
+  const nestedError =
+    responseData && isRecord(responseData.error) ? responseData.error : null;
+
+  const errorCode =
+    (nestedError && typeof nestedError.code === "string" ? nestedError.code : undefined) ??
+    (responseData && typeof responseData.code === "string" ? responseData.code : undefined);
+
+  const errorMessage =
+    (nestedError && typeof nestedError.message === "string" ? nestedError.message : undefined) ??
+    (responseData && typeof responseData.message === "string" ? responseData.message : undefined) ??
+    toErrorMessage(error, fallback);
+
+  const rawDetails =
+    (nestedError && nestedError.details !== undefined ? nestedError.details : undefined) ??
+    (responseData && responseData.details !== undefined ? responseData.details : undefined) ??
+    (responseData && responseData.conflicts !== undefined ? responseData.conflicts : undefined);
+
+  const allergyDetails = parseAllergyDetails(rawDetails);
+
+  if (errorCode === "ALLERGY_WARNING") {
+    return {
+      ok: false,
+      error: errorMessage || "Cảnh báo dị ứng thuốc với tiền sử bệnh nhân!",
+      errorCode,
+      isAllergyWarning: true,
+      allergyDetails,
+    };
+  }
+
+  return {
+    ok: false,
+    error: errorMessage,
+    errorCode,
+    allergyDetails: allergyDetails.length > 0 ? allergyDetails : undefined,
+  };
+};
+
 /** 🔵 DOCTOR — Tạo prescription cho appointment */
 export async function createPrescription(
   appointmentId: number,
@@ -89,7 +179,7 @@ export async function createPrescription(
     const prescription = normalizePrescription(extractObject(res.data));
     return { ok: true, data: prescription };
   } catch (error: unknown) {
-    return { ok: false, error: toErrorMessage(error, "Failed to create prescription") };
+    return extractApiErrorResponse<Prescription>(error, "Failed to create prescription");
   }
 }
 
@@ -110,26 +200,22 @@ export async function getPrescriptionsByAppointment(
 export async function createPrescriptions(
   appointmentId: number,
   prescriptions: CreatePrescriptionPayload[],
-  overrideAllergyConfirmation = false
+  overrideAllergyConfirmation = false,
+  overrideReason?: string
 ): Promise<ActionResponse<Prescription[]>> {
   try {
-    const res = await http.post(`/prescriptions/batch-create/${appointmentId}`, {
+    const body: Record<string, unknown> = {
       prescriptions,
       overrideAllergyConfirmation,
-    });
+    };
+    if (overrideReason && overrideReason.trim()) {
+      body.overrideReason = overrideReason.trim();
+    }
+    const res = await http.post(`/prescriptions/batch-create/${appointmentId}`, body);
     const payload = extractArray(res.data);
     return { ok: true, data: payload.map(normalizePrescription) };
-  } catch (error: any) {
-    const data = error.response?.data;
-    if (data?.code === 'ALLERGY_WARNING') {
-      return {
-        ok: false,
-        error: data.message || 'Cảnh báo dị ứng thuốc với tiền sử bệnh nhân!',
-        isAllergyWarning: true,
-        allergyDetails: data.conflicts || [],
-      };
-    }
-    return { ok: false, error: toErrorMessage(error, "Failed to create prescriptions") };
+  } catch (error: unknown) {
+    return extractApiErrorResponse<Prescription[]>(error, "Failed to create prescriptions");
   }
 }
 
@@ -137,25 +223,21 @@ export async function createPrescriptions(
 export async function updatePrescriptions(
   appointmentId: number,
   prescriptions: CreatePrescriptionPayload[],
-  overrideAllergyConfirmation = false
+  overrideAllergyConfirmation = false,
+  overrideReason?: string
 ): Promise<ActionResponse<Prescription[]>> {
   try {
-    const res = await http.put(`/prescriptions/update/${appointmentId}`, {
+    const body: Record<string, unknown> = {
       prescriptions,
       overrideAllergyConfirmation,
-    });
+    };
+    if (overrideReason && overrideReason.trim()) {
+      body.overrideReason = overrideReason.trim();
+    }
+    const res = await http.put(`/prescriptions/update/${appointmentId}`, body);
     const payload = extractArray(res.data);
     return { ok: true, data: payload.map(normalizePrescription) };
-  } catch (error: any) {
-    const data = error.response?.data;
-    if (data?.code === 'ALLERGY_WARNING') {
-      return {
-        ok: false,
-        error: data.message || 'Cảnh báo dị ứng thuốc với tiền sử bệnh nhân!',
-        isAllergyWarning: true,
-        allergyDetails: data.conflicts || [],
-      };
-    }
-    return { ok: false, error: toErrorMessage(error, "Failed to update prescriptions") };
+  } catch (error: unknown) {
+    return extractApiErrorResponse<Prescription[]>(error, "Failed to update prescriptions");
   }
 }
