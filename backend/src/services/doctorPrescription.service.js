@@ -8,46 +8,217 @@ const {
   evaluatePrescriptionSafety,
 } = require('../utils/drugSafetyChecker');
 const auditService = require('./audit.service');
+const { clock } = require('./clock.service');
 
 const MIN_OVERRIDE_REASON_LENGTH = 5;
 const MAX_OVERRIDE_REASON_LENGTH = 500;
+const MIN_AMENDMENT_REASON_LENGTH = 5;
+const MAX_AMENDMENT_REASON_LENGTH = 500;
 
-const numericId = (value) => { const id = Number(value); if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, 'Invalid numeric ID'); return id; };
+const numericId = (value) => {
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, 'Invalid numeric ID');
+  return id;
+};
+
+const isPresent = (value) => value !== undefined && value !== null && String(value).trim() !== '';
+
 const getAppointment = async (user, appointmentId, requiredStatus) => {
   const id = numericId(appointmentId);
   const query = { id };
   if (user.userType === ROLES.DOCTOR || user.role === ROLES.DOCTOR) query.doctorId = user.id;
   else if (user.userType === ROLES.PATIENT || user.role === ROLES.PATIENT) query.patientId = user.id;
-  else if (![ROLES.ADMIN, ROLES.RECEPTIONIST].includes(user.userType || user.role)) throw new ApiError(403, 'You cannot view this appointment');
+  else if (![ROLES.ADMIN, ROLES.RECEPTIONIST].includes(user.userType || user.role)) {
+    throw new ApiError(403, 'You cannot view this appointment');
+  }
   const appointment = await Appointment.findOne(query).lean();
   if (!appointment) throw new ApiError(404, 'Appointment not found');
-  if (requiredStatus && appointment.status !== requiredStatus) throw new ApiError(409, 'Prescriptions can only be managed while the appointment is IN_PROGRESS');
+  if (requiredStatus && appointment.status !== requiredStatus) {
+    const msg =
+      requiredStatus === 'COMPLETED'
+        ? 'Prescription amendments can only be added to COMPLETED appointments'
+        : 'Prescriptions can only be managed while the appointment is IN_PROGRESS';
+    throw new ApiError(409, msg);
+  }
   return appointment;
 };
+
+/**
+ * Resolve target patient inside an appointment (supports multi-patient group bookings).
+ * When neither patientIndex nor patientProfileId is supplied, defaults to patientIndex 0
+ * while keeping safetyTargetPatientIndex = null for backward-compatible whole-appointment checks.
+ */
+const resolveTargetPatient = (appointment, options = {}) => {
+  const patients = Array.isArray(appointment.patients) ? appointment.patients : [];
+  const hasIndex = isPresent(options.patientIndex);
+  const hasProfileId = isPresent(options.patientProfileId);
+
+  if (!hasIndex && !hasProfileId) {
+    const first = patients[0] || null;
+    const rawFirstId = Number(first?.id);
+    return {
+      explicitTarget: false,
+      patientIndex: 0,
+      patientProfileId: Number.isSafeInteger(rawFirstId) && rawFirstId >= 1 ? rawFirstId : null,
+      patientName: typeof first?.fullName === 'string' ? first.fullName.trim() || null : null,
+      safetyTargetPatientIndex: null,
+    };
+  }
+
+  let resolvedIndex = null;
+  let resolvedProfileId = null;
+
+  if (hasIndex) {
+    const parsed = Number(String(options.patientIndex).trim());
+    const maxCount = Math.max(1, patients.length);
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed >= maxCount) {
+      throw new ApiError(
+        400,
+        `Invalid patientIndex. Must be an integer between 0 and ${maxCount - 1}.`,
+        'INVALID_PATIENT_INDEX',
+      );
+    }
+    resolvedIndex = parsed;
+  }
+
+  if (hasProfileId) {
+    const parsedPid = Number(String(options.patientProfileId).trim());
+    if (!Number.isSafeInteger(parsedPid) || parsedPid < 1) {
+      throw new ApiError(400, 'Invalid patientProfileId', 'INVALID_PATIENT_PROFILE_ID');
+    }
+    resolvedProfileId = parsedPid;
+  }
+
+  if (resolvedIndex !== null && resolvedProfileId !== null) {
+    const targetEntry = patients[resolvedIndex];
+    const entryPid = Number(targetEntry?.id);
+    if (Number.isSafeInteger(entryPid) && entryPid >= 1 && entryPid !== resolvedProfileId) {
+      throw new ApiError(
+        400,
+        'patientProfileId does not match the patient at patientIndex',
+        'PATIENT_TARGET_MISMATCH',
+      );
+    }
+  } else if (resolvedIndex === null && resolvedProfileId !== null) {
+    const foundIdx = patients.findIndex((p) => Number(p?.id) === resolvedProfileId);
+    if (foundIdx === -1) {
+      throw new ApiError(
+        404,
+        'Patient profile not found in this appointment',
+        'PATIENT_NOT_IN_APPOINTMENT',
+      );
+    }
+    resolvedIndex = foundIdx;
+  }
+
+  const target = patients[resolvedIndex] || null;
+  const targetPid = Number(target?.id);
+  const finalProfileId =
+    Number.isSafeInteger(targetPid) && targetPid >= 1
+      ? targetPid
+      : resolvedProfileId;
+
+  return {
+    explicitTarget: true,
+    patientIndex: resolvedIndex,
+    patientProfileId: finalProfileId ?? null,
+    patientName: typeof target?.fullName === 'string' ? target.fullName.trim() || null : null,
+    safetyTargetPatientIndex: resolvedIndex,
+  };
+};
+
+const buildPatientScopeFilter = (appointmentId, patientIndex) => {
+  if (patientIndex === 0) {
+    return {
+      appointmentId,
+      $or: [
+        { patientIndex: 0 },
+        { patientIndex: { $exists: false } },
+        { patientIndex: null },
+      ],
+    };
+  }
+  return { appointmentId, patientIndex };
+};
+
+const filterLatestPerPatient = (rows) => {
+  const maxVersionByPatient = new Map();
+  for (const row of rows) {
+    const pIdx = Number.isInteger(row.patientIndex) ? row.patientIndex : 0;
+    const ver = Number(row.version || 1);
+    const currentMax = maxVersionByPatient.get(pIdx) ?? 0;
+    if (ver > currentMax) maxVersionByPatient.set(pIdx, ver);
+  }
+  return rows.filter((row) => {
+    if (row.isLatest === false) return false;
+    const pIdx = Number.isInteger(row.patientIndex) ? row.patientIndex : 0;
+    const ver = Number(row.version || 1);
+    return ver === maxVersionByPatient.get(pIdx);
+  });
+};
+
+const deriveDurationDays = (durationStr) => {
+  if (typeof durationStr !== 'string') return null;
+  const parts = durationStr.trim().toLowerCase().split(/\s+/);
+  if (parts.length < 2) return null;
+  const amount = Number(parts[0]);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  const unit = parts.slice(1).join(' ');
+  if (unit.includes('ngày') || unit.includes('day')) return Math.min(365, Math.round(amount));
+  if (unit.includes('tuần') || unit.includes('week')) return Math.min(365, Math.round(amount * 7));
+  if (unit.includes('tháng') || unit.includes('month')) return Math.min(365, Math.round(amount * 30));
+  return null;
+};
+
 const validateItems = (input) => {
-  if (!Array.isArray(input) || input.length < 1 || input.length > 50) throw new ApiError(400, 'Provide between 1 and 50 prescription items');
+  if (!Array.isArray(input) || input.length < 1 || input.length > 50) {
+    throw new ApiError(400, 'Provide between 1 and 50 prescription items');
+  }
   return input.map((item, index) => {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new ApiError(400, `Prescription item ${index + 1} must be an object`);
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new ApiError(400, `Prescription item ${index + 1} must be an object`);
+    }
     const medicineName = typeof item.medicineName === 'string' ? item.medicineName.trim() : '';
-    if (!medicineName || medicineName.length > 255) throw new ApiError(400, `Prescription item ${index + 1} requires a medicineName of at most 255 characters`);
+    if (!medicineName || medicineName.length > 255) {
+      throw new ApiError(400, `Prescription item ${index + 1} requires a medicineName of at most 255 characters`);
+    }
     const text = (key, required = false) => {
       const value = item[key];
-      if (value == null || value === '') { if (required) throw new ApiError(400, `Prescription item ${index + 1} requires ${key}`); return null; }
-      if (typeof value !== 'string' || value.trim().length > 255) throw new ApiError(400, `${key} must be a string of at most 255 characters`);
+      if (value == null || value === '') {
+        if (required) throw new ApiError(400, `Prescription item ${index + 1} requires ${key}`);
+        return null;
+      }
+      if (typeof value !== 'string' || value.trim().length > 255) {
+        throw new ApiError(400, `${key} must be a string of at most 255 characters`);
+      }
       return value.trim() || null;
     };
+
+    const duration = text('duration', true);
+    let durationDays = null;
+    if (item.durationDays !== undefined && item.durationDays !== null && item.durationDays !== '') {
+      const numDays = Number(item.durationDays);
+      if (!Number.isSafeInteger(numDays) || numDays < 1 || numDays > 365) {
+        throw new ApiError(400, `Prescription item ${index + 1} durationDays must be an integer between 1 and 365`);
+      }
+      durationDays = numDays;
+    } else {
+      durationDays = deriveDurationDays(duration);
+    }
+
     return {
       medicineName,
       dosage: text('dosage', true),
-      duration: text('duration', true),
+      duration,
       instructions: text('instructions'),
       strength: text('strength'),
       dosageForm: text('dosageForm'),
       dose: text('dose'),
       frequency: text('frequency'),
-      durationDays: typeof item.durationDays === 'number' ? item.durationDays : null,
+      durationDays,
       route: text('route') || 'Uống',
       activeIngredient: text('activeIngredient'),
+      quantity: text('quantity'),
       // Always reset server-controlled allergy override flags; only annotateOverriddenItems sets them.
       allergyWarningAcknowledged: false,
       allergyOverrideReason: null,
@@ -97,17 +268,29 @@ const dedupeStrings = (...lists) => {
  *   other relatives when patients[] holds inline id: null entries; legacy fallback only when patients[] is empty)
  * - Issue #57 ATC formulary, cross-reactivity, DDI, duplicate ingredients, medicalHistory contraindications,
  *   dosage limits, and unlisted drug detection.
+ * - Issue #58 optional targetPatientIndex scoping when prescribing per patient in a group appointment.
  */
-const evaluateAppointmentSafety = async (appointment, items) => {
+const evaluateAppointmentSafety = async (appointment, items, scopeOpts = {}) => {
   const patients = Array.isArray(appointment.patients) ? appointment.patients : [];
+  const hasScopedPatient =
+    Number.isSafeInteger(scopeOpts.targetPatientIndex) &&
+    scopeOpts.targetPatientIndex >= 0 &&
+    scopeOpts.targetPatientIndex < patients.length;
+
   const allergyWarnings = [];
   let linkedProfiles = [];
+  let medicalHistory = [];
+  let currentMedications = [];
 
   if (patients.length > 0) {
+    const indicesToCheck = hasScopedPatient
+      ? [scopeOpts.targetPatientIndex]
+      : patients.map((_, idx) => idx);
+
     const profileIds = Array.from(
       new Set(
-        patients
-          .map((p) => Number(p?.id))
+        indicesToCheck
+          .map((idx) => Number(patients[idx]?.id))
           .filter((id) => Number.isSafeInteger(id) && id >= 1),
       ),
     );
@@ -125,7 +308,7 @@ const evaluateAppointmentSafety = async (appointment, items) => {
     }
 
     const attributedAllergyKeys = new Set();
-    for (let idx = 0; idx < patients.length; idx += 1) {
+    for (const idx of indicesToCheck) {
       const patient = patients[idx];
       const pid = Number(patient?.id);
       const linkedProfile = Number.isSafeInteger(pid) ? profileById.get(pid) : null;
@@ -154,7 +337,7 @@ const evaluateAppointmentSafety = async (appointment, items) => {
       }
     }
 
-    if (patients.length > 1) {
+    if (!hasScopedPatient && patients.length > 1) {
       const extraTopAllergies = dedupeStrings(appointment.intake?.allergies).filter(
         (allergy) => !attributedAllergyKeys.has(allergy.toLowerCase()),
       );
@@ -170,6 +353,20 @@ const evaluateAppointmentSafety = async (appointment, items) => {
         }
       }
     }
+
+    const scopedPatients = indicesToCheck.map((idx) => patients[idx]);
+    medicalHistory = dedupeStrings(
+      patients.length === 1 || !hasScopedPatient ? appointment.intake?.medicalHistory : null,
+      ...scopedPatients.map((p) => p?.intake?.medicalHistory),
+      ...scopedPatients.map((p) => p?.medicalHistory),
+      ...linkedProfiles.map((profile) => profile?.medicalHistory),
+    );
+    currentMedications = dedupeStrings(
+      (patients.length === 1 || !hasScopedPatient) && appointment.intake?.currentMedications
+        ? [appointment.intake.currentMedications]
+        : [],
+      ...scopedPatients.map((p) => (p?.intake?.currentMedications ? [p.intake.currentMedications] : [])),
+    );
   } else {
     // Legacy appointment without embedded patients[]: merge all active profiles of owner
     linkedProfiles = await PatientProfile.find({
@@ -189,19 +386,14 @@ const evaluateAppointmentSafety = async (appointment, items) => {
         patientName: null,
       });
     }
+    medicalHistory = dedupeStrings(
+      appointment.intake?.medicalHistory,
+      ...linkedProfiles.map((profile) => profile?.medicalHistory),
+    );
+    currentMedications = dedupeStrings(
+      appointment.intake?.currentMedications ? [appointment.intake.currentMedications] : [],
+    );
   }
-
-  const medicalHistory = dedupeStrings(
-    appointment.intake?.medicalHistory,
-    ...patients.map((p) => p?.intake?.medicalHistory),
-    ...patients.map((p) => p?.medicalHistory),
-    ...linkedProfiles.map((profile) => profile?.medicalHistory),
-  );
-
-  const currentMedications = dedupeStrings(
-    appointment.intake?.currentMedications ? [appointment.intake.currentMedications] : [],
-    ...patients.map((p) => (p?.intake?.currentMedications ? [p.intake.currentMedications] : [])),
-  );
 
   const baseReport = evaluatePrescriptionSafety(items, {
     allergies: [],
@@ -252,7 +444,9 @@ const evaluateAppointmentSafety = async (appointment, items) => {
  * Requires a clinical overrideReason (5..500 chars) when overriding any blocking warning.
  */
 const verifyAllergies = async (appointment, items, options = {}) => {
-  const safetyReport = await evaluateAppointmentSafety(appointment, items);
+  const safetyReport = await evaluateAppointmentSafety(appointment, items, {
+    targetPatientIndex: options.safetyTargetPatientIndex ?? null,
+  });
   const warnings = safetyReport.blockingWarnings;
 
   if (warnings.length === 0) {
@@ -350,11 +544,13 @@ const auditAllergyOverride = async ({
   warnings,
   overrideReason,
   operation,
+  target,
+  version,
   req,
   session = null,
 }) => {
-  if (!warnings.length) return;
-  await auditService.recordAudit({
+  if (!warnings.length) return null;
+  return auditService.recordAudit({
     actor: {
       id: doctor.id,
       userId: doctor.id,
@@ -365,12 +561,15 @@ const auditAllergyOverride = async ({
     targetType: 'Appointment',
     targetId: appointment.id,
     reason: overrideReason,
-    summary: `Bác sĩ ghi đè ${warnings.length} cảnh báo an toàn/dị ứng thuốc khi ${operation === 'create' ? 'kê' : 'cập nhật'} đơn thuốc cho lịch hẹn #${appointment.appointmentNo || appointment.id}`,
+    summary: `Bác sĩ ghi đè ${warnings.length} cảnh báo an toàn/dị ứng thuốc khi ${operation === 'create' ? 'kê' : operation === 'amend' ? 'bổ sung' : 'cập nhật'} đơn thuốc (v${version}) cho lịch hẹn #${appointment.appointmentNo || appointment.id}`,
     changes: {
       after: {
         operation,
         appointmentId: appointment.id,
         appointmentNo: appointment.appointmentNo || null,
+        patientIndex: target?.patientIndex ?? 0,
+        patientProfileId: target?.patientProfileId ?? null,
+        version,
         overrideReason,
         overriddenWarnings: warnings.map((w) => ({
           code: w.code || null,
@@ -392,88 +591,281 @@ const auditAllergyOverride = async ({
   });
 };
 
+const auditPrescriptionWrite = async ({
+  doctor,
+  appointment,
+  action,
+  target,
+  prevVersion = null,
+  prevItemCount = 0,
+  nextVersion,
+  nextItemCount,
+  reason = null,
+  req,
+  session = null,
+}) => auditService.recordAudit({
+  actor: {
+    id: doctor.id,
+    userId: doctor.id,
+    role: doctor.userType || doctor.role || ROLES.DOCTOR,
+    email: doctor.email,
+  },
+  action,
+  targetType: 'Appointment',
+  targetId: appointment.id,
+  reason,
+  summary: `${action} lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex}, v${nextVersion}, ${nextItemCount} thuốc)`,
+  changes: {
+    before: prevVersion !== null ? { version: prevVersion, itemCount: prevItemCount } : null,
+    after: {
+      appointmentId: appointment.id,
+      patientIndex: target.patientIndex,
+      patientProfileId: target.patientProfileId,
+      version: nextVersion,
+      itemCount: nextItemCount,
+    },
+  },
+  req: req || null,
+  session,
+});
+
 const serialize = (rows) => rows.map((item) => ({
   id: item.id,
+  appointmentId: item.appointmentId,
+  patientProfileId: item.patientProfileId ?? null,
+  patientIndex: Number.isInteger(item.patientIndex) ? item.patientIndex : 0,
+  patientName: item.patientName ?? null,
   medicineName: item.medicineName,
   dosage: item.dosage,
   duration: item.duration,
   instructions: item.instructions,
-  strength: item.strength,
-  dosageForm: item.dosageForm,
-  dose: item.dose,
-  frequency: item.frequency,
-  durationDays: item.durationDays,
-  route: item.route,
-  activeIngredient: item.activeIngredient,
-  allergyWarningAcknowledged: item.allergyWarningAcknowledged,
+  strength: item.strength ?? null,
+  dosageForm: item.dosageForm ?? null,
+  dose: item.dose ?? null,
+  frequency: item.frequency ?? null,
+  durationDays: item.durationDays ?? null,
+  route: item.route ?? 'Uống',
+  activeIngredient: item.activeIngredient ?? null,
+  quantity: item.quantity ?? null,
+  allergyWarningAcknowledged: Boolean(item.allergyWarningAcknowledged),
   allergyOverrideReason: item.allergyOverrideReason ?? null,
-  createdAt: item.createdAt?.toISOString(),
-  appointmentId: item.appointmentId,
+  version: item.version || 1,
+  isLatest: item.isLatest !== false,
+  isAmendment: Boolean(item.isAmendment),
+  amendmentReason: item.amendmentReason ?? null,
+  supersededAt: item.supersededAt ? new Date(item.supersededAt).toISOString() : null,
+  prescribedBy: item.prescribedBy ?? null,
+  createdAt: item.createdAt ? new Date(item.createdAt).toISOString() : undefined,
 }));
 
-const same = (left, right) => left.length === right.length && left.every((item, i) => ['medicineName', 'dosage', 'duration', 'instructions'].every((key) => (item[key] || null) === (right[i][key] || null)));
-const getByAppointment = async (user, appointmentId) => { const a = await getAppointment(user, appointmentId); return serialize(await Prescription.find({ appointmentId: a.id }).sort({ id: 1 }).lean()); };
+const CLINICAL_KEYS = [
+  'medicineName',
+  'dosage',
+  'duration',
+  'instructions',
+  'strength',
+  'dosageForm',
+  'dose',
+  'frequency',
+  'durationDays',
+  'route',
+  'activeIngredient',
+  'quantity',
+];
 
-const checkSafety = async (doctor, appointmentId, input) => {
-  const appointment = await getAppointment(doctor, appointmentId);
-  const items = sanitizeSafetyItems(input);
-  return evaluateAppointmentSafety(appointment, items);
+const same = (left, right) =>
+  left.length === right.length &&
+  left.every((item, i) =>
+    CLINICAL_KEYS.every((key) => (item[key] ?? null) === (right[i][key] ?? null)),
+  );
+
+const cleanupAuditLogs = async (auditIds) => {
+  if (!Array.isArray(auditIds) || auditIds.length === 0) return;
+  const { AuditLog } = require('../models');
+  await AuditLog.deleteMany({ _id: { $in: auditIds } }).catch(() => {});
 };
 
-const stripMongoMeta = (doc) => {
-  const copy = { ...doc };
-  delete copy._id;
-  delete copy.__v;
-  return copy;
+const getByAppointment = async (user, appointmentId, query = {}) => {
+  const appointment = await getAppointment(user, appointmentId);
+  const filter = { appointmentId: appointment.id };
+
+  if (isPresent(query.patientIndex) || isPresent(query.patientProfileId)) {
+    const target = resolveTargetPatient(appointment, query);
+    Object.assign(filter, buildPatientScopeFilter(appointment.id, target.patientIndex));
+  }
+
+  const requestedVersion = isPresent(query.version) ? Number(query.version) : null;
+  if (requestedVersion !== null) {
+    if (!Number.isSafeInteger(requestedVersion) || requestedVersion < 1) {
+      throw new ApiError(400, 'Invalid prescription version');
+    }
+    filter.version = requestedVersion;
+  }
+
+  const rows = await Prescription.find(filter)
+    .sort({ patientIndex: 1, version: -1, id: 1 })
+    .lean();
+
+  if (requestedVersion !== null || query.includeHistory === 'true' || query.includeHistory === true) {
+    return serialize(rows);
+  }
+  return serialize(filterLatestPerPatient(rows));
+};
+
+const getHistoryByAppointment = async (user, appointmentId, query = {}) => {
+  const appointment = await getAppointment(user, appointmentId);
+  const filter = { appointmentId: appointment.id };
+  if (isPresent(query.patientIndex) || isPresent(query.patientProfileId)) {
+    const target = resolveTargetPatient(appointment, query);
+    Object.assign(filter, buildPatientScopeFilter(appointment.id, target.patientIndex));
+  }
+
+  const rows = await Prescription.find(filter)
+    .sort({ patientIndex: 1, version: -1, id: 1 })
+    .lean();
+
+  const grouped = new Map();
+  for (const row of rows) {
+    const pIdx = Number.isInteger(row.patientIndex) ? row.patientIndex : 0;
+    const ver = row.version || 1;
+    const key = `${pIdx}:${ver}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        patientIndex: pIdx,
+        patientProfileId: row.patientProfileId ?? null,
+        patientName:
+          row.patientName ||
+          appointment.patients?.[pIdx]?.fullName ||
+          null,
+        version: ver,
+        isLatest: row.isLatest !== false,
+        isAmendment: Boolean(row.isAmendment),
+        amendmentReason: row.amendmentReason ?? null,
+        prescribedBy: row.prescribedBy ?? null,
+        createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
+        supersededAt: row.supersededAt ? new Date(row.supersededAt).toISOString() : null,
+        items: [],
+      });
+    }
+    grouped.get(key).items.push(serialize([row])[0]);
+  }
+
+  // Mark latest per patient if legacy rows lack isLatest:false
+  const maxByPatient = new Map();
+  for (const group of grouped.values()) {
+    const cur = maxByPatient.get(group.patientIndex) ?? 0;
+    if (group.version > cur) maxByPatient.set(group.patientIndex, group.version);
+  }
+  const result = Array.from(grouped.values()).map((group) => ({
+    ...group,
+    isLatest: group.isLatest && group.version === maxByPatient.get(group.patientIndex),
+  }));
+
+  result.sort((a, b) => (a.patientIndex !== b.patientIndex ? a.patientIndex - b.patientIndex : b.version - a.version));
+  return result;
+};
+
+const checkSafety = async (doctor, appointmentId, input, options = {}) => {
+  const appointment = await getAppointment(doctor, appointmentId);
+  const target = resolveTargetPatient(appointment, options);
+  const items = sanitizeSafetyItems(input);
+  return evaluateAppointmentSafety(appointment, items, {
+    targetPatientIndex: target.safetyTargetPatientIndex,
+  });
 };
 
 const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
   const items = validateItems(input);
   const appointment = await getAppointment(doctor, appointmentId, 'IN_PROGRESS');
+  const target = resolveTargetPatient(appointment, options);
+  const scopeFilter = {
+    ...buildPatientScopeFilter(appointment.id, target.patientIndex),
+    isLatest: { $ne: false },
+  };
 
-  const existingCheck = await Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 }).lean();
+  const existingCheck = filterLatestPerPatient(
+    await Prescription.find(scopeFilter).sort({ version: -1, id: 1 }).lean(),
+  );
   if (existingCheck.length) {
     if (same(existingCheck, items)) {
-      const safetyReport = await evaluateAppointmentSafety(appointment, items);
+      const safetyReport = await evaluateAppointmentSafety(appointment, items, {
+        targetPatientIndex: target.safetyTargetPatientIndex,
+      });
       return { prescriptions: serialize(existingCheck), safetyReport };
     }
-    throw new ApiError(409, 'A prescription already exists; use the update endpoint');
+    throw new ApiError(409, 'A prescription already exists for this patient; use the update endpoint');
   }
 
-  const { warnings, overrideReason, safetyReport } = await verifyAllergies(appointment, items, options);
+  const { warnings, overrideReason, safetyReport } = await verifyAllergies(appointment, items, {
+    ...options,
+    safetyTargetPatientIndex: target.safetyTargetPatientIndex,
+  });
   const itemsToPersist = annotateOverriddenItems(items, warnings, overrideReason);
 
   try {
     const prescriptions = await runWithOptionalTransaction(async (session) => {
-      const findExisting = Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 });
+      const findExisting = Prescription.find(scopeFilter).sort({ version: -1, id: 1 });
       if (session) findExisting.session(session);
-      const existing = await findExisting.lean();
+      const existing = filterLatestPerPatient(await findExisting.lean());
       if (existing.length) {
         if (same(existing, items)) return serialize(existing);
-        throw new ApiError(409, 'A prescription already exists; use the update endpoint');
+        throw new ApiError(409, 'A prescription already exists for this patient; use the update endpoint');
       }
 
-      const docs = itemsToPersist.map((item) => ({ ...item, appointmentId: appointment.id }));
+      const docs = itemsToPersist.map((item) => ({
+        ...item,
+        appointmentId: appointment.id,
+        patientIndex: target.patientIndex,
+        patientProfileId: target.patientProfileId,
+        patientName: target.patientName,
+        version: 1,
+        isLatest: true,
+        supersededAt: null,
+        isAmendment: false,
+        amendmentReason: null,
+        prescribedBy: doctor.id,
+      }));
       const insertOpts = session ? { ordered: true, session } : { ordered: true };
       const created = await Prescription.insertMany(docs, insertOpts);
       const createdIds = created.map((row) => row.id);
+      const createdAuditIds = [];
 
       try {
-        await auditAllergyOverride({
+        const createAudit = await auditPrescriptionWrite({
+          doctor,
+          appointment,
+          action: AUDIT_ACTIONS.PRESCRIPTION_CREATE,
+          target,
+          prevVersion: null,
+          prevItemCount: 0,
+          nextVersion: 1,
+          nextItemCount: created.length,
+          req: options.req,
+          session,
+        });
+        if (createAudit?._id) createdAuditIds.push(createAudit._id);
+
+        const overrideAudit = await auditAllergyOverride({
           doctor,
           appointment,
           warnings,
           overrideReason,
           operation: 'create',
+          target,
+          version: 1,
           req: options.req,
           session,
         });
+        if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
       } catch (auditErr) {
-        if (!session && createdIds.length > 0) {
-          await Prescription.deleteMany({
-            appointmentId: appointment.id,
-            id: { $in: createdIds },
-          }).catch(() => {});
+        if (!session) {
+          if (createdIds.length > 0) {
+            await Prescription.deleteMany({
+              appointmentId: appointment.id,
+              id: { $in: createdIds },
+            }).catch(() => {});
+          }
+          await cleanupAuditLogs(createdAuditIds);
         }
         throw auditErr;
       }
@@ -492,84 +884,117 @@ const create = async (doctor, appointmentId, input, options = {}) => {
   return prescriptions;
 };
 
+/**
+ * Immutable versioned update (IN_PROGRESS only).
+ * Supersedes previous version rows (isLatest: false, supersededAt: now) and inserts new rows
+ * at version = prevVersion + 1 so history is never overwritten in place.
+ */
 const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
   const items = validateItems(input);
   const appointment = await getAppointment(doctor, appointmentId, 'IN_PROGRESS');
+  const target = resolveTargetPatient(appointment, options);
+  const scopeFilter = {
+    ...buildPatientScopeFilter(appointment.id, target.patientIndex),
+    isLatest: { $ne: false },
+  };
 
-  const existingCheck = await Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 }).lean();
-  if (!existingCheck.length) throw new ApiError(404, 'Prescription not found for this appointment');
+  const existingCheck = filterLatestPerPatient(
+    await Prescription.find(scopeFilter).sort({ version: -1, id: 1 }).lean(),
+  );
+  if (!existingCheck.length) {
+    throw new ApiError(404, 'Prescription not found for this patient in the appointment');
+  }
 
-  const { warnings, overrideReason, safetyReport } = await verifyAllergies(appointment, items, options);
+  const { warnings, overrideReason, safetyReport } = await verifyAllergies(appointment, items, {
+    ...options,
+    safetyTargetPatientIndex: target.safetyTargetPatientIndex,
+  });
   const itemsToPersist = annotateOverriddenItems(items, warnings, overrideReason);
 
   const prescriptions = await runWithOptionalTransaction(async (session) => {
-    const findExisting = Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 });
+    const findExisting = Prescription.find(scopeFilter).sort({ version: -1, id: 1 });
     if (session) findExisting.session(session);
-    const existing = await findExisting.lean();
-    if (!existing.length) throw new ApiError(404, 'Prescription not found for this appointment');
+    const existing = filterLatestPerPatient(await findExisting.lean());
+    if (!existing.length) {
+      throw new ApiError(404, 'Prescription not found for this patient in the appointment');
+    }
 
-    const snapshot = existing.map((row) => stripMongoMeta(row));
-    const existingIds = snapshot.map((row) => row.id);
-    const updateOpts = session ? { runValidators: true, session } : { runValidators: true };
-    const deleteOpts = session ? { session } : undefined;
+    const existingIds = existing.map((row) => row.id);
+    const prevVersion = existing.reduce((max, row) => Math.max(max, row.version || 1), 1);
+    const nextVersion = prevVersion + 1;
+    const now = clock.now();
+    const updateOpts = session ? { session } : undefined;
     const insertOpts = session ? { ordered: true, session } : { ordered: true };
+    let createdIds = [];
+    const createdAuditIds = [];
 
     try {
-      // Preserve IDs and createdAt for existing rows where possible, replacing values in order.
-      const common = Math.min(existing.length, itemsToPersist.length);
-      for (let i = 0; i < common; i += 1) {
-        await Prescription.updateOne(
-          { id: existing[i].id, appointmentId: appointment.id },
-          { $set: itemsToPersist[i] },
-          updateOpts,
-        );
-      }
-      if (itemsToPersist.length < existing.length) {
-        await Prescription.deleteMany(
-          {
-            appointmentId: appointment.id,
-            id: { $in: existing.slice(itemsToPersist.length).map((row) => row.id) },
-          },
-          deleteOpts,
-        );
-      }
-      if (itemsToPersist.length > existing.length) {
-        await Prescription.insertMany(
-          itemsToPersist.slice(existing.length).map((item) => ({ ...item, appointmentId: appointment.id })),
-          insertOpts,
-        );
-      }
+      await Prescription.updateMany(
+        { appointmentId: appointment.id, id: { $in: existingIds } },
+        { $set: { isLatest: false, supersededAt: now } },
+        updateOpts,
+      );
 
-      await auditAllergyOverride({
+      const newDocs = itemsToPersist.map((item) => ({
+        ...item,
+        appointmentId: appointment.id,
+        patientIndex: target.patientIndex,
+        patientProfileId: target.patientProfileId,
+        patientName: target.patientName,
+        version: nextVersion,
+        isLatest: true,
+        supersededAt: null,
+        isAmendment: false,
+        amendmentReason: null,
+        prescribedBy: doctor.id,
+      }));
+      const created = await Prescription.insertMany(newDocs, insertOpts);
+      createdIds = created.map((row) => row.id);
+
+      const updateAudit = await auditPrescriptionWrite({
+        doctor,
+        appointment,
+        action: AUDIT_ACTIONS.PRESCRIPTION_UPDATE,
+        target,
+        prevVersion,
+        prevItemCount: existing.length,
+        nextVersion,
+        nextItemCount: created.length,
+        req: options.req,
+        session,
+      });
+      if (updateAudit?._id) createdAuditIds.push(updateAudit._id);
+
+      const overrideAudit = await auditAllergyOverride({
         doctor,
         appointment,
         warnings,
         overrideReason,
         operation: 'update',
+        target,
+        version: nextVersion,
         req: options.req,
         session,
       });
+      if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
+
+      return serialize(created);
     } catch (err) {
       if (!session) {
-        // Compensating rollback when transactions are unavailable/disabled
-        await Prescription.deleteMany({
-          appointmentId: appointment.id,
-          id: { $nin: existingIds },
-        }).catch(() => {});
-        for (const orig of snapshot) {
-          await Prescription.updateOne(
-            { id: orig.id, appointmentId: appointment.id },
-            { $set: orig },
-            { upsert: true, timestamps: false },
-          ).catch(() => {});
+        if (createdIds.length > 0) {
+          await Prescription.deleteMany({
+            appointmentId: appointment.id,
+            id: { $in: createdIds },
+          }).catch(() => {});
         }
+        await Prescription.updateMany(
+          { appointmentId: appointment.id, id: { $in: existingIds } },
+          { $set: { isLatest: true, supersededAt: null } },
+        ).catch(() => {});
+        await cleanupAuditLogs(createdAuditIds);
       }
       throw err;
     }
-
-    const reloadQuery = Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 });
-    if (session) reloadQuery.session(session);
-    return serialize(await reloadQuery.lean());
   });
 
   return { prescriptions, safetyReport };
@@ -580,4 +1005,144 @@ const update = async (doctor, appointmentId, input, options = {}) => {
   return prescriptions;
 };
 
-module.exports = { checkSafety, create, createWithSafety, getByAppointment, update, updateWithSafety };
+/**
+ * Post-completion immutable prescription amendment (COMPLETED appointments only).
+ * Requires amendmentReason (5..500 chars), preserves all prior versions, runs full safety checks,
+ * and records PRESCRIPTION_AMEND (+ PRESCRIPTION_ALLERGY_OVERRIDE if overridden) in AuditLog.
+ */
+const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
+  const items = validateItems(input);
+  const rawReason = options.amendmentReason ?? options.reason ?? '';
+  const amendmentReason = typeof rawReason === 'string' ? rawReason.trim() : '';
+  if (
+    amendmentReason.length < MIN_AMENDMENT_REASON_LENGTH ||
+    amendmentReason.length > MAX_AMENDMENT_REASON_LENGTH
+  ) {
+    throw new ApiError(
+      400,
+      `Bắt buộc nhập lý do bổ sung/điều chỉnh đơn thuốc (từ ${MIN_AMENDMENT_REASON_LENGTH} đến ${MAX_AMENDMENT_REASON_LENGTH} ký tự).`,
+      'AMENDMENT_REASON_REQUIRED',
+    );
+  }
+
+  const appointment = await getAppointment(doctor, appointmentId, 'COMPLETED');
+  const target = resolveTargetPatient(appointment, options);
+  const scopeFilter = {
+    ...buildPatientScopeFilter(appointment.id, target.patientIndex),
+    isLatest: { $ne: false },
+  };
+
+  const { warnings, overrideReason, safetyReport } = await verifyAllergies(appointment, items, {
+    ...options,
+    safetyTargetPatientIndex: target.safetyTargetPatientIndex,
+  });
+  const itemsToPersist = annotateOverriddenItems(items, warnings, overrideReason);
+
+  const prescriptions = await runWithOptionalTransaction(async (session) => {
+    const findExisting = Prescription.find(scopeFilter).sort({ version: -1, id: 1 });
+    if (session) findExisting.session(session);
+    const existing = filterLatestPerPatient(await findExisting.lean());
+    const existingIds = existing.map((row) => row.id);
+    const prevVersion = existing.length
+      ? existing.reduce((max, row) => Math.max(max, row.version || 1), 1)
+      : null;
+    const nextVersion = prevVersion !== null ? prevVersion + 1 : 1;
+    const now = clock.now();
+    const updateOpts = session ? { session } : undefined;
+    const insertOpts = session ? { ordered: true, session } : { ordered: true };
+    let createdIds = [];
+    const createdAuditIds = [];
+
+    try {
+      if (existingIds.length > 0) {
+        await Prescription.updateMany(
+          { appointmentId: appointment.id, id: { $in: existingIds } },
+          { $set: { isLatest: false, supersededAt: now } },
+          updateOpts,
+        );
+      }
+
+      const newDocs = itemsToPersist.map((item) => ({
+        ...item,
+        appointmentId: appointment.id,
+        patientIndex: target.patientIndex,
+        patientProfileId: target.patientProfileId,
+        patientName: target.patientName,
+        version: nextVersion,
+        isLatest: true,
+        supersededAt: null,
+        isAmendment: true,
+        amendmentReason,
+        prescribedBy: doctor.id,
+      }));
+      const created = await Prescription.insertMany(newDocs, insertOpts);
+      createdIds = created.map((row) => row.id);
+
+      const amendAudit = await auditPrescriptionWrite({
+        doctor,
+        appointment,
+        action: AUDIT_ACTIONS.PRESCRIPTION_AMEND,
+        target,
+        prevVersion,
+        prevItemCount: existing.length,
+        nextVersion,
+        nextItemCount: created.length,
+        reason: amendmentReason,
+        req: options.req,
+        session,
+      });
+      if (amendAudit?._id) createdAuditIds.push(amendAudit._id);
+
+      const overrideAudit = await auditAllergyOverride({
+        doctor,
+        appointment,
+        warnings,
+        overrideReason,
+        operation: 'amend',
+        target,
+        version: nextVersion,
+        req: options.req,
+        session,
+      });
+      if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
+
+      return serialize(created);
+    } catch (err) {
+      if (!session) {
+        if (createdIds.length > 0) {
+          await Prescription.deleteMany({
+            appointmentId: appointment.id,
+            id: { $in: createdIds },
+          }).catch(() => {});
+        }
+        if (existingIds.length > 0) {
+          await Prescription.updateMany(
+            { appointmentId: appointment.id, id: { $in: existingIds } },
+            { $set: { isLatest: true, supersededAt: null } },
+          ).catch(() => {});
+        }
+        await cleanupAuditLogs(createdAuditIds);
+      }
+      throw err;
+    }
+  });
+
+  return { prescriptions, safetyReport };
+};
+
+module.exports = {
+  amendWithSafety,
+  buildPatientScopeFilter,
+  checkSafety,
+  create,
+  createWithSafety,
+  evaluateAppointmentSafety,
+  filterLatestPerPatient,
+  getAppointment,
+  getByAppointment,
+  getHistoryByAppointment,
+  resolveTargetPatient,
+  serialize,
+  update,
+  updateWithSafety,
+};

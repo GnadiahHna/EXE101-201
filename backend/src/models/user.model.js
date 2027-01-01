@@ -147,6 +147,16 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    practiceLicenseNo: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    signatureLabel: {
+      type: String,
+      default: null,
+      trim: true,
+    },
   },
   {
     timestamps: true,

@@ -8,6 +8,22 @@ const prescriptionSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    patientProfileId: {
+      type: Number,
+      default: null,
+      index: true,
+    },
+    patientIndex: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 10,
+    },
+    patientName: {
+      type: String,
+      default: null,
+      trim: true,
+    },
     medicineName: {
       type: String,
       required: true,
@@ -60,6 +76,11 @@ const prescriptionSchema = new mongoose.Schema(
       default: null,
       trim: true,
     },
+    quantity: {
+      type: String,
+      default: null,
+      trim: true,
+    },
     allergyWarningAcknowledged: {
       type: Boolean,
       default: false,
@@ -73,11 +94,37 @@ const prescriptionSchema = new mongoose.Schema(
       type: Number,
       default: 1,
     },
+    isLatest: {
+      type: Boolean,
+      default: true,
+      index: true,
+    },
+    supersededAt: {
+      type: Date,
+      default: null,
+    },
+    isAmendment: {
+      type: Boolean,
+      default: false,
+    },
+    amendmentReason: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+    prescribedBy: {
+      type: Number,
+      default: null,
+    },
   },
   {
     timestamps: true,
   },
 );
+
+prescriptionSchema.index({ appointmentId: 1, patientIndex: 1, version: -1, id: 1 });
+prescriptionSchema.index({ appointmentId: 1, isLatest: 1, patientIndex: 1 });
+prescriptionSchema.index({ patientProfileId: 1, createdAt: -1 });
 
 prescriptionSchema.plugin(baseSchemaPlugin, {
   sequenceName: 'prescriptions',

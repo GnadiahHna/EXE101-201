@@ -23,7 +23,9 @@ class PatientPrescriptionController {
         appointmentStatus: result.appointmentStatus,
         doctor: result.doctor,
         version: result.version,
+        availableVersions: result.availableVersions,
         prescribedAt: result.prescribedAt,
+        medicalRecords: result.medicalRecords,
         data: result.medicines,
         medicines: result.medicines,
       });

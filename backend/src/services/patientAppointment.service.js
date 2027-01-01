@@ -832,10 +832,25 @@ function serializePatientAppointment(
   if (prescriptions && prescriptions.length > 0) {
     serialized.prescriptions = prescriptions.map((p) => ({
       id: p.id,
+      patientIndex: Number.isInteger(p.patientIndex) ? p.patientIndex : 0,
+      patientProfileId: p.patientProfileId ?? null,
+      patientName: p.patientName ?? null,
       medicineName: p.medicineName,
       dosage: p.dosage,
       duration: p.duration,
       instructions: p.instructions,
+      strength: p.strength ?? null,
+      dosageForm: p.dosageForm ?? null,
+      dose: p.dose ?? null,
+      frequency: p.frequency ?? null,
+      durationDays: p.durationDays ?? null,
+      route: p.route ?? 'Uống',
+      activeIngredient: p.activeIngredient ?? null,
+      quantity: p.quantity ?? null,
+      version: p.version || 1,
+      isLatest: p.isLatest !== false,
+      isAmendment: Boolean(p.isAmendment),
+      amendmentReason: p.amendmentReason ?? null,
     }));
   }
 
@@ -987,14 +1002,26 @@ async function getPatientAppointmentDetail(user, appointmentId) {
     throw new ApiError(404, 'Không tìm thấy lịch hẹn');
   }
 
-  const [doctor, specialty, prescriptions, shift] = await Promise.all([
-    User.findOne({ id: appointment.doctorId }).select('id fullName').lean(),
+  const [doctor, specialty, rawPrescriptions, shift] = await Promise.all([
+    User.findOne({ id: appointment.doctorId }).select('id fullName degree practiceLicenseNo').lean(),
     Specialty.findOne({ id: appointment.specialtyId }).select('id name').lean(),
-    Prescription.find({ appointmentId: appointment.id }).sort({ id: 1 }).lean(),
+    Prescription.find({ appointmentId: appointment.id, isLatest: { $ne: false } })
+      .sort({ patientIndex: 1, version: -1, id: 1 })
+      .lean(),
     appointment.shiftId
       ? DoctorShift.findOne({ id: appointment.shiftId }).select('id slots.id slots.startTime slots.endTime').lean()
       : null,
   ]);
+  const maxVersionByPatient = new Map();
+  for (const row of rawPrescriptions) {
+    const pIdx = Number.isInteger(row.patientIndex) ? row.patientIndex : 0;
+    const ver = row.version || 1;
+    if (ver > (maxVersionByPatient.get(pIdx) ?? 0)) maxVersionByPatient.set(pIdx, ver);
+  }
+  const prescriptions = rawPrescriptions.filter((row) => {
+    const pIdx = Number.isInteger(row.patientIndex) ? row.patientIndex : 0;
+    return (row.version || 1) === maxVersionByPatient.get(pIdx);
+  });
 
   const doctorMap = new Map([[appointment.doctorId, doctor?.fullName || 'N/A']]);
   const specialtyMap = new Map([[appointment.specialtyId, specialty?.name || 'N/A']]);

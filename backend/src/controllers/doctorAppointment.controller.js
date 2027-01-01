@@ -30,7 +30,11 @@ const startAppointment = async (req, res) => {
 };
 
 const completeAppointment = async (req, res) => {
-  const appointment = await doctorAppointmentService.completeAppointment(req.user, req.params.appointmentId);
+  const appointment = await doctorAppointmentService.completeAppointment(
+    req.user,
+    req.params.appointmentId,
+    req.body || {},
+  );
   res.json({ success: true, message: 'Appointment completed', data: appointment });
 };
 

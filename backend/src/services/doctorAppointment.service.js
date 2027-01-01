@@ -1,10 +1,11 @@
-const { Appointment, DoctorShift, Prescription, User } = require('../models');
+const { Appointment, DoctorShift, MedicalRecord, Prescription, User } = require('../models');
 const ApiError = require('../utils/ApiError');
 const { appointmentStateService } = require('./appointmentState.service');
 const { clock } = require('./clock.service');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 const { enrichWithProfileAllergies } = require('./patientAllergyEnrichment');
 const { computeIntakeSummaryHashForAppointment } = require('./intakeSummary.service');
+const { upsertMedicalRecordDoc } = require('./emr.service');
 
 const STATUSES = new Set(['CANCELLED', 'CHECKED_IN', 'COMPLETED', 'CONFIRMED', 'EXPIRED', 'IN_PROGRESS', 'NO_SHOW', 'PENDING_CONFIRMATION', 'PENDING_PAYMENT', 'RESCHEDULED']);
 const idOf = (value) => { const id = Number(value); if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, 'Invalid numeric ID'); return id; };
@@ -141,13 +142,48 @@ const startAppointment = async (doctor, appointmentId) => {
 
   return serialize(await enrichWithProfileAllergies(appointment), doctor.fullName);
 };
-const completeAppointment = async (doctor, appointmentId) => {
+const completeAppointment = async (doctor, appointmentId, payload = {}) => {
   const id = idOf(appointmentId);
   const current = await getOwned(doctor, id).lean();
   if (!current) throw new ApiError(404, 'Appointment not found');
   if (current.status === 'COMPLETED') return serialize(await enrichWithProfileAllergies(current), doctor.fullName);
   if (current.status !== 'IN_PROGRESS') throw new ApiError(409, 'Only an in-progress appointment can be completed');
-  if (!(await Prescription.exists({ appointmentId: id }))) throw new ApiError(409, 'Add at least one prescription before completing this appointment');
+
+  // Support inline consultation-without-prescription completion when doctor passes noPrescriptionNeeded
+  if (payload && payload.noPrescriptionNeeded === true) {
+    const reasonText = typeof payload.noPrescriptionReason === 'string' ? payload.noPrescriptionReason.trim() : '';
+    const diagnosisText = typeof payload.diagnosis === 'string' ? payload.diagnosis.trim() : '';
+    const firstPatient = Array.isArray(current.patients) ? current.patients[0] : null;
+    await upsertMedicalRecordDoc(id, 0, {
+      setFields: {
+        patientId: current.patientId,
+        patientProfileId: Number.isSafeInteger(Number(firstPatient?.id)) ? Number(firstPatient.id) : null,
+        patientName: firstPatient?.fullName || null,
+        doctorId: doctor.id,
+        noPrescriptionNeeded: true,
+        noPrescriptionReason: reasonText || 'Khám tư vấn, không chỉ định thuốc',
+        ...(diagnosisText ? { diagnosis: diagnosisText } : {}),
+      },
+    });
+  }
+
+  const [hasPrescription, hasClinicalRecord] = await Promise.all([
+    Prescription.exists({ appointmentId: id, isLatest: { $ne: false } }),
+    MedicalRecord.exists({
+      appointmentId: id,
+      $or: [
+        { noPrescriptionNeeded: true },
+        { diagnosis: { $nin: [null, ''] } },
+      ],
+    }),
+  ]);
+
+  if (!hasPrescription && !hasClinicalRecord) {
+    throw new ApiError(
+      409,
+      'Add at least one prescription or save a clinical examination record (diagnosis / consultation without medication) before completing this appointment',
+    );
+  }
 
   const nowIso = clock.toISOString();
   const actor = {
