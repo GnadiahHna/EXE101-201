@@ -42,6 +42,13 @@ export default function PrescriptionSafetyPanel({
     summary,
   } = report;
 
+  const highDoseWarnings = doseWarnings.filter(
+    (warning) => warning.severity !== "INFO" && warning.code !== "DOSE_UNVERIFIED"
+  );
+  const unverifiedDoseWarnings = doseWarnings.filter(
+    (warning) => warning.severity === "INFO" || warning.code === "DOSE_UNVERIFIED"
+  );
+
   const isAllClean = summary.unlistedCount === 0 && !summary.hasWarnings;
 
   return (
@@ -91,13 +98,28 @@ export default function PrescriptionSafetyPanel({
         </Alert>
       )}
 
-      {doseWarnings.length > 0 && (
+      {highDoseWarnings.length > 0 && (
         <Alert variant="danger" className="py-2 mb-0" role="alert">
           <div className="fw-bold small mb-1">
-            Cảnh báo vượt liều tối đa ({doseWarnings.length})
+            Cảnh báo vượt liều tối đa ({highDoseWarnings.length})
           </div>
           <ul className="mb-0 ps-3 small">
-            {doseWarnings.map((warning, idx) => (
+            {highDoseWarnings.map((warning, idx) => (
+              <li key={`${warning.code}-${warning.medicineName || idx}`}>
+                {warning.message}
+              </li>
+            ))}
+          </ul>
+        </Alert>
+      )}
+
+      {unverifiedDoseWarnings.length > 0 && (
+        <Alert variant="warning" className="py-2 mb-0" role="status">
+          <div className="fw-bold small mb-1">
+            Chưa kiểm tra được liều tự động ({unverifiedDoseWarnings.length})
+          </div>
+          <ul className="mb-0 ps-3 small">
+            {unverifiedDoseWarnings.map((warning, idx) => (
               <li key={`${warning.code}-${warning.medicineName || idx}`}>
                 {warning.message}
               </li>
