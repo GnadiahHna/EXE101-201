@@ -517,7 +517,7 @@
     "betaLactamGeneration": null,
     "maxSingleDoseMg": 20,
     "maxDailyDoseMg": 30,
-    "interactionTags": ["ANTICOAGULANT"]
+    "interactionTags": ["ANTICOAGULANT", "DOAC"]
   },
   {
     "name": "Amlodipine",

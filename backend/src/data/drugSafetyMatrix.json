@@ -87,7 +87,7 @@
     },
     {
       "id": "DDI_ANTICOAGULANT_NSAID",
-      "tagsA": ["ANTICOAGULANT"],
+      "tagsA": ["DOAC"],
       "tagsB": ["NSAID"],
       "severity": "MAJOR",
       "title": "Tăng nguy cơ chảy máu",
@@ -215,7 +215,7 @@
     {
       "id": "CI_BETA_BLOCKER_AIRWAY",
       "tag": "BETA_BLOCKER",
-      "conditionTerms": ["hen phe quan", "hen suyen", "copd", "block nhi that", "bloch nhi that"],
+      "conditionTerms": ["hen phe quan", "hen suyen", "copd", "block nhi that"],
       "severity": "HIGH",
       "message": "Chống chỉ định / thận trọng cao khi dùng thuốc chẹn beta trên bệnh nhân hen phế quản, COPD hoặc block nhĩ thất."
     },
@@ -277,7 +277,7 @@
     },
     {
       "id": "CI_STATIN_PREG_LIVER",
-      "tag": "STATIN_CYP3A4",
+      "tag": "STATIN",
       "conditionTerms": ["mang thai", "co thai", "phu nu co thai", "suy gan", "benh gan cap"],
       "severity": "HIGH",
       "message": "Chống chỉ định Statin trên phụ nữ mang thai hoặc bệnh gan tiến triển/suy gan."
