@@ -34,6 +34,7 @@ const completeAppointment = async (req, res) => {
     req.user,
     req.params.appointmentId,
     req.body || {},
+    req,
   );
   res.json({ success: true, message: 'Appointment completed', data: appointment });
 };

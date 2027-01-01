@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const { Appointment, MedicalRecord, PatientProfile, Prescription, Specialty, User } = require('../models');
 const ApiError = require('../utils/ApiError');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
@@ -19,44 +20,10 @@ const slugName = (name) =>
     .replace(/^-+|-+$/g, '')
     .slice(0, 48) || 'patient';
 
-const buildPatientEntriesForAppointment = (appointment, ownerUserMap) => {
-  const patients = Array.isArray(appointment.patients) ? appointment.patients : [];
-  if (patients.length === 0) {
-    const owner = ownerUserMap.get(appointment.patientId);
-    const fullName = owner?.fullName || 'Bệnh nhân';
-    return [
-      {
-        patientKey: `inline:${appointment.patientId}:${slugName(fullName)}`,
-        patientIndex: 0,
-        patientProfileId: null,
-        ownerId: appointment.patientId,
-        fullName,
-        gender: owner?.gender || 'Other',
-        dob: null,
-        phoneNumber: owner?.phoneNumber || null,
-        relationship: 'Chính chủ',
-        intake: appointment.intake || null,
-      },
-    ];
-  }
-  return patients.map((p, idx) => {
-    const pid = Number(p?.id);
-    const hasProfile = Number.isSafeInteger(pid) && pid >= 1;
-    const fullName = typeof p?.fullName === 'string' && p.fullName.trim() ? p.fullName.trim() : `Bệnh nhân #${idx + 1}`;
-    return {
-      patientKey: hasProfile ? `profile:${pid}` : `inline:${appointment.patientId}:${slugName(fullName)}`,
-      patientIndex: idx,
-      patientProfileId: hasProfile ? pid : null,
-      ownerId: appointment.patientId,
-      fullName,
-      gender: p?.gender || 'Other',
-      dob: p?.dob || null,
-      phoneNumber: p?.phoneNumber || null,
-      relationship: p?.relationship || null,
-      intake: p?.intake || null,
-    };
-  });
-};
+const digitsOnly = (value) => String(value || '').replace(/\D+/g, '');
+
+const profileMatchKey = (ownerId, fullName, dob, phoneNumber) =>
+  `${ownerId}|${normalizeFold(fullName)}|${normalizeFold(dob)}|${digitsOnly(phoneNumber)}`;
 
 const dedupeStrings = (...lists) => {
   const seen = new Set();
@@ -76,6 +43,117 @@ const dedupeStrings = (...lists) => {
   return out;
 };
 
+const mergeSinglePatientIntake = (patientIntake, appointmentIntake) => {
+  if (!appointmentIntake) return patientIntake || null;
+  if (!patientIntake) return appointmentIntake;
+  return {
+    symptoms: patientIntake.symptoms || appointmentIntake.symptoms || null,
+    duration: patientIntake.duration || appointmentIntake.duration || null,
+    currentMedications: patientIntake.currentMedications || appointmentIntake.currentMedications || null,
+    allergies: dedupeStrings(patientIntake.allergies, appointmentIntake.allergies),
+    medicalHistory: dedupeStrings(patientIntake.medicalHistory, appointmentIntake.medicalHistory),
+    weightKg: patientIntake.weightKg ?? appointmentIntake.weightKg ?? null,
+    heightCm: patientIntake.heightCm ?? appointmentIntake.heightCm ?? null,
+    notes: patientIntake.notes || appointmentIntake.notes || null,
+  };
+};
+
+const buildInlinePatientKey = (ownerId, fullName, dob, phoneNumber, gender) => {
+  const slug = slugName(fullName);
+  const dobPart = normalizeFold(dob || '') || 'nodob';
+  const phonePart = digitsOnly(phoneNumber || '') || 'nophone';
+  const genderPart = normalizeFold(gender || 'other') || 'other';
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${slug}|${dobPart}|${phonePart}|${genderPart}`)
+    .digest('hex')
+    .slice(0, 12);
+  return `inline:${ownerId}:${slug}:${digest}`;
+};
+
+const buildUniqueProfileLookup = (profiles) => {
+  const buckets = new Map();
+  for (const prof of profiles) {
+    const k = profileMatchKey(prof.ownerId, prof.fullName, prof.dob, prof.phoneNumber);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(prof);
+  }
+  const uniqueMap = new Map();
+  for (const [k, list] of buckets.entries()) {
+    if (list.length === 1) uniqueMap.set(k, list[0]);
+  }
+  return uniqueMap;
+};
+
+const buildPatientEntriesForAppointment = (appointment, ownerUserMap, uniqueProfileLookup) => {
+  const patients = Array.isArray(appointment.patients) ? appointment.patients : [];
+  if (patients.length === 0) {
+    const owner = ownerUserMap.get(appointment.patientId);
+    const fullName = owner?.fullName || 'Bệnh nhân';
+    const matchedProfile = uniqueProfileLookup.get(
+      profileMatchKey(appointment.patientId, fullName, null, owner?.phoneNumber),
+    );
+    return [
+      {
+        patientKey: matchedProfile
+          ? `profile:${matchedProfile.id}`
+          : buildInlinePatientKey(appointment.patientId, fullName, null, owner?.phoneNumber, owner?.gender),
+        patientIndex: 0,
+        patientProfileId: matchedProfile ? matchedProfile.id : null,
+        ownerId: appointment.patientId,
+        fullName,
+        gender: owner?.gender || 'Other',
+        dob: null,
+        phoneNumber: owner?.phoneNumber || null,
+        relationship: 'Chính chủ',
+        intake: appointment.intake || null,
+      },
+    ];
+  }
+
+  const seenKeysInAppt = new Set();
+  const isSinglePatient = patients.length === 1;
+
+  return patients.map((p, idx) => {
+    const pid = Number(p?.id);
+    const hasExplicitProfile = Number.isSafeInteger(pid) && pid >= 1;
+    const fullName = typeof p?.fullName === 'string' && p.fullName.trim() ? p.fullName.trim() : `Bệnh nhân #${idx + 1}`;
+    const dob = p?.dob || null;
+    const phoneNumber = p?.phoneNumber || null;
+    const gender = p?.gender || 'Other';
+
+    let resolvedProfileId = hasExplicitProfile ? pid : null;
+    if (!resolvedProfileId) {
+      const matched = uniqueProfileLookup.get(
+        profileMatchKey(appointment.patientId, fullName, dob, phoneNumber),
+      );
+      if (matched?.id) resolvedProfileId = matched.id;
+    }
+
+    let patientKey = resolvedProfileId
+      ? `profile:${resolvedProfileId}`
+      : buildInlinePatientKey(appointment.patientId, fullName, dob, phoneNumber, gender);
+
+    if (!resolvedProfileId && seenKeysInAppt.has(patientKey)) {
+      patientKey = `${patientKey}:${appointment.id}:${idx}`;
+    }
+    seenKeysInAppt.add(patientKey);
+
+    return {
+      patientKey,
+      patientIndex: idx,
+      patientProfileId: resolvedProfileId,
+      ownerId: appointment.patientId,
+      fullName,
+      gender,
+      dob,
+      phoneNumber,
+      relationship: p?.relationship || null,
+      intake: isSinglePatient ? mergeSinglePatientIntake(p?.intake || null, appointment.intake || null) : (p?.intake || null),
+    };
+  });
+};
+
 const listPatients = async (doctor, query = {}) => {
   const appointments = await Appointment.find({ doctorId: doctor.id })
     .sort({ appointmentDate: -1, appointmentTime: -1, id: -1 })
@@ -90,6 +168,7 @@ const listPatients = async (doctor, query = {}) => {
   }
 
   const apptIds = appointments.map((a) => a.id);
+  const ownerIds = Array.from(new Set(appointments.map((a) => a.patientId).filter(Boolean)));
   const missingOwnerIds = Array.from(
     new Set(
       appointments
@@ -98,7 +177,7 @@ const listPatients = async (doctor, query = {}) => {
         .filter(Boolean),
     ),
   );
-  const profileIds = Array.from(
+  const explicitProfileIds = Array.from(
     new Set(
       appointments
         .flatMap((a) => (Array.isArray(a.patients) ? a.patients : []))
@@ -107,12 +186,18 @@ const listPatients = async (doctor, query = {}) => {
     ),
   );
 
+  // Include archived profiles linked to this doctor's appointments/owners so allergies
+  // stay consistent between listPatients and getPatientHistory.
+  const profileQueryOr = [];
+  if (explicitProfileIds.length > 0) profileQueryOr.push({ id: { $in: explicitProfileIds } });
+  if (ownerIds.length > 0) profileQueryOr.push({ ownerId: { $in: ownerIds } });
+
   const [owners, profiles, records] = await Promise.all([
     missingOwnerIds.length > 0
       ? User.find({ id: { $in: missingOwnerIds } }).select('id fullName gender phoneNumber').lean()
       : [],
-    profileIds.length > 0
-      ? PatientProfile.find({ id: { $in: profileIds }, isArchived: false }).lean()
+    profileQueryOr.length > 0
+      ? PatientProfile.find({ $or: profileQueryOr }).lean()
       : [],
     MedicalRecord.find({ appointmentId: { $in: apptIds }, doctorId: doctor.id })
       .select('appointmentId patientIndex diagnosis icd10Code icd10Name followUpDate updatedAt')
@@ -121,11 +206,12 @@ const listPatients = async (doctor, query = {}) => {
 
   const ownerMap = new Map(owners.map((o) => [o.id, o]));
   const profileMap = new Map(profiles.map((p) => [p.id, p]));
+  const uniqueProfileLookup = buildUniqueProfileLookup(profiles);
   const recordMap = new Map(records.map((r) => [`${r.appointmentId}:${r.patientIndex ?? 0}`, r]));
 
   const patientMap = new Map();
   for (const appt of appointments) {
-    const entries = buildPatientEntriesForAppointment(appt, ownerMap);
+    const entries = buildPatientEntriesForAppointment(appt, ownerMap, uniqueProfileLookup);
     for (const entry of entries) {
       const profile = entry.patientProfileId ? profileMap.get(entry.patientProfileId) : null;
       const rec = recordMap.get(`${appt.id}:${entry.patientIndex}`) || null;
@@ -210,6 +296,7 @@ const getPatientHistory = async (doctor, rawPatientKey) => {
     .sort({ appointmentDate: -1, appointmentTime: -1, id: -1 })
     .lean();
 
+  const ownerIds = Array.from(new Set(appointments.map((a) => a.patientId).filter(Boolean)));
   const missingOwnerIds = Array.from(
     new Set(
       appointments
@@ -218,30 +305,51 @@ const getPatientHistory = async (doctor, rawPatientKey) => {
         .filter(Boolean),
     ),
   );
-  const owners = missingOwnerIds.length > 0
-    ? await User.find({ id: { $in: missingOwnerIds } }).select('id fullName gender phoneNumber').lean()
-    : [];
+  const explicitProfileIds = Array.from(
+    new Set(
+      appointments
+        .flatMap((a) => (Array.isArray(a.patients) ? a.patients : []))
+        .map((p) => Number(p?.id))
+        .filter((id) => Number.isSafeInteger(id) && id >= 1),
+    ),
+  );
+
+  const profileQueryOr = [];
+  if (explicitProfileIds.length > 0) profileQueryOr.push({ id: { $in: explicitProfileIds } });
+  if (ownerIds.length > 0) profileQueryOr.push({ ownerId: { $in: ownerIds } });
+
+  const [owners, profiles] = await Promise.all([
+    missingOwnerIds.length > 0
+      ? User.find({ id: { $in: missingOwnerIds } }).select('id fullName gender phoneNumber').lean()
+      : [],
+    profileQueryOr.length > 0
+      ? PatientProfile.find({ $or: profileQueryOr }).lean()
+      : [],
+  ]);
+
   const ownerMap = new Map(owners.map((o) => [o.id, o]));
+  const profileMap = new Map(profiles.map((p) => [p.id, p]));
+  const uniqueProfileLookup = buildUniqueProfileLookup(profiles);
 
   const matchedVisits = [];
   for (const appt of appointments) {
-    const entries = buildPatientEntriesForAppointment(appt, ownerMap);
-    const match = entries.find((e) => e.patientKey === patientKey);
-    if (match) matchedVisits.push({ appointment: appt, entry: match });
+    const entries = buildPatientEntriesForAppointment(appt, ownerMap, uniqueProfileLookup);
+    const matches = entries.filter((e) => e.patientKey === patientKey);
+    for (const match of matches) {
+      matchedVisits.push({ appointment: appt, entry: match });
+    }
   }
 
   if (matchedVisits.length === 0) {
     throw new ApiError(404, 'Patient not found in your care history', 'PATIENT_NOT_FOUND');
   }
 
-  const apptIds = matchedVisits.map((v) => v.appointment.id);
+  const apptIds = Array.from(new Set(matchedVisits.map((v) => v.appointment.id)));
   const specialtyIds = Array.from(new Set(matchedVisits.map((v) => v.appointment.specialtyId).filter(Boolean)));
   const firstEntry = matchedVisits[0].entry;
+  const profile = firstEntry.patientProfileId ? profileMap.get(firstEntry.patientProfileId) : null;
 
-  const [profile, specialties, records, prescriptions] = await Promise.all([
-    firstEntry.patientProfileId
-      ? PatientProfile.findOne({ id: firstEntry.patientProfileId }).lean()
-      : null,
+  const [specialties, records, prescriptions] = await Promise.all([
     specialtyIds.length > 0
       ? Specialty.find({ id: { $in: specialtyIds } }).select('id name').lean()
       : [],

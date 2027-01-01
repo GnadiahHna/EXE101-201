@@ -116,6 +116,11 @@ const prescriptionSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+    writeBatchId: {
+      type: String,
+      default: null,
+      index: true,
+    },
   },
   {
     timestamps: true,

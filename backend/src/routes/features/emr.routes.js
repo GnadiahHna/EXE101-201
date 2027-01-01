@@ -12,7 +12,7 @@ router.get('/icd10', authenticate, (req, res) => {
 
 router.get('/appointments/:appointmentId', authenticate, async (req, res, next) => {
   try {
-    const records = await emrService.getByAppointment(req.user, req.params.appointmentId);
+    const records = await emrService.getByAppointment(req.user, req.params.appointmentId, req);
     res.json({ success: true, data: records });
   } catch (err) {
     next(err);

@@ -624,4 +624,432 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
     assert.equal((await apiReq('GET', '/doctor/patients', { token: patient1Token })).status, 403);
     assert.equal((await apiReq('GET', '/doctor/patients', { token: receptionistToken })).status, 403);
   });
+
+  it('6. PDF preserves clinical Unicode symbols (50 mcg, 1/2 vien) and wrapText keeps all 93 chars without truncation', () => {
+    const { buildPrescriptionPdfBuffer } = require('../src/utils/prescriptionPdf');
+    const longWord = 'A'.repeat(93);
+    const pdfBuf = buildPrescriptionPdfBuffer({
+      appointmentNo: 'OFF580999',
+      appointmentDate: futureDate(0),
+      patient: { fullName: 'Test Unicode', gender: 'Male' },
+      doctor: { fullName: 'BS Test', degree: 'BS', practiceLicenseNo: '00001/TEST' },
+      version: 1,
+      medicines: [
+        {
+          medicineName: 'Levothyroxine',
+          strength: '50 µg',
+          dose: '½ viên',
+          dosage: '50 µg',
+          duration: '30 ngày',
+          instructions: longWord,
+        },
+      ],
+    });
+    const pdfText = pdfBuf.toString('latin1');
+    assert.ok(pdfText.includes('50 mcg'), 'expected µg to normalize to mcg');
+    assert.ok(pdfText.includes('1/2 vien'), 'expected ½ viên to normalize to 1/2 vien');
+
+    // Reconstruct every emitted PDF text string literal `(…) Tj` and verify all 93 As survived
+    const tjLiterals = [...pdfText.matchAll(/\(([^()]*)\) Tj/g)].map((m) => m[1]);
+    const joinedRuns = tjLiterals.join('');
+    assert.ok(joinedRuns.includes(longWord), `expected wrapped PDF text to retain all 93 A chars, got literals: ${JSON.stringify(tjLiterals.filter((s) => s.includes('AAAA')))}`);
+  });
+
+  it('7. Unattributed appointment.intake allergies still warn on multi-patient target, and foreign patientProfileId is rejected', async () => {
+    const appt = await Appointment.create({
+      id: 58610,
+      appointmentNo: 'OFF580010',
+      patientId: patient1.id,
+      doctorId: doctor1.id,
+      specialtyId: specialty.id,
+      shiftId: shift.id,
+      appointmentDate: shift.date,
+      appointmentTime: '09:30',
+      status: APPOINTMENT_STATUSES.IN_PROGRESS,
+      intake: { symptoms: 'Sốt', allergies: ['Penicillin'] },
+      patients: [
+        {
+          id: null,
+          fullName: 'Người khám inline A',
+          gender: 'Male',
+          dob: '1992-01-01',
+          phoneNumber: '0901111222',
+          relationship: 'SELF',
+          intake: { symptoms: 'Đau họng', allergies: [] },
+        },
+        {
+          id: null,
+          fullName: 'Người khám inline B',
+          gender: 'Female',
+          dob: '1994-02-02',
+          phoneNumber: '0901111333',
+          relationship: 'SPOUSE',
+          intake: { symptoms: 'Ho', allergies: [] },
+        },
+      ],
+    });
+
+    // Unattributed appointment.intake.allergies must still block Amoxicillin when targeting patientIndex=0
+    const blocked = await apiReq('POST', `/prescriptions/batch-create/${appt.id}`, {
+      token: doctor1Token,
+      body: {
+        patientIndex: 0,
+        prescriptions: [{ medicineName: 'Amoxicillin 500mg', dosage: '500 mg', duration: '5 ngày' }],
+      },
+    });
+    assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
+    assert.equal(blocked.body?.error?.code, 'ALLERGY_WARNING');
+
+    // Foreign patientProfileId supplied for an inline patient (patients[0].id === null) must be rejected 400
+    const spoofed = await apiReq('POST', `/prescriptions/batch-create/${appt.id}`, {
+      token: doctor1Token,
+      body: {
+        patientIndex: 0,
+        patientProfileId: 9999,
+        prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '3 ngày' }],
+      },
+    });
+    assert.equal(spoofed.status, 400, JSON.stringify(spoofed.body));
+    assert.equal(spoofed.body?.error?.code, 'PATIENT_TARGET_MISMATCH');
+  });
+
+  it('8. Non-transaction partial insertMany failure rolls back partial v2 rows and concurrent updates yield 1 winner + 1 409', async () => {
+    const prevTxFlag = process.env.ENABLE_MONGO_TRANSACTIONS;
+    process.env.ENABLE_MONGO_TRANSACTIONS = 'false';
+
+    try {
+      const appt = await Appointment.create({
+        id: 58611,
+        appointmentNo: 'OFF580011',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '10:00',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+
+      // Seed v1
+      const v1 = await apiReq('POST', `/prescriptions/batch-create/${appt.id}`, {
+        token: doctor1Token,
+        body: {
+          prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '3 ngày' }],
+        },
+      });
+      assert.equal(v1.status, 201, JSON.stringify(v1.body));
+
+      // Inject partial insertMany failure: actually write docs[0] to DB then throw before docs[1]
+      const origInsertMany = Prescription.insertMany.bind(Prescription);
+      Prescription.insertMany = async (docs, opts) => {
+        if (Array.isArray(docs) && docs.length >= 2 && docs[0].appointmentId === appt.id && docs[0].version === 2) {
+          await origInsertMany([docs[0]], opts);
+          throw new Error('simulated mid-batch insertMany failure');
+        }
+        return origInsertMany(docs, opts);
+      };
+
+      let partialFailRes;
+      try {
+        partialFailRes = await apiReq('PUT', `/prescriptions/update/${appt.id}`, {
+          token: doctor1Token,
+          body: {
+            prescriptions: [
+              { medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '5 ngày' },
+              { medicineName: 'Vitamin C 500mg', dosage: '500 mg', duration: '7 ngày' },
+            ],
+          },
+        });
+      } finally {
+        Prescription.insertMany = origInsertMany;
+      }
+      assert.equal(partialFailRes.status, 500);
+
+      // Partially inserted v2 row must be cleaned up and v1 must remain isLatest: true
+      const afterFailRows = await Prescription.find({ appointmentId: appt.id }).sort({ version: 1 }).lean();
+      assert.equal(afterFailRows.length, 1, `expected only v1 row left, got ${JSON.stringify(afterFailRows)}`);
+      assert.equal(afterFailRows[0].version, 1);
+      assert.equal(afterFailRows[0].isLatest, true);
+      assert.equal(afterFailRows[0].supersededAt, null);
+
+      // Concurrent non-transaction updates: ensure JobLock unique index exists, then race two updates
+      const { JobLock } = require('../src/models');
+      await JobLock.syncIndexes();
+
+      const [resA, resB] = await Promise.all([
+        apiReq('PUT', `/prescriptions/update/${appt.id}`, {
+          token: doctor1Token,
+          body: {
+            prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '4 ngày' }],
+          },
+        }),
+        apiReq('PUT', `/prescriptions/update/${appt.id}`, {
+          token: doctor1Token,
+          body: {
+            prescriptions: [{ medicineName: 'Ibuprofen 400mg', dosage: '400 mg', duration: '4 ngày' }],
+          },
+        }),
+      ]);
+
+      const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+      assert.deepEqual(statuses, [200, 409], `expected [200, 409], got A=${JSON.stringify(resA.body)} B=${JSON.stringify(resB.body)}`);
+      const loser = resA.status === 409 ? resA : resB;
+      assert.equal(loser.body?.error?.code, 'CONCURRENT_PRESCRIPTION_UPDATE');
+
+      const latestV2 = await Prescription.find({ appointmentId: appt.id, isLatest: true }).lean();
+      assert.equal(latestV2.length, 1);
+      assert.equal(latestV2[0].version, 2);
+    } finally {
+      if (prevTxFlag === undefined) delete process.env.ENABLE_MONGO_TRANSACTIONS;
+      else process.env.ENABLE_MONGO_TRANSACTIONS = prevTxFlag;
+    }
+  });
+
+  it('9. EMR validates uploadedAt, inline completion writes EMR_UPSERT, GET EMR writes VIEW_EMR without PHI leak, and post-COMPLETED race is blocked', async () => {
+    const appt = await Appointment.create({
+      id: 58612,
+      appointmentNo: 'OFF580012',
+      patientId: patient1.id,
+      doctorId: doctor1.id,
+      specialtyId: specialty.id,
+      shiftId: shift.id,
+      appointmentDate: shift.date,
+      appointmentTime: '10:30',
+      status: APPOINTMENT_STATUSES.IN_PROGRESS,
+      patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+    });
+
+    // Invalid labAttachments[].uploadedAt -> 400 VALIDATION_ERROR (not 500)
+    const badDate = await apiReq('PUT', `/emr/appointments/${appt.id}`, {
+      token: doctor1Token,
+      body: {
+        diagnosis: 'Khám kiểm tra',
+        labAttachments: [
+          {
+            title: 'Xét nghiệm máu',
+            url: 'https://clinic.example.com/labs/bad-date.pdf',
+            uploadedAt: 'not-a-date',
+          },
+        ],
+      },
+    });
+    assert.equal(badDate.status, 400, JSON.stringify(badDate.body));
+    assert.equal(badDate.body?.error?.code, 'VALIDATION_ERROR');
+
+    // Inline completeAppointment with noPrescriptionNeeded creates EMR + EMR_UPSERT audit
+    const inlineDone = await apiReq('PUT', `/appointments/complete/${appt.id}`, {
+      token: doctor1Token,
+      body: {
+        noPrescriptionNeeded: true,
+        noPrescriptionReason: 'Tư vấn theo dõi thêm tại nhà',
+        diagnosis: 'Viêm họng nhẹ bí mật',
+        internalNotes: 'Ghi chú nội bộ cực mật',
+      },
+    });
+    assert.equal(inlineDone.status, 200, JSON.stringify(inlineDone.body));
+    assert.equal(inlineDone.body.data.status, APPOINTMENT_STATUSES.COMPLETED);
+    assert.equal(await AuditLog.countDocuments({ action: AUDIT_ACTIONS.EMR_UPSERT, targetId: appt.id }), 1);
+    const savedRec = await MedicalRecord.findOne({ appointmentId: appt.id, patientIndex: 0 }).lean();
+    assert.ok(savedRec);
+    assert.equal(savedRec.noPrescriptionNeeded, true);
+
+    // GET /emr/appointments/:id writes VIEW_EMR audit without leaking diagnosis/internalNotes
+    const viewBefore = await AuditLog.countDocuments({ action: AUDIT_ACTIONS.VIEW_EMR, targetId: appt.id });
+    const getEmr = await apiReq('GET', `/emr/appointments/${appt.id}`, { token: doctor1Token });
+    assert.equal(getEmr.status, 200);
+    const viewAfter = await AuditLog.countDocuments({ action: AUDIT_ACTIONS.VIEW_EMR, targetId: appt.id });
+    assert.equal(viewAfter, viewBefore + 1);
+    const viewLogs = await AuditLog.find({ action: AUDIT_ACTIONS.VIEW_EMR, targetId: appt.id }).lean();
+    const viewSerialized = JSON.stringify(viewLogs);
+    assert.ok(!viewSerialized.includes('Viêm họng nhẹ bí mật'));
+    assert.ok(!viewSerialized.includes('Ghi chú nội bộ cực mật'));
+
+    // Concurrent upsertRecord vs completeAppointment on another appointment: once COMPLETED, upsertRecord returns 409
+    const raceAppt = await Appointment.create({
+      id: 58613,
+      appointmentNo: 'OFF580013',
+      patientId: patient1.id,
+      doctorId: doctor1.id,
+      specialtyId: specialty.id,
+      shiftId: shift.id,
+      appointmentDate: shift.date,
+      appointmentTime: '11:00',
+      status: APPOINTMENT_STATUSES.IN_PROGRESS,
+      patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+    });
+    await apiReq('POST', `/prescriptions/batch-create/${raceAppt.id}`, {
+      token: doctor1Token,
+      body: { prescriptions: [{ medicineName: 'Vitamin C 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+    });
+
+    const [completeRace, upsertRace] = await Promise.all([
+      apiReq('PUT', `/appointments/complete/${raceAppt.id}`, { token: doctor1Token }),
+      apiReq('PUT', `/emr/appointments/${raceAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Ghi sau khi complete' },
+      }),
+    ]);
+    assert.equal(completeRace.status, 200);
+    const finalAppt = await Appointment.findOne({ id: raceAppt.id }).lean();
+    assert.equal(finalAppt.status, APPOINTMENT_STATUSES.COMPLETED);
+    // Either upsert won the lock BEFORE complete (200) or ran AFTER complete and got rejected (409)
+    assert.ok([200, 409].includes(upsertRace.status), `unexpected status ${upsertRace.status}`);
+    // Subsequent upsert MUST always return 409
+    const lateUpsert = await apiReq('PUT', `/emr/appointments/${raceAppt.id}`, {
+      token: doctor1Token,
+      body: { diagnosis: 'Ghi đè sau hoàn tất' },
+    });
+    assert.equal(lateUpsert.status, 409);
+  });
+
+  it('10. DoctorPatients preserves identity for legacy inline snapshots, distinct same-name inline patients, single-patient intake, and archived profiles', async () => {
+    const ownerPat = await User.create({
+      id: 58209,
+      email: 'pat.identity.i58@test.com',
+      password: await bcrypt.hash('Secret@123', 8),
+      fullName: 'Chủ tài khoản Identity',
+      phoneNumber: '0909888777',
+      userType: ROLES.PATIENT,
+      gender: 'Female',
+      isEnable: true,
+    });
+
+    // (a) Saved profile + legacy appointment snapshot with id: null matching same (ownerId, fullName, dob, phoneNumber)
+    const savedProfile = await PatientProfile.create({
+      id: 58490,
+      ownerId: ownerPat.id,
+      fullName: 'Nguyễn Thị Hoa',
+      gender: 'Female',
+      dob: '1991-03-15',
+      phoneNumber: '0909888777',
+      relationship: 'SELF',
+      allergies: ['Ibuprofen'],
+      isArchived: false,
+    });
+    await Appointment.create([
+      {
+        id: 58620,
+        appointmentNo: 'OFF580020',
+        patientId: ownerPat.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '08:00',
+        status: APPOINTMENT_STATUSES.COMPLETED,
+        patients: [{ id: null, fullName: 'Nguyễn Thị Hoa', gender: 'Female', dob: '1991-03-15', phoneNumber: '0909888777', relationship: 'SELF' }],
+      },
+      {
+        id: 58621,
+        appointmentNo: 'OFF580021',
+        patientId: ownerPat.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '08:20',
+        status: APPOINTMENT_STATUSES.COMPLETED,
+        patients: [{ id: savedProfile.id, fullName: 'Nguyễn Thị Hoa', gender: 'Female', dob: '1991-03-15', phoneNumber: '0909888777', relationship: 'SELF' }],
+      },
+    ]);
+
+    // (b) Two inline patients with the exact same fullName but different dob
+    const sameNameAppt = await Appointment.create({
+      id: 58622,
+      appointmentNo: 'OFF580022',
+      patientId: ownerPat.id,
+      doctorId: doctor1.id,
+      specialtyId: specialty.id,
+      shiftId: shift.id,
+      appointmentDate: shift.date,
+      appointmentTime: '08:40',
+      status: APPOINTMENT_STATUSES.COMPLETED,
+      patients: [
+        { id: null, fullName: 'Trần Trung Tên', gender: 'Male', dob: '1990-01-01', phoneNumber: '0901000001', relationship: 'OTHER' },
+        { id: null, fullName: 'Trần Trung Tên', gender: 'Male', dob: '2015-06-06', phoneNumber: '0901000002', relationship: 'CHILD' },
+      ],
+    });
+    await MedicalRecord.create([
+      { appointmentId: sameNameAppt.id, patientId: ownerPat.id, patientIndex: 0, doctorId: doctor1.id, diagnosis: 'Bệnh người lớn' },
+      { appointmentId: sameNameAppt.id, patientId: ownerPat.id, patientIndex: 1, doctorId: doctor1.id, diagnosis: 'Bệnh trẻ em' },
+    ]);
+
+    // (c) Single-patient appointment with p.intake: null inherits appointment.intake.allergies
+    await Appointment.create({
+      id: 58623,
+      appointmentNo: 'OFF580023',
+      patientId: ownerPat.id,
+      doctorId: doctor1.id,
+      specialtyId: specialty.id,
+      shiftId: shift.id,
+      appointmentDate: shift.date,
+      appointmentTime: '09:00',
+      status: APPOINTMENT_STATUSES.COMPLETED,
+      intake: { symptoms: 'Ngứa', allergies: ['Aspirin'] },
+      patients: [{ id: null, fullName: 'Đơn lẻ Intake', gender: 'Female', dob: '1998-09-09', phoneNumber: '0908000111', relationship: 'OTHER', intake: null }],
+    });
+
+    // (d) Archived PatientProfile still reports allergies consistently in both listPatients and getPatientHistory
+    const archivedProfile = await PatientProfile.create({
+      id: 58491,
+      ownerId: ownerPat.id,
+      fullName: 'Hồ sơ Đã lưu trữ',
+      gender: 'Male',
+      dob: '1980-12-12',
+      phoneNumber: '0907000222',
+      relationship: 'PARENT',
+      allergies: ['Sulfa'],
+      isArchived: true,
+    });
+    await Appointment.create({
+      id: 58624,
+      appointmentNo: 'OFF580024',
+      patientId: ownerPat.id,
+      doctorId: doctor1.id,
+      specialtyId: specialty.id,
+      shiftId: shift.id,
+      appointmentDate: shift.date,
+      appointmentTime: '09:20',
+      status: APPOINTMENT_STATUSES.COMPLETED,
+      patients: [{ id: archivedProfile.id, fullName: archivedProfile.fullName, gender: 'Male', dob: archivedProfile.dob, phoneNumber: archivedProfile.phoneNumber, relationship: 'PARENT' }],
+    });
+
+    const listRes = await apiReq('GET', '/doctor/patients?limit=100', { token: doctor1Token });
+    assert.equal(listRes.status, 200);
+    const items = listRes.body.data;
+
+    // Check (a): merged into single profile:${savedProfile.id} with visitCount=2
+    const hoaRows = items.filter((i) => i.fullName === 'Nguyễn Thị Hoa');
+    assert.equal(hoaRows.length, 1);
+    assert.equal(hoaRows[0].patientKey, `profile:${savedProfile.id}`);
+    assert.equal(hoaRows[0].visitCount, 2);
+
+    // Check (b): two distinct keys with separate EMR diagnoses
+    const sameNameRows = items.filter((i) => i.fullName === 'Trần Trung Tên');
+    assert.equal(sameNameRows.length, 2);
+    assert.notEqual(sameNameRows[0].patientKey, sameNameRows[1].patientKey);
+    const diagSet = new Set();
+    for (const row of sameNameRows) {
+      const hist = await apiReq('GET', `/doctor/patients/${encodeURIComponent(row.patientKey)}/history`, { token: doctor1Token });
+      assert.equal(hist.status, 200);
+      assert.equal(hist.body.data.visits.length, 1);
+      diagSet.add(hist.body.data.visits[0].medicalRecord?.diagnosis);
+    }
+    assert.deepEqual([...diagSet].sort(), ['Bệnh người lớn', 'Bệnh trẻ em']);
+
+    // Check (c): single-patient inherited Aspirin allergy
+    const singleRow = items.find((i) => i.fullName === 'Đơn lẻ Intake');
+    assert.ok(singleRow);
+    assert.ok(singleRow.allergies.includes('Aspirin'));
+    const singleHist = await apiReq('GET', `/doctor/patients/${encodeURIComponent(singleRow.patientKey)}/history`, { token: doctor1Token });
+    assert.ok(singleHist.body.data.patient.allergies.includes('Aspirin'));
+
+    // Check (d): archived profile retains Sulfa allergy consistently
+    const archRow = items.find((i) => i.patientKey === `profile:${archivedProfile.id}`);
+    assert.ok(archRow);
+    assert.ok(archRow.allergies.includes('Sulfa'));
+    const archHist = await apiReq('GET', `/doctor/patients/${encodeURIComponent(archRow.patientKey)}/history`, { token: doctor1Token });
+    assert.ok(archHist.body.data.patient.allergies.includes('Sulfa'));
+  });
 });

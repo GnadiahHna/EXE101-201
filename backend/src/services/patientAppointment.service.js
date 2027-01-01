@@ -305,6 +305,7 @@ async function bookAppointment(user, query = {}, body = {}) {
       });
 
       newPatientsToSave.push({
+        patientIndex: snapshotPatients.length - 1,
         fullName,
         gender,
         phoneNumber,
@@ -606,13 +607,14 @@ async function bookAppointment(user, query = {}, body = {}) {
         isArchived: false,
       });
 
-      if (!exists) {
+      let linkedProfile = exists;
+      if (!linkedProfile) {
         const count = await PatientProfile.countDocuments({
           ownerId: user.id,
           isArchived: false,
         });
         if (count < patientProfileService.MAX_PROFILES_PER_USER) {
-          await PatientProfile.create({
+          linkedProfile = await PatientProfile.create({
             ownerId: user.id,
             fullName: newP.fullName,
             gender: newP.gender,
@@ -625,6 +627,16 @@ async function bookAppointment(user, query = {}, body = {}) {
             heightCm: newP.heightCm || null,
             isArchived: false,
           });
+        }
+      }
+      if (linkedProfile?.id && Number.isInteger(newP.patientIndex)) {
+        const idField = `patients.${newP.patientIndex}.id`;
+        await Appointment.updateOne(
+          { id: appointment.id, [idField]: null },
+          { $set: { [idField]: linkedProfile.id } },
+        );
+        if (Array.isArray(appointment.patients) && appointment.patients[newP.patientIndex]) {
+          appointment.patients[newP.patientIndex].id = linkedProfile.id;
         }
       }
     } catch (saveErr) {

@@ -1,4 +1,5 @@
-const { Appointment, MedicalRecord, PatientProfile } = require('../models');
+const crypto = require('crypto');
+const { Appointment, JobLock, MedicalRecord, PatientProfile } = require('../models');
 const { AUDIT_ACTIONS, ROLES } = require('../constants/enums');
 const ApiError = require('../utils/ApiError');
 const auditService = require('./audit.service');
@@ -134,6 +135,16 @@ const sanitizeLabAttachments = (raw, uploadedBy) => {
         'INVALID_ATTACHMENT_URL',
       );
     }
+
+    let uploadedAt = clock.now();
+    if (item.uploadedAt !== undefined && item.uploadedAt !== null && item.uploadedAt !== '') {
+      const parsedDate = new Date(item.uploadedAt);
+      if (Number.isNaN(parsedDate.getTime())) {
+        throw new ApiError(400, `labAttachments[${idx}].uploadedAt is not a valid date`, 'VALIDATION_ERROR');
+      }
+      uploadedAt = parsedDate;
+    }
+
     const rawCategory = String(item.category || 'LAB').toUpperCase();
     return {
       title,
@@ -141,10 +152,57 @@ const sanitizeLabAttachments = (raw, uploadedBy) => {
       url: rawUrl,
       fileName: optionalString(item.fileName, 'labAttachments.fileName', 255) || null,
       notes: optionalString(item.notes, 'labAttachments.notes', 500) || null,
-      uploadedAt: item.uploadedAt ? new Date(item.uploadedAt) : clock.now(),
+      uploadedAt,
       uploadedBy: Number.isSafeInteger(Number(item.uploadedBy)) ? Number(item.uploadedBy) : uploadedBy,
     };
   });
+};
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ * Shared per-Appointment clinical lock coordinating EMR upsert, post-completion addendum,
+ * and appointment completion so an in-flight EMR write cannot overwrite records after COMPLETED.
+ */
+const withClinicalLock = async (appointmentId, work) => {
+  const jobName = `appt-clinical:${appointmentId}`;
+  const token = crypto.randomUUID();
+  const maxAttempts = 40;
+  let acquired = false;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const now = clock.now();
+    const expiresAt = new Date(now.getTime() + 15000);
+    await JobLock.deleteOne({ jobName, expiresAt: { $lte: now } }).catch(() => {});
+    try {
+      await JobLock.create({ jobName, lockedBy: token, lockedAt: now, expiresAt });
+      acquired = true;
+      break;
+    } catch (err) {
+      if (err && err.code === 11000) {
+        if (attempt < maxAttempts) {
+          await sleep(25);
+          continue;
+        }
+        throw new ApiError(
+          409,
+          'Lịch hẹn đang được cập nhật đồng thời, vui lòng thử lại.',
+          'CONCURRENT_CLINICAL_UPDATE',
+        );
+      }
+      throw err;
+    }
+  }
+
+  if (!acquired) {
+    throw new ApiError(409, 'Lịch hẹn đang được cập nhật đồng thời, vui lòng thử lại.', 'CONCURRENT_CLINICAL_UPDATE');
+  }
+
+  try {
+    return await work();
+  } finally {
+    await JobLock.deleteOne({ jobName, lockedBy: token }).catch(() => {});
+  }
 };
 
 const searchIcd10 = (query = '') => {
@@ -231,11 +289,33 @@ const serializeRecord = (record, { isPatientView = false } = {}) => {
   return data;
 };
 
-const getByAppointment = async (actor, appointmentId) => {
+const getByAppointment = async (actor, appointmentId, req = null) => {
   const { appointment, isPatientView } = await getAccessibleAppointment(actor, appointmentId);
   const query = MedicalRecord.find({ appointmentId: appointment.id }).sort({ patientIndex: 1 });
   if (isPatientView) query.select('-internalNotes');
   const records = await query.lean();
+
+  // Audit PHI read without logging clinical contents or internalNotes
+  await auditService.recordAudit({
+    actor: {
+      id: actor.id,
+      userId: actor.id,
+      role: actor.userType || actor.role,
+      email: actor.email,
+    },
+    action: AUDIT_ACTIONS.VIEW_EMR,
+    targetType: 'Appointment',
+    targetId: appointment.id,
+    summary: `Xem hồ sơ bệnh án lịch hẹn #${appointment.appointmentNo || appointment.id}`,
+    changes: {
+      after: {
+        appointmentId: appointment.id,
+        recordCount: records.length,
+      },
+    },
+    req,
+  });
+
   return records.map((rec) => serializeRecord(rec, { isPatientView }));
 };
 
@@ -274,82 +354,34 @@ const upsertMedicalRecordDoc = async (appointmentId, patientIndex, { setFields =
   }
 };
 
-const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => {
-  const id = numericId(appointmentId);
-  const appointment = await Appointment.findOne({ id, doctorId: doctor.id }).lean();
-  if (!appointment) throw new ApiError(404, 'Appointment not found');
-  if (appointment.status !== 'IN_PROGRESS') {
-    throw new ApiError(409, 'Medical records can only be edited while the appointment is IN_PROGRESS. Use addendum for COMPLETED visits.');
-  }
-
+/**
+ * Shared inline consultation-without-prescription save (invoked inside withClinicalLock
+ * by completeAppointment when noPrescriptionNeeded: true). Validates inputs and records EMR_UPSERT.
+ */
+const saveInlineConsultationRecord = async (doctor, appointment, payload = {}, req = null) => {
   const target = resolveTargetPatient(appointment, {
     patientIndex: payload.patientIndex,
     patientProfileId: payload.patientProfileId,
   });
-
-  const icd10CodeRaw = optionalString(payload.icd10Code, 'icd10Code', 20);
-  const icd10Code = icd10CodeRaw ? icd10CodeRaw.toUpperCase() : null;
-  if (icd10Code && !isValidIcd10Code(icd10Code)) {
-    throw new ApiError(400, `Invalid ICD-10 code: ${icd10Code}`, 'INVALID_ICD10_CODE');
-  }
-
-  const matchedIcd = icd10Code ? icd10Catalog.find((e) => e.code === icd10Code) : null;
-  const icd10Name =
-    optionalString(payload.icd10Name, 'icd10Name', 255) ||
-    (matchedIcd ? matchedIcd.nameVi : null);
-
-  const followUpDateRaw = optionalString(payload.followUpDate, 'followUpDate', 20);
-  if (followUpDateRaw && !isValidCalendarDate(followUpDateRaw)) {
-    throw new ApiError(400, 'followUpDate must be a valid YYYY-MM-DD date');
-  }
-
-  const updateFields = {
-    patientId: appointment.patientId,
-    patientProfileId: target.patientProfileId,
-    patientName: target.patientName,
-    doctorId: doctor.id,
-  };
-
-  const assignIfDefined = (key, maxLen) => {
-    const val = optionalString(payload[key], key, maxLen);
-    if (val !== undefined) updateFields[key] = val;
-  };
-  assignIfDefined('chiefComplaint', 1000);
-  assignIfDefined('clinicalExamNotes', 3000);
-  assignIfDefined('internalNotes', 2000);
-  assignIfDefined('diagnosis', 500);
-  assignIfDefined('treatmentPlan', 2000);
-  assignIfDefined('noPrescriptionReason', 500);
-  assignIfDefined('followUpInstructions', 500);
-
-  if (icd10CodeRaw !== undefined) {
-    updateFields.icd10Code = icd10Code;
-    updateFields.icd10Name = icd10Name;
-  }
-  if (followUpDateRaw !== undefined) {
-    updateFields.followUpDate = followUpDateRaw;
-  }
-  if (payload.secondaryDiagnoses !== undefined) {
-    updateFields.secondaryDiagnoses = sanitizeSecondaryDiagnoses(payload.secondaryDiagnoses);
-  }
-  if (payload.vitals !== undefined) {
-    updateFields.vitals = sanitizeVitals(payload.vitals);
-  }
-  if (payload.noPrescriptionNeeded !== undefined) {
-    updateFields.noPrescriptionNeeded = Boolean(payload.noPrescriptionNeeded);
-  }
-  if (payload.labAttachments !== undefined) {
-    updateFields.labAttachments = sanitizeLabAttachments(payload.labAttachments, doctor.id);
-  }
+  const reasonText = optionalString(payload.noPrescriptionReason, 'noPrescriptionReason', 500);
+  const diagnosisText = optionalString(payload.diagnosis, 'diagnosis', 500);
 
   const existing = await MedicalRecord.findOne({
     appointmentId: appointment.id,
     patientIndex: target.patientIndex,
   }).lean();
 
-  const saved = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
-    setFields: updateFields,
-  });
+  const setFields = {
+    patientId: appointment.patientId,
+    patientProfileId: target.patientProfileId,
+    patientName: target.patientName,
+    doctorId: doctor.id,
+    noPrescriptionNeeded: true,
+    noPrescriptionReason: reasonText || 'Khám tư vấn, không chỉ định thuốc',
+  };
+  if (diagnosisText) setFields.diagnosis = diagnosisText;
+
+  const saved = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, { setFields });
 
   await auditService.recordAudit({
     actor: {
@@ -361,7 +393,7 @@ const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => 
     action: AUDIT_ACTIONS.EMR_UPSERT,
     targetType: 'Appointment',
     targetId: appointment.id,
-    summary: `${existing ? 'Cập nhật' : 'Tạo'} hồ sơ bệnh án lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex}, v${saved.version})`,
+    summary: `${existing ? 'Cập nhật' : 'Tạo'} hồ sơ khám tư vấn không kê thuốc lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex}, v${saved.version})`,
     changes: {
       after: {
         appointmentId: appointment.id,
@@ -370,7 +402,7 @@ const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => 
         version: saved.version,
         hasDiagnosis: Boolean(saved.diagnosis),
         icd10Code: saved.icd10Code || null,
-        noPrescriptionNeeded: Boolean(saved.noPrescriptionNeeded),
+        noPrescriptionNeeded: true,
       },
     },
     req,
@@ -379,87 +411,198 @@ const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => 
   return serializeRecord(saved, { isPatientView: false });
 };
 
-const addAddendum = async (doctor, appointmentId, payload = {}, req = null) => {
+const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => {
   const id = numericId(appointmentId);
-  const appointment = await Appointment.findOne({ id, doctorId: doctor.id }).lean();
-  if (!appointment) throw new ApiError(404, 'Appointment not found');
-  if (appointment.status !== 'COMPLETED') {
-    throw new ApiError(409, 'Addenda can only be added to COMPLETED appointments');
-  }
+  return withClinicalLock(id, async () => {
+    const appointment = await Appointment.findOne({ id, doctorId: doctor.id }).lean();
+    if (!appointment) throw new ApiError(404, 'Appointment not found');
+    if (appointment.status !== 'IN_PROGRESS') {
+      throw new ApiError(409, 'Medical records can only be edited while the appointment is IN_PROGRESS. Use addendum for COMPLETED visits.');
+    }
 
-  const reason = optionalString(payload.reason, 'reason', 500);
-  const content = optionalString(payload.content, 'content', 2000);
-  if (!reason || reason.length < 5) {
-    throw new ApiError(400, 'Addendum reason must be at least 5 characters', 'ADDENDUM_REASON_REQUIRED');
-  }
-  if (!content || content.length < 5) {
-    throw new ApiError(400, 'Addendum content must be at least 5 characters', 'ADDENDUM_CONTENT_REQUIRED');
-  }
+    const target = resolveTargetPatient(appointment, {
+      patientIndex: payload.patientIndex,
+      patientProfileId: payload.patientProfileId,
+    });
 
-  const diagnosisUpdate = optionalString(payload.diagnosisUpdate, 'diagnosisUpdate', 500) || null;
-  const followUpDateUpdate = optionalString(payload.followUpDateUpdate, 'followUpDateUpdate', 20) || null;
-  if (followUpDateUpdate && !isValidCalendarDate(followUpDateUpdate)) {
-    throw new ApiError(400, 'followUpDateUpdate must be a valid YYYY-MM-DD date');
-  }
+    const icd10CodeRaw = optionalString(payload.icd10Code, 'icd10Code', 20);
+    const icd10Code = icd10CodeRaw ? icd10CodeRaw.toUpperCase() : null;
+    if (icd10Code && !isValidIcd10Code(icd10Code)) {
+      throw new ApiError(400, `Invalid ICD-10 code: ${icd10Code}`, 'INVALID_ICD10_CODE');
+    }
 
-  const target = resolveTargetPatient(appointment, {
-    patientIndex: payload.patientIndex,
-    patientProfileId: payload.patientProfileId,
-  });
+    const matchedIcd = icd10Code ? icd10Catalog.find((e) => e.code === icd10Code) : null;
+    const icd10Name =
+      optionalString(payload.icd10Name, 'icd10Name', 255) ||
+      (matchedIcd ? matchedIcd.nameVi : null);
 
-  const addendumEntry = {
-    reason,
-    content,
-    diagnosisUpdate,
-    followUpDateUpdate,
-    addedBy: doctor.id,
-    addedByName: doctor.fullName || null,
-    addedAt: clock.now(),
-  };
+    const followUpDateRaw = optionalString(payload.followUpDate, 'followUpDate', 20);
+    if (followUpDateRaw && !isValidCalendarDate(followUpDateRaw)) {
+      throw new ApiError(400, 'followUpDate must be a valid YYYY-MM-DD date');
+    }
 
-  const saved = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
-    pushFields: { addenda: addendumEntry },
-    setOnInsertFields: {
+    const updateFields = {
       patientId: appointment.patientId,
       patientProfileId: target.patientProfileId,
       patientName: target.patientName,
       doctorId: doctor.id,
-    },
-  });
+    };
 
-  await auditService.recordAudit({
-    actor: {
-      id: doctor.id,
-      userId: doctor.id,
-      role: doctor.userType || doctor.role || ROLES.DOCTOR,
-      email: doctor.email,
-    },
-    action: AUDIT_ACTIONS.EMR_ADDENDUM,
-    targetType: 'Appointment',
-    targetId: appointment.id,
-    reason,
-    summary: `Bổ sung hồ sơ bệnh án (addendum) cho lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex})`,
-    changes: {
-      after: {
-        appointmentId: appointment.id,
-        medicalRecordId: saved.id,
-        patientIndex: target.patientIndex,
-        version: saved.version,
-        addendumCount: saved.addenda?.length || 0,
+    const assignIfDefined = (key, maxLen) => {
+      const val = optionalString(payload[key], key, maxLen);
+      if (val !== undefined) updateFields[key] = val;
+    };
+    assignIfDefined('chiefComplaint', 1000);
+    assignIfDefined('clinicalExamNotes', 3000);
+    assignIfDefined('internalNotes', 2000);
+    assignIfDefined('diagnosis', 500);
+    assignIfDefined('treatmentPlan', 2000);
+    assignIfDefined('noPrescriptionReason', 500);
+    assignIfDefined('followUpInstructions', 500);
+
+    if (icd10CodeRaw !== undefined) {
+      updateFields.icd10Code = icd10Code;
+      updateFields.icd10Name = icd10Name;
+    }
+    if (followUpDateRaw !== undefined) {
+      updateFields.followUpDate = followUpDateRaw;
+    }
+    if (payload.secondaryDiagnoses !== undefined) {
+      updateFields.secondaryDiagnoses = sanitizeSecondaryDiagnoses(payload.secondaryDiagnoses);
+    }
+    if (payload.vitals !== undefined) {
+      updateFields.vitals = sanitizeVitals(payload.vitals);
+    }
+    if (payload.noPrescriptionNeeded !== undefined) {
+      updateFields.noPrescriptionNeeded = Boolean(payload.noPrescriptionNeeded);
+    }
+    if (payload.labAttachments !== undefined) {
+      updateFields.labAttachments = sanitizeLabAttachments(payload.labAttachments, doctor.id);
+    }
+
+    const existing = await MedicalRecord.findOne({
+      appointmentId: appointment.id,
+      patientIndex: target.patientIndex,
+    }).lean();
+
+    const saved = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
+      setFields: updateFields,
+    });
+
+    await auditService.recordAudit({
+      actor: {
+        id: doctor.id,
+        userId: doctor.id,
+        role: doctor.userType || doctor.role || ROLES.DOCTOR,
+        email: doctor.email,
       },
-    },
-    req,
-  });
+      action: AUDIT_ACTIONS.EMR_UPSERT,
+      targetType: 'Appointment',
+      targetId: appointment.id,
+      summary: `${existing ? 'Cập nhật' : 'Tạo'} hồ sơ bệnh án lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex}, v${saved.version})`,
+      changes: {
+        after: {
+          appointmentId: appointment.id,
+          medicalRecordId: saved.id,
+          patientIndex: target.patientIndex,
+          version: saved.version,
+          hasDiagnosis: Boolean(saved.diagnosis),
+          icd10Code: saved.icd10Code || null,
+          noPrescriptionNeeded: Boolean(saved.noPrescriptionNeeded),
+        },
+      },
+      req,
+    });
 
-  return serializeRecord(saved, { isPatientView: false });
+    return serializeRecord(saved, { isPatientView: false });
+  });
+};
+
+const addAddendum = async (doctor, appointmentId, payload = {}, req = null) => {
+  const id = numericId(appointmentId);
+  return withClinicalLock(id, async () => {
+    const appointment = await Appointment.findOne({ id, doctorId: doctor.id }).lean();
+    if (!appointment) throw new ApiError(404, 'Appointment not found');
+    if (appointment.status !== 'COMPLETED') {
+      throw new ApiError(409, 'Addenda can only be added to COMPLETED appointments');
+    }
+
+    const reason = optionalString(payload.reason, 'reason', 500);
+    const content = optionalString(payload.content, 'content', 2000);
+    if (!reason || reason.length < 5) {
+      throw new ApiError(400, 'Addendum reason must be at least 5 characters', 'ADDENDUM_REASON_REQUIRED');
+    }
+    if (!content || content.length < 5) {
+      throw new ApiError(400, 'Addendum content must be at least 5 characters', 'ADDENDUM_CONTENT_REQUIRED');
+    }
+
+    const diagnosisUpdate = optionalString(payload.diagnosisUpdate, 'diagnosisUpdate', 500) || null;
+    const followUpDateUpdate = optionalString(payload.followUpDateUpdate, 'followUpDateUpdate', 20) || null;
+    if (followUpDateUpdate && !isValidCalendarDate(followUpDateUpdate)) {
+      throw new ApiError(400, 'followUpDateUpdate must be a valid YYYY-MM-DD date');
+    }
+
+    const target = resolveTargetPatient(appointment, {
+      patientIndex: payload.patientIndex,
+      patientProfileId: payload.patientProfileId,
+    });
+
+    const addendumEntry = {
+      reason,
+      content,
+      diagnosisUpdate,
+      followUpDateUpdate,
+      addedBy: doctor.id,
+      addedByName: doctor.fullName || null,
+      addedAt: clock.now(),
+    };
+
+    const saved = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
+      pushFields: { addenda: addendumEntry },
+      setOnInsertFields: {
+        patientId: appointment.patientId,
+        patientProfileId: target.patientProfileId,
+        patientName: target.patientName,
+        doctorId: doctor.id,
+      },
+    });
+
+    await auditService.recordAudit({
+      actor: {
+        id: doctor.id,
+        userId: doctor.id,
+        role: doctor.userType || doctor.role || ROLES.DOCTOR,
+        email: doctor.email,
+      },
+      action: AUDIT_ACTIONS.EMR_ADDENDUM,
+      targetType: 'Appointment',
+      targetId: appointment.id,
+      reason,
+      summary: `Bổ sung hồ sơ bệnh án (addendum) cho lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex})`,
+      changes: {
+        after: {
+          appointmentId: appointment.id,
+          medicalRecordId: saved.id,
+          patientIndex: target.patientIndex,
+          version: saved.version,
+          addendumCount: saved.addenda?.length || 0,
+        },
+      },
+      req,
+    });
+
+    return serializeRecord(saved, { isPatientView: false });
+  });
 };
 
 module.exports = {
   addAddendum,
   getAccessibleAppointment,
   getByAppointment,
+  saveInlineConsultationRecord,
   searchIcd10,
   serializeRecord,
   upsertMedicalRecordDoc,
   upsertRecord,
+  withClinicalLock,
 };
