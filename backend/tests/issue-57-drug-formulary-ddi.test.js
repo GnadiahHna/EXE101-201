@@ -362,4 +362,157 @@ test.describe('Issue #57: Drug formulary (ATC), cross-reactivity, DDI, contraind
     assert.equal(createdUnlistedRes.status, 201);
     assert.equal(createdUnlistedRes.body.meta.safetyReport.unlistedDrugs.length, 1);
   });
+
+  test.test('7. PR #92 review regressions: Statin tag, inline patient isolation, combo drugs, multi-allergy, negation, duplicate brands, frequency & tablet dose', async () => {
+    // 7a. Rosuvastatin must trigger CI_STATIN_PREG_LIVER (tag STATIN)
+    const rosuReport = evaluatePrescriptionSafety(
+      [{ medicineName: 'Rosuvastatin 10mg' }],
+      { medicalHistory: ['suy gan'] },
+    );
+    assert.ok(rosuReport.contraindicationWarnings.some((w) => w.code === 'CI_STATIN_PREG_LIVER' && w.severity === 'HIGH'));
+
+    // 7b. Inline patient (id: null) must NOT pull allergies/medicalHistory from another relative's PatientProfile
+    const inlineAppt = await Appointment.create({
+      appointmentNo: `I57_INLINE_${Date.now()}`,
+      patientId: patient.id, // same ownerId who owns profile with Aspirin allergy + Loét dạ dày tá tràng
+      doctorId: doctor.id,
+      specialtyId: 1,
+      shiftId: 572,
+      appointmentDate: '2026-12-21',
+      appointmentTime: '10:00',
+      status: APPOINTMENT_STATUSES.IN_PROGRESS,
+      patients: [
+        {
+          id: null,
+          fullName: 'Inline Clean Relative',
+          intake: {
+            allergies: [],
+            medicalHistory: [],
+            currentMedications: null,
+          },
+        },
+      ],
+    });
+    try {
+      const inlineCheck = await apiRequest('POST', `/api/prescriptions/safety-check/${inlineAppt.id}`, {
+        headers: { Authorization: `Bearer ${doctorToken}` },
+        body: { prescriptions: [{ medicineName: 'Ibuprofen 400mg', dosage: '400 mg' }] },
+      });
+      assert.equal(inlineCheck.status, 200);
+      assert.equal(inlineCheck.body.data.allergyWarnings.length, 0);
+      assert.equal(inlineCheck.body.data.contraindicationWarnings.length, 0);
+    } finally {
+      await Appointment.deleteMany({ id: inlineAppt.id });
+    }
+
+    // 7c. Combination drug resolution & fixed-dose Augmentin ratio
+    const comboDdi = evaluatePrescriptionSafety(
+      [{ medicineName: 'Paracetamol + Ibuprofen', dosage: '1 viên' }],
+      { currentMedications: 'Warfarin 5mg' },
+    );
+    assert.ok(comboDdi.interactionWarnings.some((w) => w.code === 'DDI_WARFARIN_NSAID' && w.severity === 'MAJOR'));
+    assert.equal(comboDdi.unlistedDrugs.length, 0);
+    assert.equal(comboDdi.catalogMatches[0].found, true);
+
+    const comboPartialUnlisted = evaluatePrescriptionSafety([{ medicineName: 'Paracetamol + ThuocLa' }]);
+    assert.equal(comboPartialUnlisted.unlistedDrugs.length, 1);
+    assert.equal(comboPartialUnlisted.catalogMatches[0].found, false);
+    assert.ok(comboPartialUnlisted.unlistedDrugs[0].message.includes('ThuocLa'));
+
+    const augmentinRatio = evaluatePrescriptionSafety([{ medicineName: 'Augmentin 875/125mg', dosage: '1 viên' }]);
+    assert.equal(augmentinRatio.unlistedDrugs.length, 0);
+    assert.equal(augmentinRatio.catalogMatches[0].found, true);
+    assert.equal(augmentinRatio.catalogMatches[0].canonicalName, 'Augmentin');
+
+    // 7d. Multiple drugs in one allergy string
+    const multiAllergyAspirin = checkDrugAllergies([{ medicineName: 'Aspirin 81mg' }], ['Aspirin và Ciprofloxacin']);
+    assert.equal(multiAllergyAspirin.length, 1);
+    assert.equal(multiAllergyAspirin[0].allergyGroup, 'NSAID');
+    const multiAllergyIbuprofen = checkDrugAllergies([{ medicineName: 'Ibuprofen 400mg' }], ['Aspirin và Ciprofloxacin']);
+    assert.equal(multiAllergyIbuprofen.length, 1);
+    assert.equal(multiAllergyIbuprofen[0].allergyGroup, 'NSAID');
+    const multiAllergyLevo = checkDrugAllergies([{ medicineName: 'Levofloxacin 500mg' }], ['Aspirin và Ciprofloxacin']);
+    assert.equal(multiAllergyLevo.length, 1);
+    assert.equal(multiAllergyLevo[0].allergyGroup, 'Fluoroquinolone');
+
+    // 7e. Combo component isolation ("Clavulanic acid" must warn Augmentin, NOT Amoxicillin)
+    assert.deepEqual(checkDrugAllergies([{ medicineName: 'Amoxicillin 500mg' }], ['Clavulanic acid']), []);
+    const clavHit = checkDrugAllergies([{ medicineName: 'Augmentin 625mg' }], ['Clavulanic acid']);
+    assert.equal(clavHit.length, 1);
+    assert.equal(clavHit[0].code, 'ALLERGY_DIRECT');
+    const amoxCurrent = evaluatePrescriptionSafety(
+      [{ medicineName: 'Allopurinol 300mg' }],
+      { currentMedications: 'Amoxicillin 500mg' },
+    );
+    assert.equal(
+      amoxCurrent.interactionWarnings.filter((w) => w.medicineB.includes('Augmentin')).length,
+      0,
+    );
+
+    // 7f. Allergy severity priority: DIRECT (HIGH) beats CROSS_REACTIVITY (MODERATE)
+    const priorityHits = checkDrugAllergies([{ medicineName: 'Meropenem 1g' }], ['Penicillin', 'Meropenem']);
+    assert.equal(priorityHits.length, 1);
+    assert.equal(priorityHits[0].code, 'ALLERGY_DIRECT');
+    assert.equal(priorityHits[0].severity, 'HIGH');
+
+    // 7g. Duplicate active ingredient across two brands of the same canonical drug & vs currentMedications
+    const sameCanonicalBrands = evaluatePrescriptionSafety([
+      { medicineName: 'Tylenol 500mg' },
+      { medicineName: 'Hapacol 500mg' },
+    ]);
+    assert.ok(sameCanonicalBrands.interactionWarnings.some((w) => w.code === 'DUPLICATE_ACTIVE_INGREDIENT'));
+    const sameCanonicalCurrent = evaluatePrescriptionSafety(
+      [{ medicineName: 'Paracetamol 500mg' }],
+      { currentMedications: 'Paracetamol 500mg' },
+    );
+    assert.ok(sameCanonicalCurrent.interactionWarnings.some((w) => w.code === 'DUPLICATE_ACTIVE_INGREDIENT'));
+
+    // 7h. DDI deduplication: Warfarin+NSAID only DDI_WARFARIN_NSAID; Rivaroxaban+NSAID triggers DDI_ANTICOAGULANT_NSAID
+    const warfarinOnly = evaluatePrescriptionSafety([
+      { medicineName: 'Warfarin 5mg' },
+      { medicineName: 'Ibuprofen 400mg' },
+    ]);
+    assert.ok(warfarinOnly.interactionWarnings.some((w) => w.code === 'DDI_WARFARIN_NSAID'));
+    assert.equal(warfarinOnly.interactionWarnings.some((w) => w.code === 'DDI_ANTICOAGULANT_NSAID'), false);
+    const doacHit = evaluatePrescriptionSafety([
+      { medicineName: 'Rivaroxaban 20mg' },
+      { medicineName: 'Ibuprofen 400mg' },
+    ]);
+    assert.ok(doacHit.interactionWarnings.some((w) => w.code === 'DDI_ANTICOAGULANT_NSAID'));
+
+    // 7i. Negation handling in medicalHistory
+    assert.equal(
+      evaluatePrescriptionSafety([{ medicineName: 'Enalapril 10mg' }], { medicalHistory: ['Không mang thai'] }).contraindicationWarnings.length,
+      0,
+    );
+    assert.equal(
+      evaluatePrescriptionSafety([{ medicineName: 'Ibuprofen 400mg' }], { medicalHistory: ['Không có tiền sử loét dạ dày'] }).contraindicationWarnings.length,
+      0,
+    );
+    assert.ok(
+      evaluatePrescriptionSafety([{ medicineName: 'Enalapril 10mg' }], { medicalHistory: ['Không dị ứng, mang thai 20 tuần'] }).contraindicationWarnings.some((w) => w.code === 'CI_ACEI_PREG'),
+    );
+
+    // 7j. Frequency parsing & tablet dose conversion / DOSE_UNVERIFIED
+    assert.equal(
+      evaluatePrescriptionSafety([{ medicineName: 'Amoxicillin 500mg', dosage: '500 mg', instructions: 'Uống trong 10 ngày' }]).doseWarnings.length,
+      0,
+    );
+    assert.equal(
+      evaluatePrescriptionSafety([{ medicineName: 'Amoxicillin 500mg', dosage: '500 mg', instructions: 'Hộp 3 vỉ x 10 viên' }]).doseWarnings.length,
+      0,
+    );
+    const tabletExceeded = evaluatePrescriptionSafety([
+      { medicineName: 'Paracetamol 500mg', dosage: '2 viên', instructions: 'Ngày uống 5 lần' },
+    ]);
+    assert.ok(tabletExceeded.doseWarnings.some((w) => w.code === 'MAX_DAILY_DOSE_EXCEEDED' && w.estimatedDailyMg === 5000));
+    assert.equal(tabletExceeded.summary.hasBlockingWarnings, true);
+
+    const tabletUnverified = evaluatePrescriptionSafety([
+      { medicineName: 'Paracetamol', dosage: '2 viên' },
+    ]);
+    assert.ok(tabletUnverified.doseWarnings.some((w) => w.code === 'DOSE_UNVERIFIED' && w.severity === 'INFO'));
+    assert.equal(tabletUnverified.summary.hasBlockingWarnings, false);
+    assert.equal(tabletUnverified.summary.hasWarnings, true);
+  });
 });
