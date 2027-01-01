@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Badge, Button, Col, Form, ListGroup, Modal, Row, Tab, Tabs } from "react-bootstrap";
 import type { Appointment } from "../../api/appointment";
 import {
@@ -124,6 +124,8 @@ function EmrRecordForm({
 }: InnerFormProps) {
   const [form, setForm] = useState<FormState>(() => savedDraft?.form ?? toFormState(currentRecord));
   const [addendum, setAddendum] = useState<AddendumDraft>(() => savedDraft?.addendum ?? emptyAddendumDraft());
+  const formRef = useRef<FormState>(form);
+  const addendumRef = useRef<AddendumDraft>(addendum);
   const [icdQuery, setIcdQuery] = useState<string>("");
   const [icdOptions, setIcdOptions] = useState<Icd10Entry[]>([]);
   const [saving, setSaving] = useState<boolean>(false);
@@ -148,19 +150,17 @@ function EmrRecordForm({
   }, [icdQuery, show]);
 
   const updateForm = (updater: (prev: FormState) => FormState) => {
-    setForm((prev) => {
-      const next = updater(prev);
-      onDraftChange({ form: next, addendum });
-      return next;
-    });
+    const next = updater(formRef.current);
+    formRef.current = next;
+    setForm(next);
+    onDraftChange({ form: next, addendum: addendumRef.current });
   };
 
   const updateAddendum = (updater: (prev: AddendumDraft) => AddendumDraft) => {
-    setAddendum((prev) => {
-      const next = updater(prev);
-      onDraftChange({ form, addendum: next });
-      return next;
-    });
+    const next = updater(addendumRef.current);
+    addendumRef.current = next;
+    setAddendum(next);
+    onDraftChange({ form: formRef.current, addendum: next });
   };
 
   const handleAddAttachment = () => {
