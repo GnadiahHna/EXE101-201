@@ -1,0 +1,300 @@
+{
+  "allergyAliases": {
+    "beta lactam": ["Penicillin", "Cephalosporin", "Carbapenem"],
+    "betalactam": ["Penicillin", "Cephalosporin", "Carbapenem"],
+    "b lactam": ["Penicillin", "Cephalosporin", "Carbapenem"],
+    "penicillin": ["Penicillin"],
+    "penicilin": ["Penicillin"],
+    "penixilin": ["Penicillin"],
+    "cephalosporin": ["Cephalosporin"],
+    "cefalosporin": ["Cephalosporin"],
+    "carbapenem": ["Carbapenem"],
+    "nsaid": ["NSAID"],
+    "nsaids": ["NSAID"],
+    "khang viem khong steroid": ["NSAID"],
+    "nhom giam dau khang viem": ["NSAID"],
+    "sulfa": ["Sulfonamide"],
+    "sulfonamide": ["Sulfonamide"],
+    "sulfamid": ["Sulfonamide"],
+    "paracetamol": ["Paracetamol"],
+    "acetaminophen": ["Paracetamol"],
+    "quinolone": ["Fluoroquinolone"],
+    "fluoroquinolone": ["Fluoroquinolone"],
+    "quinolon": ["Fluoroquinolone"],
+    "macrolide": ["Macrolide"],
+    "macrolid": ["Macrolide"],
+    "corticoid": ["Corticosteroid"],
+    "corticosteroid": ["Corticosteroid"],
+    "steroid": ["Corticosteroid"],
+    "statin": ["Statin"],
+    "tetracycline": ["Tetracycline"],
+    "tetracyclin": ["Tetracycline"]
+  },
+  "crossReactivityMatrix": [
+    {
+      "sourceGroup": "Penicillin",
+      "targetGroup": "Cephalosporin",
+      "severity": "HIGH",
+      "clinicalNote": "Nguy cơ dị ứng chéo trong nhóm β-lactam giữa Penicillin và Cephalosporin (đặc biệt thế hệ 1 hoặc khi chuỗi bên tương đồng)."
+    },
+    {
+      "sourceGroup": "Cephalosporin",
+      "targetGroup": "Penicillin",
+      "severity": "HIGH",
+      "clinicalNote": "Nguy cơ dị ứng chéo trong nhóm β-lactam giữa Cephalosporin và Penicillin."
+    },
+    {
+      "sourceGroup": "Penicillin",
+      "targetGroup": "Carbapenem",
+      "severity": "MODERATE",
+      "clinicalNote": "Cần thận trọng nguy cơ dị ứng chéo thấp giữa Penicillin và Carbapenem (nhóm β-lactam)."
+    },
+    {
+      "sourceGroup": "Carbapenem",
+      "targetGroup": "Penicillin",
+      "severity": "MODERATE",
+      "clinicalNote": "Cần thận trọng nguy cơ dị ứng chéo thấp giữa Carbapenem và Penicillin (nhóm β-lactam)."
+    },
+    {
+      "sourceGroup": "Cephalosporin",
+      "targetGroup": "Carbapenem",
+      "severity": "MODERATE",
+      "clinicalNote": "Cần thận trọng nguy cơ dị ứng chéo giữa Cephalosporin và Carbapenem (nhóm β-lactam)."
+    },
+    {
+      "sourceGroup": "Carbapenem",
+      "targetGroup": "Cephalosporin",
+      "severity": "MODERATE",
+      "clinicalNote": "Cần thận trọng nguy cơ dị ứng chéo giữa Carbapenem và Cephalosporin (nhóm β-lactam)."
+    }
+  ],
+  "drugInteractions": [
+    {
+      "id": "DDI_NITRATE_PDE5",
+      "tagsA": ["NITRATE"],
+      "tagsB": ["PDE5_INHIBITOR"],
+      "severity": "CONTRAINDICATED",
+      "title": "Chống chỉ định phối hợp Nitrate và ức chế PDE5",
+      "message": "Phối hợp Nitrate với thuốc ức chế PDE5 gây giãn mạch quá mức, tụt huyết áp nghiêm trọng đe dọa tính mạng."
+    },
+    {
+      "id": "DDI_WARFARIN_NSAID",
+      "tagsA": ["WARFARIN"],
+      "tagsB": ["NSAID"],
+      "severity": "MAJOR",
+      "title": "Tăng nguy cơ xuất huyết",
+      "message": "Phối hợp thuốc chống đông kháng vitamin K với NSAID làm tăng mạnh nguy cơ xuất huyết tiêu hóa và chảy máu nặng."
+    },
+    {
+      "id": "DDI_ANTICOAGULANT_NSAID",
+      "tagsA": ["DOAC"],
+      "tagsB": ["NSAID"],
+      "severity": "MAJOR",
+      "title": "Tăng nguy cơ chảy máu",
+      "message": "Phối hợp thuốc chống đông đường uống với NSAID làm tăng đáng kể nguy cơ xuất huyết."
+    },
+    {
+      "id": "DDI_WARFARIN_CYP2C9",
+      "tagsA": ["WARFARIN"],
+      "tagsB": ["CYP2C9_WARFARIN_BOOSTER"],
+      "severity": "MAJOR",
+      "title": "Tăng INR / nguy cơ xuất huyết",
+      "message": "Thuốc phối hợp có thể ức chế chuyển hóa Warfarin/Acenocoumarol, làm tăng chỉ số INR và nguy cơ xuất huyết."
+    },
+    {
+      "id": "DDI_CLOPIDOGREL_PPI_CYP2C19",
+      "tagsA": ["CLOPIDOGREL"],
+      "tagsB": ["PPI_CYP2C19"],
+      "severity": "MAJOR",
+      "title": "Giảm hiệu lực chống kết tập tiểu cầu",
+      "message": "Omeprazole/Esomeprazole ức chế CYP2C19 làm giảm hoạt hóa Clopidogrel, tăng nguy cơ huyết khối. Cân nhắc thay bằng Pantoprazole."
+    },
+    {
+      "id": "DDI_ACEI_ARB",
+      "tagsA": ["ACE_INHIBITOR"],
+      "tagsB": ["ARB"],
+      "severity": "MAJOR",
+      "title": "Phong bế kép hệ renin-angiotensin",
+      "message": "Không khuyến cáo phối hợp ACEi và ARB do tăng nguy cơ tăng kali máu, hạ huyết áp và suy thận cấp."
+    },
+    {
+      "id": "DDI_ACEI_K_SPARING",
+      "tagsA": ["ACE_INHIBITOR"],
+      "tagsB": ["POTASSIUM_SPARING_DIURETIC"],
+      "severity": "MODERATE",
+      "title": "Nguy cơ tăng kali máu",
+      "message": "Phối hợp ACEi với lợi tiểu giữ kali làm tăng nguy cơ tăng kali máu; cần theo dõi điện giải đồ định kỳ."
+    },
+    {
+      "id": "DDI_ARB_K_SPARING",
+      "tagsA": ["ARB"],
+      "tagsB": ["POTASSIUM_SPARING_DIURETIC"],
+      "severity": "MODERATE",
+      "title": "Nguy cơ tăng kali máu",
+      "message": "Phối hợp ARB với lợi tiểu giữ kali làm tăng nguy cơ tăng kali máu; cần theo dõi điện giải đồ định kỳ."
+    },
+    {
+      "id": "DDI_FQ_QT",
+      "tagsA": ["FLUOROQUINOLONE"],
+      "tagsB": ["QT_PROLONGING"],
+      "severity": "MAJOR",
+      "title": "Nguy cơ kéo dài khoảng QT",
+      "message": "Phối hợp hai thuốc kéo dài khoảng QT (bao gồm Fluoroquinolone) làm tăng nguy cơ loạn nhịp xoắn đỉnh."
+    },
+    {
+      "id": "DDI_STATIN_CYP3A4",
+      "tagsA": ["STATIN_CYP3A4"],
+      "tagsB": ["CYP3A4_INHIBITOR"],
+      "severity": "MAJOR",
+      "title": "Nguy cơ tiêu cơ vân / bệnh cơ",
+      "message": "Thuốc ức chế CYP3A4 làm tăng mạnh nồng độ Statin chuyển hóa qua CYP3A4, tăng nguy cơ đau cơ và tiêu cơ vân."
+    },
+    {
+      "id": "DDI_NSAID_NSAID",
+      "tagsA": ["NSAID"],
+      "tagsB": ["NSAID"],
+      "severity": "MODERATE",
+      "title": "Trùng nhóm NSAID",
+      "message": "Kê đồng thời hai thuốc nhóm NSAID làm tăng độc tính tiêu hóa (loét, xuất huyết) và thận mà không tăng hiệu quả giảm đau tương xứng."
+    },
+    {
+      "id": "DDI_NSAID_CORTICOID",
+      "tagsA": ["NSAID"],
+      "tagsB": ["CORTICOSTEROID"],
+      "severity": "MODERATE",
+      "title": "Tăng nguy cơ loét dạ dày - xuất huyết tiêu hóa",
+      "message": "Phối hợp NSAID với Corticosteroid làm tăng nguy cơ loét và xuất huyết tiêu hóa; cân nhắc bảo vệ dạ dày."
+    },
+    {
+      "id": "DDI_ALLOPURINOL_AMINOPENICILLIN",
+      "tagsA": ["ALLOPURINOL"],
+      "tagsB": ["AMINOPENICILLIN"],
+      "severity": "MODERATE",
+      "title": "Tăng nguy cơ phát ban da",
+      "message": "Phối hợp Allopurinol với Amoxicillin/Ampicillin làm tăng đáng kể tỷ lệ phát ban da dị ứng."
+    },
+    {
+      "id": "DDI_METFORMIN_FQ",
+      "tagsA": ["METFORMIN"],
+      "tagsB": ["FLUOROQUINOLONE"],
+      "severity": "MODERATE",
+      "title": "Rối loạn đường huyết",
+      "message": "Fluoroquinolone có thể gây hạ hoặc tăng đường huyết khi dùng chung thuốc điều trị đái tháo đường như Metformin."
+    },
+    {
+      "id": "DDI_DIGOXIN_MACROLIDE",
+      "tagsA": ["DIGOXIN"],
+      "tagsB": ["MACROLIDE"],
+      "severity": "MAJOR",
+      "title": "Nguy cơ ngộ độc Digoxin",
+      "message": "Kháng sinh Macrolide làm tăng hấp thu và nồng độ Digoxin huyết thanh, có nguy cơ gây ngộ độc."
+    }
+  ],
+  "contraindicationRules": [
+    {
+      "id": "CI_NSAID_GI",
+      "tag": "NSAID",
+      "conditionTerms": ["loet da day", "viem loet da day", "xuat huyet tieu hoa", "loet ta trang"],
+      "severity": "HIGH",
+      "message": "Thận trọng / chống chỉ định dùng NSAID trên bệnh nhân có tiền sử loét dạ dày tá tràng hoặc xuất huyết tiêu hóa."
+    },
+    {
+      "id": "CI_NSAID_RENAL",
+      "tag": "NSAID",
+      "conditionTerms": ["suy than", "benh than man", "suy than cap"],
+      "severity": "HIGH",
+      "message": "NSAID có nguy cơ làm nặng thêm tình trạng suy thận cấp/mạn."
+    },
+    {
+      "id": "CI_NSAID_ASTHMA",
+      "tag": "NSAID",
+      "conditionTerms": ["hen phe quan", "hen suyen"],
+      "severity": "MODERATE",
+      "message": "Thận trọng khi dùng NSAID trên bệnh nhân hen phế quản (nguy cơ co thắt phế quản)."
+    },
+    {
+      "id": "CI_BETA_BLOCKER_AIRWAY",
+      "tag": "BETA_BLOCKER",
+      "conditionTerms": ["hen phe quan", "hen suyen", "copd", "block nhi that"],
+      "severity": "HIGH",
+      "message": "Chống chỉ định / thận trọng cao khi dùng thuốc chẹn beta trên bệnh nhân hen phế quản, COPD hoặc block nhĩ thất."
+    },
+    {
+      "id": "CI_METFORMIN_RENAL",
+      "tag": "METFORMIN",
+      "conditionTerms": ["suy than", "benh than man", "suy gan nang"],
+      "severity": "HIGH",
+      "message": "Chống chỉ định / cần giảm liều hoặc ngưng Metformin ở bệnh nhân suy thận hoặc suy gan nặng (nguy cơ nhiễm toan lactic)."
+    },
+    {
+      "id": "CI_PARACETAMOL_LIVER",
+      "tag": "PARACETAMOL",
+      "conditionTerms": ["suy gan", "xo gan", "viem gan cap", "benh gan nang"],
+      "severity": "HIGH",
+      "message": "Cảnh báo độc tính gan: thận trọng hoặc giảm liều Paracetamol ở bệnh nhân suy gan/xơ gan."
+    },
+    {
+      "id": "CI_CORTICOID_GI",
+      "tag": "CORTICOSTEROID",
+      "conditionTerms": ["xuat huyet tieu hoa", "nhiem nam toan than"],
+      "severity": "HIGH",
+      "message": "Chống chỉ định / thận trọng cao khi dùng Corticosteroid ở bệnh nhân xuất huyết tiêu hóa hoặc nhiễm nấm toàn thân."
+    },
+    {
+      "id": "CI_CORTICOID_ULCER",
+      "tag": "CORTICOSTEROID",
+      "conditionTerms": ["loet da day", "viem loet da day"],
+      "severity": "MODERATE",
+      "message": "Thận trọng khi dùng Corticosteroid trên bệnh nhân có tiền sử loét dạ dày."
+    },
+    {
+      "id": "CI_FQ_PREG_MG",
+      "tag": "FLUOROQUINOLONE",
+      "conditionTerms": ["mang thai", "co thai", "phu nu co thai", "nhuoc co"],
+      "severity": "HIGH",
+      "message": "Chống chỉ định Fluoroquinolone trên phụ nữ mang thai hoặc bệnh nhân nhược cơ."
+    },
+    {
+      "id": "CI_FQ_EPILEPSY",
+      "tag": "FLUOROQUINOLONE",
+      "conditionTerms": ["dong kinh"],
+      "severity": "MODERATE",
+      "message": "Thận trọng khi dùng Fluoroquinolone trên bệnh nhân động kinh (nguy cơ co giật)."
+    },
+    {
+      "id": "CI_ACEI_PREG",
+      "tag": "ACE_INHIBITOR",
+      "conditionTerms": ["mang thai", "co thai", "phu nu co thai", "phu mach"],
+      "severity": "HIGH",
+      "message": "Chống chỉ định ACEi trên phụ nữ mang thai hoặc tiền sử phù mạch."
+    },
+    {
+      "id": "CI_ARB_PREG",
+      "tag": "ARB",
+      "conditionTerms": ["mang thai", "co thai", "phu nu co thai"],
+      "severity": "HIGH",
+      "message": "Chống chỉ định ARB trên phụ nữ mang thai."
+    },
+    {
+      "id": "CI_STATIN_PREG_LIVER",
+      "tag": "STATIN",
+      "conditionTerms": ["mang thai", "co thai", "phu nu co thai", "suy gan", "benh gan cap"],
+      "severity": "HIGH",
+      "message": "Chống chỉ định Statin trên phụ nữ mang thai hoặc bệnh gan tiến triển/suy gan."
+    },
+    {
+      "id": "CI_TETRACYCLINE_PREG",
+      "tag": "TETRACYCLINE",
+      "conditionTerms": ["mang thai", "co thai", "phu nu co thai"],
+      "severity": "HIGH",
+      "message": "Chống chỉ định nhóm Tetracycline trên phụ nữ mang thai."
+    },
+    {
+      "id": "CI_NITRATE_HYPOTENSION",
+      "tag": "NITRATE",
+      "conditionTerms": ["huyet ap thap"],
+      "severity": "HIGH",
+      "message": "Chống chỉ định Nitrate trên bệnh nhân tụt huyết áp."
+    }
+  ]
+}

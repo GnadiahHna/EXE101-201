@@ -255,7 +255,7 @@ describe('UC-REC-01: Lễ tân tra cứu user và voucher', () => {
       voucherName: 'Giảm 50k Khám Tổng Quát',
       discountValue: 50000,
       type: 'DISCOUNT',
-      expiryDate: new Date('2026-12-31T23:59:59Z'),
+      expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
       used: false,
     });
 
@@ -267,7 +267,7 @@ describe('UC-REC-01: Lễ tân tra cứu user và voucher', () => {
       voucherName: 'Miễn phí xét nghiệm đường huyết',
       discountValue: 100000,
       type: 'SERVICE_TICKET',
-      expiryDate: new Date('2026-12-31T23:59:59Z'),
+      expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
       used: true,
       usedAt: new Date('2026-10-31T10:00:00Z'),
     });

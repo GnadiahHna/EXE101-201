@@ -1,5 +1,5 @@
 // src/pages/doctor/AddPrescription.tsx
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Button,
@@ -16,9 +16,16 @@ import {
   type AllergyWarningDetail,
   type Prescription,
 } from "../../api/prescription";
+import {
+  checkPrescriptionSafety,
+  type CatalogMatchItem,
+  type PrescriptionSafetyItemInput,
+  type PrescriptionSafetyReport,
+} from "../../api/prescriptionSafety";
 import type { Appointment } from "../../api/appointment";
 import AppointmentStatus from "../../components/appointment/AppointmentStatus";
 import { normStatus } from "../../components/appointment/AppointmentStatus";
+import PrescriptionSafetyPanel from "../../components/prescription/PrescriptionSafetyPanel";
 import { extractAppointmentAllergies } from "../../utils/appointmentAllergies";
 
 /* ============================== Types ============================== */
@@ -69,7 +76,7 @@ export default function AddPrescription() {
   const { id } = useParams<{ id: string }>();
   const appointmentId = id ? Number(id) : null;
   const navigate = useNavigate();
-  
+
   // Check if edit mode from query params
   const searchParams = new URLSearchParams(window.location.search);
   const isEditMode = searchParams.get("edit") === "true";
@@ -99,7 +106,43 @@ export default function AddPrescription() {
   const [overrideReasonError, setOverrideReasonError] = useState<string>("");
   const [loadingPrescriptions, setLoadingPrescriptions] = useState<boolean>(false);
 
+  const safetyRequestIdRef = useRef<number>(0);
+  const [safetyReportState, setSafetyReportState] = useState<{
+    signature: string;
+    report: PrescriptionSafetyReport;
+  } | null>(null);
+  const [checkingSignature, setCheckingSignature] = useState<string | null>(null);
+  const [safetyErrorState, setSafetyErrorState] = useState<{
+    signature: string;
+    message: string;
+  } | null>(null);
+
   const allergySummary = extractAppointmentAllergies(appointment);
+
+  const buildSafetyPayload = (currentRows: PrescriptionRow[]): PrescriptionSafetyItemInput[] =>
+    currentRows
+      .filter((row) => row.medicineName.trim().length > 0)
+      .map((row) => ({
+        medicineName: row.medicineName.trim(),
+        dosage: row.dosageAmount.trim() ? `${row.dosageAmount.trim()} ${row.dosageUnit}` : "",
+        instructions:
+          row.instructions === "OTHER"
+            ? row.customInstructions.trim()
+            : row.instructions.trim(),
+      }));
+
+  const safetyPayload = buildSafetyPayload(rows);
+  const safetyPayloadSignature = JSON.stringify(safetyPayload);
+  const hasSafetyPayload = safetyPayload.length > 0;
+  const activeSafetyReport =
+    hasSafetyPayload && safetyReportState?.signature === safetyPayloadSignature
+      ? safetyReportState.report
+      : null;
+  const activeSafetyError =
+    hasSafetyPayload && safetyErrorState?.signature === safetyPayloadSignature
+      ? safetyErrorState.message
+      : null;
+  const isCheckingSafety = hasSafetyPayload && checkingSignature === safetyPayloadSignature;
 
   /* ---- Parse dosage from string (e.g., "500 mg" -> {amount: "500", unit: "mg"}) ---- */
   const parseDosage = (dosage: string | null | undefined): { amount: string; unit: string } => {
@@ -143,7 +186,7 @@ export default function AddPrescription() {
         const res = await fetchDetail(appointmentId);
         if (res.ok && res.data) {
           setAppointment(res.data);
-          
+
           // If edit mode, load existing prescriptions
           if (isEditMode) {
             setLoadingPrescriptions(true);
@@ -154,7 +197,7 @@ export default function AddPrescription() {
                 const duration = parseDuration(prescription.duration);
                 const instructions = prescription.instructions || "";
                 const isOther = instructions && !INSTRUCTIONS_OPTIONS.some(opt => opt.value === instructions);
-                
+
                 return {
                   id: `row-${prescription.id || Date.now()}-${Math.random()}`,
                   medicineName: prescription.medicineName || "",
@@ -180,11 +223,93 @@ export default function AddPrescription() {
     })();
   }, [appointmentId, isEditMode]);
 
+  /* ---- Debounced offline drug formulary / DDI / dose safety check ---- */
+  useEffect(() => {
+    safetyRequestIdRef.current += 1;
+    if (!appointmentId) {
+      return () => {
+        safetyRequestIdRef.current += 1;
+      };
+    }
+
+    const payload = JSON.parse(safetyPayloadSignature) as PrescriptionSafetyItemInput[];
+    if (payload.length === 0) {
+      return () => {
+        safetyRequestIdRef.current += 1;
+      };
+    }
+
+    const currentSignature = safetyPayloadSignature;
+    const timer = window.setTimeout(async () => {
+      const requestId = ++safetyRequestIdRef.current;
+      setCheckingSignature(currentSignature);
+      setSafetyErrorState(null);
+      const res = await checkPrescriptionSafety(appointmentId, payload);
+      if (requestId !== safetyRequestIdRef.current) return;
+      if (res.ok && res.data) {
+        setSafetyReportState({ signature: currentSignature, report: res.data });
+      } else {
+        setSafetyErrorState({
+          signature: currentSignature,
+          message: res.error || "Không thể kiểm tra dược thư lúc này",
+        });
+      }
+      setCheckingSignature(null);
+    }, 350);
+
+    return () => {
+      safetyRequestIdRef.current += 1;
+      window.clearTimeout(timer);
+    };
+  }, [appointmentId, safetyPayloadSignature]);
+
+  const runManualSafetyCheck = async () => {
+    if (!appointmentId) return;
+    const payload = buildSafetyPayload(rows);
+    const currentSignature = JSON.stringify(payload);
+    const requestId = ++safetyRequestIdRef.current;
+    if (payload.length === 0) {
+      setCheckingSignature(null);
+      setSafetyReportState(null);
+      setSafetyErrorState(null);
+      return;
+    }
+    setCheckingSignature(currentSignature);
+    setSafetyErrorState(null);
+    const res = await checkPrescriptionSafety(appointmentId, payload);
+    if (requestId !== safetyRequestIdRef.current) return;
+    if (res.ok && res.data) {
+      setSafetyReportState({ signature: currentSignature, report: res.data });
+    } else {
+      setSafetyErrorState({
+        signature: currentSignature,
+        message: res.error || "Không thể kiểm tra dược thư lúc này",
+      });
+    }
+    setCheckingSignature(null);
+  };
+
+  const resetSafetyIfEmpty = (nextRows: PrescriptionRow[]) => {
+    if (buildSafetyPayload(nextRows).length === 0) {
+      safetyRequestIdRef.current += 1;
+      setCheckingSignature(null);
+      setSafetyReportState(null);
+      setSafetyErrorState(null);
+    }
+  };
+
   const clearAllergyWarningState = () => {
     setAllergyWarning(null);
     setOverrideReason("");
     setOverrideReasonError("");
   };
+
+  const catalogMatchByName = new Map<string, CatalogMatchItem>();
+  if (activeSafetyReport?.catalogMatches) {
+    for (const match of activeSafetyReport.catalogMatches) {
+      catalogMatchByName.set(match.medicineName.trim().toLowerCase(), match);
+    }
+  }
 
   /* ---- Add new row ---- */
   const addRow = () => {
@@ -215,7 +340,9 @@ export default function AddPrescription() {
     if (allergyWarning) {
       clearAllergyWarningState();
     }
-    setRows(rows.filter((r) => r.id !== rowId));
+    const nextRows = rows.filter((r) => r.id !== rowId);
+    setRows(nextRows);
+    resetSafetyIfEmpty(nextRows);
     const newErrors = { ...errors };
     delete newErrors[rowId];
     setErrors(newErrors);
@@ -223,11 +350,13 @@ export default function AddPrescription() {
 
   /* ---- Update row field ---- */
   const updateRow = (rowId: string, field: keyof PrescriptionRow, value: string) => {
-    setRows((prevRows) =>
-      prevRows.map((r) => (r.id === rowId ? { ...r, [field]: value } : r))
-    );
+    const nextRows = rows.map((r) => (r.id === rowId ? { ...r, [field]: value } : r));
+    setRows(nextRows);
     if (allergyWarning) {
       clearAllergyWarningState();
+    }
+    if (field === "medicineName") {
+      resetSafetyIfEmpty(nextRows);
     }
     // Clear error when user starts typing
     setErrors((prevErrors) => {
@@ -247,6 +376,9 @@ export default function AddPrescription() {
 
   /* ---- Handle instructions change ---- */
   const handleInstructionsChange = (rowId: string, newValue: string) => {
+    if (allergyWarning) {
+      clearAllergyWarningState();
+    }
     setRows((prevRows) =>
       prevRows.map((r) =>
         r.id === rowId
@@ -281,7 +413,7 @@ export default function AddPrescription() {
 
     rows.forEach((row) => {
       const rowErrors: RowErrors = {};
-      
+
       if (!row.medicineName?.trim()) {
         rowErrors.medicineName = "Vui lòng nhập tên thuốc";
         isValid = false;
@@ -352,9 +484,9 @@ export default function AddPrescription() {
         // Dosage và duration đã được validate là required và > 0
         const dosage = `${row.dosageAmount} ${row.dosageUnit}`;
         const duration = `${row.durationAmount} ${DURATION_UNITS_LABELS[row.durationUnit] || row.durationUnit}`;
-        
+
         // Nếu chọn "OTHER", dùng customInstructions, ngược lại dùng instructions từ dropdown
-        const instructions = row.instructions === "OTHER" 
+        const instructions = row.instructions === "OTHER"
           ? (row.customInstructions.trim() || null)
           : (row.instructions.trim() || null);
 
@@ -380,13 +512,13 @@ export default function AddPrescription() {
             overrideConfirmation,
             overrideConfirmation ? trimmedReason : undefined
           );
-      
+
       if (res.ok) {
         navigate(-1); // Go back to previous page
       } else if (res.isAllergyWarning) {
         setAllergyWarning({
           isWarning: true,
-          message: res.error || "Cảnh báo dị ứng thuốc!",
+          message: res.error || "Cảnh báo an toàn đơn thuốc!",
           details: res.allergyDetails || [],
         });
       } else {
@@ -473,7 +605,9 @@ export default function AddPrescription() {
 
         {allergyWarning && (
           <div className="alert alert-warning border border-warning p-3 mb-3" role="alert">
-            <h5 className="alert-heading text-danger fw-bold">⚠️ CẢNH BÁO NGUY CƠ DỊ ỨNG THUỐC</h5>
+            <h5 className="alert-heading text-danger fw-bold">
+              ⚠️ CẢNH BÁO NGUY CƠ DỊ ỨNG THUỐC & AN TOÀN ĐƠN THUỐC
+            </h5>
             <p className="mb-2">{allergyWarning.message}</p>
             {allergyWarning.details.length > 0 && (
               <ul className="mb-3">
@@ -488,7 +622,7 @@ export default function AddPrescription() {
               </ul>
             )}
             <p className="text-muted small mb-2">
-              Thuốc kê đơn trùng hoặc phản ứng chéo với nhóm dị ứng đã ghi nhận của bệnh nhân. Bác sĩ chỉ tiếp tục nếu đã đánh giá nguy cơ lâm sàng và nhập lý do ghi đè (sẽ được lưu vào AuditLog).
+              Hệ thống phát hiện nguy cơ dị ứng/dị ứng chéo, tương tác thuốc nghiêm trọng, chống chỉ định hoặc vượt liều tối đa. Bác sĩ chỉ tiếp tục nếu đã đánh giá nguy cơ lâm sàng và nhập lý do ghi đè (sẽ được lưu vào AuditLog).
             </p>
             <Form.Group className="mb-3" controlId="allergy-override-reason">
               <Form.Label className="fw-semibold small text-dark">
@@ -526,12 +660,28 @@ export default function AddPrescription() {
 
         {/* Prescription Form */}
         <div className="mb-3">
-          <div className="d-flex justify-content-between align-items-center mb-3">
+          <div className="d-flex justify-content-between align-items-center mb-3 gap-2 flex-wrap">
             <h6 className="fw-bold mb-0">Danh sách thuốc</h6>
-            <Button variant="outline-primary" size="sm" onClick={addRow}>
-              + Thêm thuốc
-            </Button>
+            <div className="d-flex gap-2">
+              <Button
+                variant="outline-secondary"
+                size="sm"
+                onClick={runManualSafetyCheck}
+                disabled={isCheckingSafety || !appointmentId}
+              >
+                {isCheckingSafety ? "Đang kiểm tra..." : "Kiểm tra dược thư"}
+              </Button>
+              <Button variant="outline-primary" size="sm" onClick={addRow}>
+                + Thêm thuốc
+              </Button>
+            </div>
           </div>
+
+          <PrescriptionSafetyPanel
+            report={activeSafetyReport}
+            checking={isCheckingSafety}
+            error={activeSafetyError}
+          />
 
           <div className="table-responsive">
             <Table bordered hover>
@@ -545,7 +695,10 @@ export default function AddPrescription() {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {rows.map((row) => {
+                  const trimmedName = row.medicineName.trim().toLowerCase();
+                  const catalogMatch = trimmedName ? catalogMatchByName.get(trimmedName) : undefined;
+                  return (
                   <tr key={row.id}>
                     {/* Medicine Name */}
                     <td>
@@ -559,6 +712,16 @@ export default function AddPrescription() {
                       <Form.Control.Feedback type="invalid">
                         {errors[row.id]?.medicineName}
                       </Form.Control.Feedback>
+                      {catalogMatch && catalogMatch.found && (
+                        <small className="text-success d-block mt-1">
+                          ATC {catalogMatch.atcCode || "N/A"} · {catalogMatch.activeIngredient}
+                        </small>
+                      )}
+                      {catalogMatch && !catalogMatch.found && (
+                        <small className="text-warning-emphasis d-block mt-1">
+                          ⚠️ Chưa có trong danh mục kiểm tra
+                        </small>
+                      )}
                     </td>
 
                     {/* Dosage */}
@@ -675,7 +838,8 @@ export default function AddPrescription() {
                       </Button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </Table>
           </div>

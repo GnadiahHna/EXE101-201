@@ -1,5 +1,6 @@
 // src/api/prescription.ts
 import { http } from "./http";
+import type { PrescriptionSafetyReport } from "./prescriptionSafety";
 
 /** ===== Types ===== */
 export type Prescription = {
@@ -15,7 +16,11 @@ export type Prescription = {
 };
 
 export type AllergyWarningDetail = {
+  code?: string;
+  severity?: string;
   medicineName?: string;
+  medicineA?: string;
+  medicineB?: string;
   matchedAllergy?: string;
   allergyGroup?: string;
   patientIndex?: number | null;
@@ -47,6 +52,9 @@ export type ActionResponse<T = unknown> = {
   errorCode?: string;
   isAllergyWarning?: boolean;
   allergyDetails?: AllergyWarningDetail[];
+  meta?: {
+    safetyReport?: PrescriptionSafetyReport;
+  };
 };
 
 /** ===== Utilities ===== */
@@ -89,6 +97,16 @@ const extractArray = (data: unknown): unknown[] => {
 const extractObject = (data: unknown): unknown =>
   isRecord(data) && "data" in data ? (data.data as unknown) : data;
 
+const extractSafetyMeta = (
+  data: unknown
+): { safetyReport?: PrescriptionSafetyReport } | undefined => {
+  if (!isRecord(data) || !isRecord(data.meta)) return undefined;
+  if (!isRecord(data.meta.safetyReport)) return undefined;
+  return {
+    safetyReport: data.meta.safetyReport as unknown as PrescriptionSafetyReport,
+  };
+};
+
 const toErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
 
@@ -102,9 +120,13 @@ const parseAllergyDetails = (rawDetails: unknown): AllergyWarningDetail[] => {
       const message =
         typeof item.message === "string" && item.message.trim()
           ? item.message.trim()
-          : `Cảnh báo dị ứng thuốc ${typeof item.medicineName === "string" ? item.medicineName : ""}`.trim();
+          : `Cảnh báo an toàn đơn thuốc ${typeof item.medicineName === "string" ? item.medicineName : ""}`.trim();
       results.push({
+        code: typeof item.code === "string" ? item.code : undefined,
+        severity: typeof item.severity === "string" ? item.severity : undefined,
         medicineName: typeof item.medicineName === "string" ? item.medicineName : undefined,
+        medicineA: typeof item.medicineA === "string" ? item.medicineA : undefined,
+        medicineB: typeof item.medicineB === "string" ? item.medicineB : undefined,
         matchedAllergy: typeof item.matchedAllergy === "string" ? item.matchedAllergy : undefined,
         allergyGroup: typeof item.allergyGroup === "string" ? item.allergyGroup : undefined,
         patientIndex: typeof item.patientIndex === "number" ? item.patientIndex : null,
@@ -147,7 +169,7 @@ const extractApiErrorResponse = <T,>(
   if (errorCode === "ALLERGY_WARNING") {
     return {
       ok: false,
-      error: errorMessage || "Cảnh báo dị ứng thuốc với tiền sử bệnh nhân!",
+      error: errorMessage || "Cảnh báo an toàn đơn thuốc với tiền sử bệnh nhân!",
       errorCode,
       isAllergyWarning: true,
       allergyDetails,
@@ -177,7 +199,7 @@ export async function createPrescription(
       };
     const res = await http.post(`/prescriptions/create/${appointmentId}`, body);
     const prescription = normalizePrescription(extractObject(res.data));
-    return { ok: true, data: prescription };
+    return { ok: true, data: prescription, meta: extractSafetyMeta(res.data) };
   } catch (error: unknown) {
     return extractApiErrorResponse<Prescription>(error, "Failed to create prescription");
   }
@@ -213,7 +235,11 @@ export async function createPrescriptions(
     }
     const res = await http.post(`/prescriptions/batch-create/${appointmentId}`, body);
     const payload = extractArray(res.data);
-    return { ok: true, data: payload.map(normalizePrescription) };
+    return {
+      ok: true,
+      data: payload.map(normalizePrescription),
+      meta: extractSafetyMeta(res.data),
+    };
   } catch (error: unknown) {
     return extractApiErrorResponse<Prescription[]>(error, "Failed to create prescriptions");
   }
@@ -236,7 +262,11 @@ export async function updatePrescriptions(
     }
     const res = await http.put(`/prescriptions/update/${appointmentId}`, body);
     const payload = extractArray(res.data);
-    return { ok: true, data: payload.map(normalizePrescription) };
+    return {
+      ok: true,
+      data: payload.map(normalizePrescription),
+      meta: extractSafetyMeta(res.data),
+    };
   } catch (error: unknown) {
     return extractApiErrorResponse<Prescription[]>(error, "Failed to update prescriptions");
   }
