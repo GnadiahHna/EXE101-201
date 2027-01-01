@@ -311,4 +311,70 @@ describe('AddPrescription allergy safety banner, structured TT 52 fields, multi-
       expect(screen.queryByText(/CẢNH BÁO NGUY CƠ DỊ ỨNG THUỐC/i)).not.toBeInTheDocument();
     });
   });
+
+  it('in ?edit=true mode, switching from BN #1 (has Rx) to BN #2 (no Rx) clears rows and calls createPrescriptions', async () => {
+    fetchDetailMock.mockResolvedValue({ ok: true, data: multiPatientAppt });
+    getPrescriptionsByAppointmentMock.mockImplementation((_apptId: number, opts?: { patientIndex?: number }) => {
+      if ((opts?.patientIndex ?? 0) === 0) {
+        return Promise.resolve({
+          ok: true,
+          data: [
+            {
+              id: 11,
+              medicineName: 'Paracetamol 500mg',
+              dosage: '500 mg',
+              duration: '3 ngày',
+              version: 1,
+            },
+          ],
+        });
+      }
+      return Promise.resolve({ ok: true, data: [] });
+    });
+    createPrescriptionsMock.mockResolvedValue({ ok: true, data: [] });
+
+    render(
+      <MemoryRouter initialEntries={['/doctor/appointment/77/prescription?edit=true']}>
+        <Routes>
+          <Route path="/doctor/appointment/:id/prescription" element={<AddPrescription />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByDisplayValue('Paracetamol 500mg')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cập nhật đơn thuốc' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lịch sử phiên bản' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /#2\. Bé Minh/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Lưu đơn thuốc' })).not.toBeDisabled();
+    });
+    expect(screen.queryByDisplayValue('Paracetamol 500mg')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Lịch sử phiên bản' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'In / Tải PDF (TT 52)' })).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText('Nhập tên biệt dược/thuốc'), {
+      target: { value: 'Vitamin C 500mg' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Số lượng'), { target: { value: '500' } });
+    fireEvent.change(screen.getByPlaceholderText('Số ngày/tuần'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu đơn thuốc' }));
+
+    await waitFor(() => {
+      expect(createPrescriptionsMock).toHaveBeenCalledTimes(1);
+    });
+    expect(updatePrescriptionsMock).not.toHaveBeenCalled();
+    expect(createPrescriptionsMock).toHaveBeenCalledWith(
+      77,
+      [
+        expect.objectContaining({
+          medicineName: 'Vitamin C 500mg',
+        }),
+      ],
+      false,
+      undefined,
+      { patientIndex: 1, patientProfileId: 2 }
+    );
+  });
 });

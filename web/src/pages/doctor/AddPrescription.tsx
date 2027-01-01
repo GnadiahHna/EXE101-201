@@ -173,6 +173,9 @@ export default function AddPrescription() {
   const [overrideReason, setOverrideReason] = useState<string>("");
   const [overrideReasonError, setOverrideReasonError] = useState<string>("");
   const [loadingPrescriptions, setLoadingPrescriptions] = useState<boolean>(false);
+  const [prescriptionLoadError, setPrescriptionLoadError] = useState<string>("");
+  const [prescriptionReloadNonce, setPrescriptionReloadNonce] = useState<number>(0);
+  const prescriptionLoadReqRef = useRef<number>(0);
 
   const safetyRequestIdRef = useRef<number>(0);
   const safetyDebounceTimerRef = useRef<number | null>(null);
@@ -292,26 +295,62 @@ export default function AddPrescription() {
     if (!appointmentId || !appointment) return;
     if (!isEditMode && !isAmendMode && patientsList.length <= 1) return;
     let cancelled = false;
+    const reqId = ++prescriptionLoadReqRef.current;
     (async () => {
       setLoadingPrescriptions(true);
-      const presRes = await getPrescriptionsByAppointment(appointmentId, {
-        patientIndex: selectedPatientIndex,
-      });
-      if (cancelled) return;
-      if (presRes.ok && presRes.data && presRes.data.length > 0) {
-        setHasExistingForPatient(true);
-        setCurrentVersion(presRes.data[0].version ?? 1);
-        setRows(mapPrescriptionsToRows(presRes.data));
-      } else {
+      setPrescriptionLoadError("");
+      try {
+        const presRes = await getPrescriptionsByAppointment(appointmentId, {
+          patientIndex: selectedPatientIndex,
+        });
+        if (cancelled || reqId !== prescriptionLoadReqRef.current) return;
+        if (presRes.ok && presRes.data) {
+          if (presRes.data.length > 0) {
+            setHasExistingForPatient(true);
+            setCurrentVersion(presRes.data[0].version ?? 1);
+            setRows(mapPrescriptionsToRows(presRes.data));
+          } else {
+            setHasExistingForPatient(false);
+            setCurrentVersion(null);
+            setRows([createEmptyRow()]);
+          }
+          setErrors({});
+        } else {
+          setHasExistingForPatient(false);
+          setCurrentVersion(null);
+          setRows([createEmptyRow()]);
+          setPrescriptionLoadError(
+            presRes.error || "Không thể tải đơn thuốc hiện có của bệnh nhân"
+          );
+        }
+      } catch (e: unknown) {
+        if (cancelled || reqId !== prescriptionLoadReqRef.current) return;
         setHasExistingForPatient(false);
         setCurrentVersion(null);
+        setRows([createEmptyRow()]);
+        setPrescriptionLoadError(
+          e instanceof Error
+            ? e.message
+            : "Không thể tải đơn thuốc hiện có của bệnh nhân"
+        );
+      } finally {
+        if (!cancelled && reqId === prescriptionLoadReqRef.current) {
+          setLoadingPrescriptions(false);
+        }
       }
-      setLoadingPrescriptions(false);
     })();
     return () => {
       cancelled = true;
     };
-  }, [appointmentId, appointment, isEditMode, isAmendMode, selectedPatientIndex, patientsList.length]);
+  }, [
+    appointmentId,
+    appointment,
+    isEditMode,
+    isAmendMode,
+    selectedPatientIndex,
+    patientsList.length,
+    prescriptionReloadNonce,
+  ]);
 
   /* ---- Debounced offline drug formulary / DDI / dose safety check ---- */
   useEffect(() => {
@@ -555,7 +594,7 @@ export default function AddPrescription() {
   };
 
   const handleSubmit = async (overrideConfirmation = false) => {
-    if (!appointmentId || !validate()) return;
+    if (!appointmentId || loadingPrescriptions || Boolean(prescriptionLoadError) || !validate()) return;
 
     const trimmedAmendReason = amendmentReason.trim();
     if (isAmendMode && trimmedAmendReason.length < 5) {
@@ -614,7 +653,7 @@ export default function AddPrescription() {
           overrideAllergyConfirmation: overrideConfirmation,
           overrideReason: overrideConfirmation ? trimmedReason : undefined,
         });
-      } else if (isEditMode || hasExistingForPatient) {
+      } else if (hasExistingForPatient) {
         res = await updatePrescriptions(
           appointmentId,
           prescriptions,
@@ -654,7 +693,7 @@ export default function AddPrescription() {
     navigate(-1);
   };
 
-  const effectiveEdit = isEditMode || hasExistingForPatient;
+  const effectiveEdit = hasExistingForPatient;
   const submitLabel = isAmendMode
     ? "Lưu bổ sung đơn (Addendum)"
     : effectiveEdit
@@ -723,9 +762,25 @@ export default function AddPrescription() {
               onSelect={(k) => {
                 const nextIdx = Number(k || 0);
                 if (nextIdx !== selectedPatientIndex) {
+                  prescriptionLoadReqRef.current += 1;
+                  if (safetyDebounceTimerRef.current !== null) {
+                    window.clearTimeout(safetyDebounceTimerRef.current);
+                    safetyDebounceTimerRef.current = null;
+                  }
+                  safetyRequestIdRef.current += 1;
+                  setCheckingSignature(null);
+                  setSafetyReportState(null);
+                  setSafetyErrorState(null);
                   clearAllergyWarningState();
+                  setHasExistingForPatient(false);
+                  setCurrentVersion(null);
+                  setPrescriptionLoadError("");
+                  setError("");
+                  setAmendmentReason("");
+                  setAmendmentReasonError("");
                   setRows([createEmptyRow()]);
                   setErrors({});
+                  setLoadingPrescriptions(true);
                   setSelectedPatientIndex(nextIdx);
                 }
               }}
@@ -803,6 +858,19 @@ export default function AddPrescription() {
               />
               <Form.Control.Feedback type="invalid">{amendmentReasonError}</Form.Control.Feedback>
             </Form.Group>
+          )}
+
+          {prescriptionLoadError && (
+            <div className="alert alert-danger d-flex justify-content-between align-items-center gap-2">
+              <span>{prescriptionLoadError}</span>
+              <Button
+                variant="outline-danger"
+                size="sm"
+                onClick={() => setPrescriptionReloadNonce((n) => n + 1)}
+              >
+                Thử lại
+              </Button>
+            </div>
           )}
 
           {error && <div className="alert alert-danger">{error}</div>}
@@ -1123,7 +1191,7 @@ export default function AddPrescription() {
             <Button
               variant={isAmendMode ? "warning" : "primary"}
               onClick={() => handleSubmit(false)}
-              disabled={loading || loadingPrescriptions}
+              disabled={loading || loadingPrescriptions || Boolean(prescriptionLoadError)}
             >
               {loading ? "Đang lưu..." : submitLabel}
             </Button>

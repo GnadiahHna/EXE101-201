@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Badge, Button, Form, Modal, Spinner, Table } from "react-bootstrap";
 import {
   downloadPrescriptionPdf,
@@ -45,7 +45,17 @@ export default function PrescriptionPrintModal({
   }>({ key: "", patientIndex, version: initialVersion });
   const selectedPatientIndex = selection.key === contextKey ? selection.patientIndex : patientIndex;
   const selectedVersion = selection.key === contextKey ? selection.version : initialVersion;
-  const [data, setData] = useState<PrescriptionPrintData | null>(null);
+  const requestKey = `${appointmentId ?? 0}:${selectedPatientIndex}:${selectedVersion ?? "latest"}`;
+
+  const requestIdRef = useRef(0);
+  const [printState, setPrintState] = useState<{
+    key: string;
+    data: PrescriptionPrintData;
+  } | null>(null);
+  const [patientsMeta, setPatientsMeta] = useState<{
+    appointmentId: number;
+    patients: PrescriptionPrintData["patients"];
+  } | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [downloading, setDownloading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
@@ -53,35 +63,47 @@ export default function PrescriptionPrintModal({
   useEffect(() => {
     if (!show || !appointmentId) return;
     let cancelled = false;
+    const reqId = ++requestIdRef.current;
     (async () => {
       setLoading(true);
       setError("");
+      setPrintState(null);
       const res = await getPrescriptionPrintData(appointmentId, {
         patientIndex: selectedPatientIndex,
         version: selectedVersion,
       });
-      if (cancelled) return;
+      if (cancelled || reqId !== requestIdRef.current) return;
       if (res.ok && res.data) {
-        setData(res.data);
+        setPrintState({ key: requestKey, data: res.data });
+        setPatientsMeta({ appointmentId, patients: res.data.patients });
       } else {
+        setPrintState(null);
         setError(res.error || "Không thể tải bản in đơn thuốc.");
       }
       setLoading(false);
     })();
     return () => {
       cancelled = true;
+      requestIdRef.current += 1;
     };
-  }, [show, appointmentId, selectedPatientIndex, selectedVersion]);
+  }, [show, appointmentId, selectedPatientIndex, selectedVersion, requestKey]);
+
+  const activeData =
+    show && printState && printState.key === requestKey ? printState.data : null;
+  const availablePatients =
+    show && patientsMeta && patientsMeta.appointmentId === appointmentId
+      ? patientsMeta.patients
+      : [];
 
   const handleDownloadPdf = async () => {
-    if (!appointmentId || !data) return;
+    if (!appointmentId || !activeData || loading || error) return;
     setDownloading(true);
     setError("");
-    const safeAppt = (data.appointmentNo || String(appointmentId)).replace(/[^A-Za-z0-9_-]/g, "");
+    const safeAppt = (activeData.appointmentNo || String(appointmentId)).replace(/[^A-Za-z0-9_-]/g, "");
     const res = await downloadPrescriptionPdf(appointmentId, {
-      patientIndex: selectedPatientIndex,
-      version: data.version,
-      fileName: `don-thuoc-${safeAppt}-p${selectedPatientIndex}-v${data.version}.pdf`,
+      patientIndex: activeData.patientIndex,
+      version: activeData.version,
+      fileName: `don-thuoc-${safeAppt}-p${activeData.patientIndex}-v${activeData.version}.pdf`,
     });
     if (!res.ok) {
       setError(res.error || "Không thể tải PDF đơn thuốc.");
@@ -95,13 +117,14 @@ export default function PrescriptionPrintModal({
         <Modal.Title>Đơn thuốc chuẩn Thông tư 52/2017/TT-BYT</Modal.Title>
       </Modal.Header>
       <Modal.Body>
-        {data && (data.patients.length > 1 || data.availableVersions.length > 1) && (
+        {(availablePatients.length > 1 || (activeData && activeData.availableVersions.length > 1)) && (
           <div className="d-flex flex-wrap gap-3 align-items-end mb-3 tt52-no-print">
-            {data.patients.length > 1 && (
+            {availablePatients.length > 1 && (
               <Form.Group>
                 <Form.Label className="small fw-semibold mb-1">Người khám</Form.Label>
                 <Form.Select
                   size="sm"
+                  aria-label="Chọn người khám"
                   value={selectedPatientIndex}
                   onChange={(e) =>
                     setSelection({
@@ -111,7 +134,7 @@ export default function PrescriptionPrintModal({
                     })
                   }
                 >
-                  {data.patients.map((p) => (
+                  {availablePatients.map((p) => (
                     <option key={p.patientIndex} value={p.patientIndex}>
                       #{p.patientIndex + 1}. {p.fullName}
                       {p.relationship ? ` (${p.relationship})` : ""}
@@ -120,12 +143,13 @@ export default function PrescriptionPrintModal({
                 </Form.Select>
               </Form.Group>
             )}
-            {data.availableVersions.length > 1 && (
+            {activeData && activeData.availableVersions.length > 1 && (
               <Form.Group>
                 <Form.Label className="small fw-semibold mb-1">Phiên bản đơn</Form.Label>
                 <Form.Select
                   size="sm"
-                  value={selectedVersion ?? data.version}
+                  aria-label="Chọn phiên bản đơn"
+                  value={selectedVersion ?? activeData.version}
                   onChange={(e) =>
                     setSelection({
                       key: contextKey,
@@ -134,7 +158,7 @@ export default function PrescriptionPrintModal({
                     })
                   }
                 >
-                  {data.availableVersions.map((ver, idx) => (
+                  {activeData.availableVersions.map((ver, idx) => (
                     <option key={ver} value={ver}>
                       Phiên bản v{ver}
                       {idx === 0 ? " (Mới nhất)" : ""}
@@ -157,21 +181,21 @@ export default function PrescriptionPrintModal({
             <Spinner animation="border" size="sm" className="me-2" />
             Đang tải đơn thuốc...
           </div>
-        ) : data ? (
+        ) : activeData ? (
           <div className="tt52-sheet tt52-print-root">
             <div className="tt52-header">
               <div>
-                <div className="fw-bold fs-6 text-uppercase">{data.clinic.name}</div>
-                <div className="small text-muted">Địa chỉ: {data.clinic.address}</div>
-                <div className="small text-muted">Hotline: {data.clinic.hotline}</div>
+                <div className="fw-bold fs-6 text-uppercase">{activeData.clinic.name}</div>
+                <div className="small text-muted">Địa chỉ: {activeData.clinic.address}</div>
+                <div className="small text-muted">Hotline: {activeData.clinic.hotline}</div>
               </div>
               <div className="text-end small">
                 <div>
-                  <strong>Mã lịch hẹn:</strong> #{data.appointmentNo || data.appointmentId}
+                  <strong>Mã lịch hẹn:</strong> #{activeData.appointmentNo || activeData.appointmentId}
                 </div>
                 <div>
-                  <strong>Phiên bản:</strong> <Badge bg="secondary">v{data.version}</Badge>{" "}
-                  {data.isAmendment && <Badge bg="warning" text="dark">Bổ sung sau hoàn tất</Badge>}
+                  <strong>Phiên bản:</strong> <Badge bg="secondary">v{activeData.version}</Badge>{" "}
+                  {activeData.isAmendment && <Badge bg="warning" text="dark">Bổ sung sau hoàn tất</Badge>}
                 </div>
               </div>
             </div>
@@ -181,31 +205,31 @@ export default function PrescriptionPrintModal({
               <div className="small text-muted">(Theo mẫu Thông tư 52/2017/TT-BYT)</div>
             </div>
 
-            {data.isAmendment && data.amendmentReason && (
+            {activeData.isAmendment && activeData.amendmentReason && (
               <div className="alert alert-warning py-2 px-3 small mb-3">
-                <strong>Lý do bổ sung/điều chỉnh đơn:</strong> {data.amendmentReason}
+                <strong>Lý do bổ sung/điều chỉnh đơn:</strong> {activeData.amendmentReason}
               </div>
             )}
 
             <div className="tt52-meta-grid">
               <div>
-                <strong>Họ và tên:</strong> {data.patient.fullName}
+                <strong>Họ và tên:</strong> {activeData.patient.fullName}
               </div>
               <div>
-                <strong>Giới tính:</strong> {genderText(data.patient.gender)}
+                <strong>Giới tính:</strong> {genderText(activeData.patient.gender)}
               </div>
               <div>
-                <strong>Ngày sinh:</strong> {formatDateVi(data.patient.dob)}
+                <strong>Ngày sinh:</strong> {formatDateVi(activeData.patient.dob)}
               </div>
               <div>
-                <strong>Số điện thoại:</strong> {data.patient.phoneNumber || "—"}
+                <strong>Số điện thoại:</strong> {activeData.patient.phoneNumber || "—"}
               </div>
               <div>
-                <strong>Ngày khám:</strong> {formatDateVi(data.appointmentDate)} {data.appointmentTime}
+                <strong>Ngày khám:</strong> {formatDateVi(activeData.appointmentDate)} {activeData.appointmentTime}
               </div>
-              {data.emr?.vitals?.weightKg ? (
+              {activeData.emr?.vitals?.weightKg ? (
                 <div>
-                  <strong>Cân nặng:</strong> {data.emr.vitals.weightKg} kg
+                  <strong>Cân nặng:</strong> {activeData.emr.vitals.weightKg} kg
                 </div>
               ) : null}
             </div>
@@ -213,14 +237,14 @@ export default function PrescriptionPrintModal({
             <div className="mb-3">
               <div>
                 <strong>Chẩn đoán:</strong>{" "}
-                {data.emr?.icd10Code ? `[${data.emr.icd10Code}] ` : ""}
-                {data.emr?.icd10Name ? `${data.emr.icd10Name} ` : ""}
-                {data.emr?.diagnosis || (!data.emr?.icd10Code ? data.reason || "Khám ngoại trú" : "")}
+                {activeData.emr?.icd10Code ? `[${activeData.emr.icd10Code}] ` : ""}
+                {activeData.emr?.icd10Name ? `${activeData.emr.icd10Name} ` : ""}
+                {activeData.emr?.diagnosis || (!activeData.emr?.icd10Code ? activeData.reason || "Khám ngoại trú" : "")}
               </div>
-              {data.emr?.secondaryDiagnoses?.length ? (
+              {activeData.emr?.secondaryDiagnoses?.length ? (
                 <div className="small mt-1">
                   <strong>Chẩn đoán phụ:</strong>{" "}
-                  {data.emr.secondaryDiagnoses
+                  {activeData.emr.secondaryDiagnoses
                     .map((s) => [s.icd10Code, s.diagnosis || s.icd10Name].filter(Boolean).join(" "))
                     .filter(Boolean)
                     .join("; ")}
@@ -228,7 +252,7 @@ export default function PrescriptionPrintModal({
               ) : null}
             </div>
 
-            {data.medicines.length === 0 ? (
+            {activeData.medicines.length === 0 ? (
               <div className="alert alert-light border small">
                 Chưa có thuốc được kê cho người khám / phiên bản này.
               </div>
@@ -244,7 +268,7 @@ export default function PrescriptionPrintModal({
                   </tr>
                 </thead>
                 <tbody>
-                  {data.medicines.map((med, idx) => (
+                  {activeData.medicines.map((med, idx) => (
                     <tr key={med.id || idx}>
                       <td className="text-center">{idx + 1}</td>
                       <td>
@@ -277,32 +301,32 @@ export default function PrescriptionPrintModal({
               </Table>
             )}
 
-            {(data.emr?.treatmentPlan || data.emr?.followUpDate) && (
+            {(activeData.emr?.treatmentPlan || activeData.emr?.followUpDate) && (
               <div className="mt-3 small">
-                {data.emr.treatmentPlan && (
+                {activeData.emr.treatmentPlan && (
                   <div className="mb-1">
-                    <strong>Lời dặn bác sĩ:</strong> {data.emr.treatmentPlan}
+                    <strong>Lời dặn bác sĩ:</strong> {activeData.emr.treatmentPlan}
                   </div>
                 )}
-                {data.emr.followUpDate && (
+                {activeData.emr.followUpDate && (
                   <div>
-                    <strong>Ngày tái khám:</strong> {formatDateVi(data.emr.followUpDate)}
-                    {data.emr.followUpInstructions ? ` — ${data.emr.followUpInstructions}` : ""}
+                    <strong>Ngày tái khám:</strong> {formatDateVi(activeData.emr.followUpDate)}
+                    {activeData.emr.followUpInstructions ? ` — ${activeData.emr.followUpInstructions}` : ""}
                   </div>
                 )}
               </div>
             )}
 
             <div className="tt52-signature-box">
-              <div className="small">Ngày kê: {formatDateVi(data.prescribedAt || data.appointmentDate)}</div>
+              <div className="small">Ngày kê: {formatDateVi(activeData.prescribedAt || activeData.appointmentDate)}</div>
               <div className="fw-bold mt-1">BÁC SĨ KHÁM / KÊ ĐƠN</div>
               <div className="small text-muted fst-italic">(Ký và ghi rõ họ tên)</div>
               <div style={{ height: "48px" }} />
               <div className="fw-bold">
-                {[data.doctor.degree, data.doctor.fullName].filter(Boolean).join(" ")}
+                {[activeData.doctor.degree, activeData.doctor.fullName].filter(Boolean).join(" ")}
               </div>
               <div className="small text-muted">
-                Số CCHN: {data.doctor.practiceLicenseNo || "Chưa cập nhật"}
+                Số CCHN: {activeData.doctor.practiceLicenseNo || "Chưa cập nhật"}
               </div>
             </div>
           </div>
@@ -315,14 +339,14 @@ export default function PrescriptionPrintModal({
         <Button
           variant="outline-primary"
           onClick={() => window.print()}
-          disabled={loading || !data}
+          disabled={loading || Boolean(error) || !activeData}
         >
           In đơn thuốc (TT 52)
         </Button>
         <Button
           variant="primary"
           onClick={handleDownloadPdf}
-          disabled={loading || downloading || !data || data.medicines.length === 0}
+          disabled={loading || downloading || Boolean(error) || !activeData || activeData.medicines.length === 0}
         >
           {downloading ? "Đang tải PDF..." : "Tải PDF (.pdf)"}
         </Button>

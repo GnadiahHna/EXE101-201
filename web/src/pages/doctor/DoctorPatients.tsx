@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
   Badge,
@@ -40,9 +40,13 @@ export default function DoctorPatients() {
   });
   const [searchInput, setSearchInput] = useState<string>("");
   const [activeSearch, setActiveSearch] = useState<string>("");
+  const [searchTrigger, setSearchTrigger] = useState<number>(0);
   const [page, setPage] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
+
+  const listRequestIdRef = useRef<number>(0);
+  const historyRequestIdRef = useRef<number>(0);
 
   const [showHistory, setShowHistory] = useState<boolean>(false);
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
@@ -54,33 +58,17 @@ export default function DoctorPatients() {
     patientIndex: number;
   } | null>(null);
 
-  const loadPatients = useCallback(async (searchTerm: string, pageNum: number) => {
-    setLoading(true);
-    setError("");
-    const res = await fetchDoctorPatients({
-      search: searchTerm || undefined,
-      page: pageNum,
-      limit: 20,
-    });
-    if (res.ok) {
-      setPatients(res.data);
-      if (res.pagination) setPagination(res.pagination);
-    } else {
-      setError(res.error || "Không thể tải danh sách bệnh nhân.");
-      setPatients([]);
-    }
-    setLoading(false);
-  }, []);
-
   useEffect(() => {
     let cancelled = false;
+    const reqId = ++listRequestIdRef.current;
     (async () => {
+      setLoading(true);
       const res = await fetchDoctorPatients({
         search: activeSearch || undefined,
         page,
         limit: 20,
       });
-      if (cancelled) return;
+      if (cancelled || reqId !== listRequestIdRef.current) return;
       if (res.ok) {
         setPatients(res.data);
         if (res.pagination) setPagination(res.pagination);
@@ -93,15 +81,18 @@ export default function DoctorPatients() {
     })();
     return () => {
       cancelled = true;
+      listRequestIdRef.current += 1;
     };
-  }, [activeSearch, page]);
+  }, [activeSearch, page, searchTrigger]);
 
   const openPatientHistory = async (patient: DoctorPatientSummary) => {
+    const reqId = ++historyRequestIdRef.current;
     setShowHistory(true);
     setHistoryLoading(true);
     setHistoryError("");
     setHistoryData(null);
     const res = await fetchDoctorPatientHistory(patient.patientKey);
+    if (reqId !== historyRequestIdRef.current) return;
     if (res.ok && res.data) {
       setHistoryData(res.data);
     } else {
@@ -110,10 +101,18 @@ export default function DoctorPatients() {
     setHistoryLoading(false);
   };
 
+  const closeHistoryModal = () => {
+    historyRequestIdRef.current += 1;
+    setShowHistory(false);
+    setHistoryLoading(false);
+    setHistoryError("");
+    setHistoryData(null);
+  };
+
   const handleSearch = () => {
     setPage(1);
     setActiveSearch(searchInput.trim());
-    void loadPatients(searchInput.trim(), 1);
+    setSearchTrigger((n) => n + 1);
   };
 
   return (
@@ -144,6 +143,7 @@ export default function DoctorPatients() {
                 setSearchInput("");
                 setActiveSearch("");
                 setPage(1);
+                setSearchTrigger((n) => n + 1);
               }}
             >
               Xóa
@@ -246,7 +246,7 @@ export default function DoctorPatients() {
       </div>
 
       {/* Patient History Modal */}
-      <Modal show={showHistory} onHide={() => setShowHistory(false)} size="xl" centered scrollable>
+      <Modal show={showHistory} onHide={closeHistoryModal} size="xl" centered scrollable>
         <Modal.Header closeButton>
           <Modal.Title>
             Lịch sử khám: {historyData?.patient.fullName || "..."}
@@ -293,7 +293,7 @@ export default function DoctorPatients() {
               </div>
 
               {historyData.visits.map((visit) => (
-                <div key={visit.appointmentId} className="border rounded p-3 mb-3">
+                <div key={`${visit.appointmentId}-${visit.patientIndex}`} className="border rounded p-3 mb-3">
                   <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
                     <div>
                       <strong>#{visit.appointmentNo}</strong> · {formatDateVi(visit.appointmentDate)}{" "}
@@ -385,7 +385,7 @@ export default function DoctorPatients() {
           ) : null}
         </Modal.Body>
         <Modal.Footer>
-          <Button variant="secondary" onClick={() => setShowHistory(false)}>
+          <Button variant="secondary" onClick={closeHistoryModal}>
             Đóng
           </Button>
         </Modal.Footer>

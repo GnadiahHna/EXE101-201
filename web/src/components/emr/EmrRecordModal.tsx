@@ -42,6 +42,18 @@ type FormState = {
   labAttachments: LabAttachment[];
 };
 
+type AddendumDraft = {
+  reason: string;
+  content: string;
+  diagnosis: string;
+  followUp: string;
+};
+
+type EmrDraftBundle = {
+  form: FormState;
+  addendum: AddendumDraft;
+};
+
 const toFormState = (record?: MedicalRecord): FormState => ({
   chiefComplaint: record?.chiefComplaint || "",
   clinicalExamNotes: record?.clinicalExamNotes || "",
@@ -65,6 +77,13 @@ const toFormState = (record?: MedicalRecord): FormState => ({
   labAttachments: record?.labAttachments || [],
 });
 
+const emptyAddendumDraft = (): AddendumDraft => ({
+  reason: "",
+  content: "",
+  diagnosis: "",
+  followUp: "",
+});
+
 const parseOptionalNum = (val: string): number | null => {
   const trimmed = val.trim();
   if (!trimmed) return null;
@@ -80,6 +99,10 @@ type InnerFormProps = {
   activePatientIndex: number;
   onChangePatientIndex: (idx: number) => void;
   currentRecord?: MedicalRecord;
+  savedDraft?: EmrDraftBundle;
+  onDraftChange: (draft: EmrDraftBundle) => void;
+  onClearDraft: () => void;
+  dirtyTabIndices: Set<number>;
   onSaved: (record: MedicalRecord) => void;
   isCompleted: boolean;
 };
@@ -92,10 +115,15 @@ function EmrRecordForm({
   activePatientIndex,
   onChangePatientIndex,
   currentRecord,
+  savedDraft,
+  onDraftChange,
+  onClearDraft,
+  dirtyTabIndices,
   onSaved,
   isCompleted,
 }: InnerFormProps) {
-  const [form, setForm] = useState<FormState>(() => toFormState(currentRecord));
+  const [form, setForm] = useState<FormState>(() => savedDraft?.form ?? toFormState(currentRecord));
+  const [addendum, setAddendum] = useState<AddendumDraft>(() => savedDraft?.addendum ?? emptyAddendumDraft());
   const [icdQuery, setIcdQuery] = useState<string>("");
   const [icdOptions, setIcdOptions] = useState<Icd10Entry[]>([]);
   const [saving, setSaving] = useState<boolean>(false);
@@ -105,11 +133,6 @@ function EmrRecordForm({
   const [attachTitle, setAttachTitle] = useState("");
   const [attachUrl, setAttachUrl] = useState("");
   const [attachCategory, setAttachCategory] = useState<LabAttachment["category"]>("LAB");
-
-  const [addendumReason, setAddendumReason] = useState("");
-  const [addendumContent, setAddendumContent] = useState("");
-  const [addendumDiagnosis, setAddendumDiagnosis] = useState("");
-  const [addendumFollowUp, setAddendumFollowUp] = useState("");
 
   useEffect(() => {
     if (!show || !icdQuery.trim()) return;
@@ -124,9 +147,25 @@ function EmrRecordForm({
     };
   }, [icdQuery, show]);
 
+  const updateForm = (updater: (prev: FormState) => FormState) => {
+    setForm((prev) => {
+      const next = updater(prev);
+      onDraftChange({ form: next, addendum });
+      return next;
+    });
+  };
+
+  const updateAddendum = (updater: (prev: AddendumDraft) => AddendumDraft) => {
+    setAddendum((prev) => {
+      const next = updater(prev);
+      onDraftChange({ form, addendum: next });
+      return next;
+    });
+  };
+
   const handleAddAttachment = () => {
     if (!attachTitle.trim() || !attachUrl.trim()) return;
-    setForm((prev) => ({
+    updateForm((prev) => ({
       ...prev,
       labAttachments: [
         ...prev.labAttachments,
@@ -142,7 +181,7 @@ function EmrRecordForm({
   };
 
   const handleRemoveAttachment = (idx: number) => {
-    setForm((prev) => ({
+    updateForm((prev) => ({
       ...prev,
       labAttachments: prev.labAttachments.filter((_, i) => i !== idx),
     }));
@@ -182,6 +221,7 @@ function EmrRecordForm({
       labAttachments: form.labAttachments,
     });
     if (res.ok && res.data) {
+      onClearDraft();
       setSuccessMsg(`Đã lưu hồ sơ bệnh án (v${res.data.version}).`);
       onSaved(res.data);
     } else {
@@ -192,7 +232,7 @@ function EmrRecordForm({
 
   const handleAddAddendum = async () => {
     if (!appointment) return;
-    if (addendumReason.trim().length < 5 || addendumContent.trim().length < 5) {
+    if (addendum.reason.trim().length < 5 || addendum.content.trim().length < 5) {
       setError("Vui lòng nhập lý do và nội dung bổ sung tối thiểu 5 ký tự.");
       return;
     }
@@ -201,17 +241,15 @@ function EmrRecordForm({
     setSuccessMsg("");
     const res = await addEmrAddendum(appointment.id, {
       patientIndex: activePatientIndex,
-      reason: addendumReason.trim(),
-      content: addendumContent.trim(),
-      diagnosisUpdate: addendumDiagnosis.trim() || null,
-      followUpDateUpdate: addendumFollowUp.trim() || null,
+      reason: addendum.reason.trim(),
+      content: addendum.content.trim(),
+      diagnosisUpdate: addendum.diagnosis.trim() || null,
+      followUpDateUpdate: addendum.followUp.trim() || null,
     });
     if (res.ok && res.data) {
+      onClearDraft();
+      setAddendum(emptyAddendumDraft());
       setSuccessMsg("Đã thêm ghi chú bổ sung sau hoàn tất (addendum).");
-      setAddendumReason("");
-      setAddendumContent("");
-      setAddendumDiagnosis("");
-      setAddendumFollowUp("");
       onSaved(res.data);
     } else {
       setError(res.error || "Không thể thêm ghi chú bổ sung.");
@@ -238,7 +276,7 @@ function EmrRecordForm({
               <Tab
                 key={idx}
                 eventKey={String(idx)}
-                title={`#${idx + 1}. ${p.fullName || "Bệnh nhân"}`}
+                title={`#${idx + 1}. ${p.fullName || "Bệnh nhân"}${dirtyTabIndices.has(idx) ? " *" : ""}`}
               />
             ))}
           </Tabs>
@@ -266,7 +304,7 @@ function EmrRecordForm({
                     type="button"
                     className="py-1 px-2 small"
                     onClick={() => {
-                      setForm((prev) => ({
+                      updateForm((prev) => ({
                         ...prev,
                         icd10Code: item.code,
                         icd10Name: item.nameVi,
@@ -290,7 +328,7 @@ function EmrRecordForm({
               placeholder="J02.9"
               value={form.icd10Code}
               disabled={isCompleted}
-              onChange={(e) => setForm((p) => ({ ...p, icd10Code: e.target.value.toUpperCase() }))}
+              onChange={(e) => updateForm((p) => ({ ...p, icd10Code: e.target.value.toUpperCase() }))}
             />
           </Col>
           <Col md={4}>
@@ -299,7 +337,7 @@ function EmrRecordForm({
               size="sm"
               value={form.icd10Name}
               disabled={isCompleted}
-              onChange={(e) => setForm((p) => ({ ...p, icd10Name: e.target.value }))}
+              onChange={(e) => updateForm((p) => ({ ...p, icd10Name: e.target.value }))}
             />
           </Col>
 
@@ -309,7 +347,7 @@ function EmrRecordForm({
               value={form.diagnosis}
               disabled={isCompleted}
               placeholder="Nhập chẩn đoán chính..."
-              onChange={(e) => setForm((p) => ({ ...p, diagnosis: e.target.value }))}
+              onChange={(e) => updateForm((p) => ({ ...p, diagnosis: e.target.value }))}
             />
           </Col>
 
@@ -324,7 +362,7 @@ function EmrRecordForm({
                     placeholder="HA tâm thu (mmHg)"
                     value={form.bloodPressureSys}
                     disabled={isCompleted}
-                    onChange={(e) => setForm((p) => ({ ...p, bloodPressureSys: e.target.value }))}
+                    onChange={(e) => updateForm((p) => ({ ...p, bloodPressureSys: e.target.value }))}
                   />
                 </Col>
                 <Col xs={6} md={3}>
@@ -334,7 +372,7 @@ function EmrRecordForm({
                     placeholder="HA tâm trương"
                     value={form.bloodPressureDia}
                     disabled={isCompleted}
-                    onChange={(e) => setForm((p) => ({ ...p, bloodPressureDia: e.target.value }))}
+                    onChange={(e) => updateForm((p) => ({ ...p, bloodPressureDia: e.target.value }))}
                   />
                 </Col>
                 <Col xs={6} md={2}>
@@ -344,7 +382,7 @@ function EmrRecordForm({
                     placeholder="Mạch (l/p)"
                     value={form.heartRate}
                     disabled={isCompleted}
-                    onChange={(e) => setForm((p) => ({ ...p, heartRate: e.target.value }))}
+                    onChange={(e) => updateForm((p) => ({ ...p, heartRate: e.target.value }))}
                   />
                 </Col>
                 <Col xs={6} md={2}>
@@ -355,7 +393,7 @@ function EmrRecordForm({
                     placeholder="Nhiệt (°C)"
                     value={form.temperatureC}
                     disabled={isCompleted}
-                    onChange={(e) => setForm((p) => ({ ...p, temperatureC: e.target.value }))}
+                    onChange={(e) => updateForm((p) => ({ ...p, temperatureC: e.target.value }))}
                   />
                 </Col>
                 <Col xs={6} md={2}>
@@ -365,7 +403,7 @@ function EmrRecordForm({
                     placeholder="SpO2 (%)"
                     value={form.spo2}
                     disabled={isCompleted}
-                    onChange={(e) => setForm((p) => ({ ...p, spo2: e.target.value }))}
+                    onChange={(e) => updateForm((p) => ({ ...p, spo2: e.target.value }))}
                   />
                 </Col>
                 <Col xs={6} md={4}>
@@ -375,7 +413,7 @@ function EmrRecordForm({
                     placeholder="Nhịp thở (l/p)"
                     value={form.respiratoryRate}
                     disabled={isCompleted}
-                    onChange={(e) => setForm((p) => ({ ...p, respiratoryRate: e.target.value }))}
+                    onChange={(e) => updateForm((p) => ({ ...p, respiratoryRate: e.target.value }))}
                   />
                 </Col>
                 <Col xs={6} md={4}>
@@ -386,7 +424,7 @@ function EmrRecordForm({
                     placeholder="Cân nặng (kg)"
                     value={form.weightKg}
                     disabled={isCompleted}
-                    onChange={(e) => setForm((p) => ({ ...p, weightKg: e.target.value }))}
+                    onChange={(e) => updateForm((p) => ({ ...p, weightKg: e.target.value }))}
                   />
                 </Col>
                 <Col xs={6} md={4}>
@@ -396,7 +434,7 @@ function EmrRecordForm({
                     placeholder="Chiều cao (cm)"
                     value={form.heightCm}
                     disabled={isCompleted}
-                    onChange={(e) => setForm((p) => ({ ...p, heightCm: e.target.value }))}
+                    onChange={(e) => updateForm((p) => ({ ...p, heightCm: e.target.value }))}
                   />
                 </Col>
               </Row>
@@ -410,7 +448,7 @@ function EmrRecordForm({
               rows={2}
               value={form.chiefComplaint}
               disabled={isCompleted}
-              onChange={(e) => setForm((p) => ({ ...p, chiefComplaint: e.target.value }))}
+              onChange={(e) => updateForm((p) => ({ ...p, chiefComplaint: e.target.value }))}
             />
           </Col>
           <Col md={6}>
@@ -420,7 +458,7 @@ function EmrRecordForm({
               rows={2}
               value={form.clinicalExamNotes}
               disabled={isCompleted}
-              onChange={(e) => setForm((p) => ({ ...p, clinicalExamNotes: e.target.value }))}
+              onChange={(e) => updateForm((p) => ({ ...p, clinicalExamNotes: e.target.value }))}
             />
           </Col>
           <Col md={6}>
@@ -430,7 +468,7 @@ function EmrRecordForm({
               rows={2}
               value={form.treatmentPlan}
               disabled={isCompleted}
-              onChange={(e) => setForm((p) => ({ ...p, treatmentPlan: e.target.value }))}
+              onChange={(e) => updateForm((p) => ({ ...p, treatmentPlan: e.target.value }))}
             />
           </Col>
           <Col md={6}>
@@ -440,7 +478,7 @@ function EmrRecordForm({
               rows={2}
               value={form.internalNotes}
               disabled={isCompleted}
-              onChange={(e) => setForm((p) => ({ ...p, internalNotes: e.target.value }))}
+              onChange={(e) => updateForm((p) => ({ ...p, internalNotes: e.target.value }))}
             />
           </Col>
 
@@ -451,7 +489,7 @@ function EmrRecordForm({
               size="sm"
               value={form.followUpDate}
               disabled={isCompleted}
-              onChange={(e) => setForm((p) => ({ ...p, followUpDate: e.target.value }))}
+              onChange={(e) => updateForm((p) => ({ ...p, followUpDate: e.target.value }))}
             />
           </Col>
           <Col md={8}>
@@ -461,7 +499,7 @@ function EmrRecordForm({
               value={form.followUpInstructions}
               disabled={isCompleted}
               placeholder="Ví dụ: Mang kết quả xét nghiệm máu khi tái khám..."
-              onChange={(e) => setForm((p) => ({ ...p, followUpInstructions: e.target.value }))}
+              onChange={(e) => updateForm((p) => ({ ...p, followUpInstructions: e.target.value }))}
             />
           </Col>
 
@@ -473,7 +511,7 @@ function EmrRecordForm({
               checked={form.noPrescriptionNeeded}
               disabled={isCompleted}
               onChange={(e) =>
-                setForm((p) => ({ ...p, noPrescriptionNeeded: e.target.checked }))
+                updateForm((p) => ({ ...p, noPrescriptionNeeded: e.target.checked }))
               }
             />
             {form.noPrescriptionNeeded && (
@@ -484,7 +522,7 @@ function EmrRecordForm({
                 value={form.noPrescriptionReason}
                 disabled={isCompleted}
                 onChange={(e) =>
-                  setForm((p) => ({ ...p, noPrescriptionReason: e.target.value }))
+                  updateForm((p) => ({ ...p, noPrescriptionReason: e.target.value }))
                 }
               />
             )}
@@ -585,8 +623,8 @@ function EmrRecordForm({
                 <Form.Control
                   size="sm"
                   placeholder="Lý do bổ sung (bắt buộc, tối thiểu 5 ký tự)..."
-                  value={addendumReason}
-                  onChange={(e) => setAddendumReason(e.target.value)}
+                  value={addendum.reason}
+                  onChange={(e) => updateAddendum((p) => ({ ...p, reason: e.target.value }))}
                 />
               </Col>
               <Col md={12}>
@@ -595,24 +633,24 @@ function EmrRecordForm({
                   rows={2}
                   size="sm"
                   placeholder="Nội dung bổ sung (bắt buộc, tối thiểu 5 ký tự)..."
-                  value={addendumContent}
-                  onChange={(e) => setAddendumContent(e.target.value)}
+                  value={addendum.content}
+                  onChange={(e) => updateAddendum((p) => ({ ...p, content: e.target.value }))}
                 />
               </Col>
               <Col md={8}>
                 <Form.Control
                   size="sm"
                   placeholder="Cập nhật chẩn đoán (tùy chọn)"
-                  value={addendumDiagnosis}
-                  onChange={(e) => setAddendumDiagnosis(e.target.value)}
+                  value={addendum.diagnosis}
+                  onChange={(e) => updateAddendum((p) => ({ ...p, diagnosis: e.target.value }))}
                 />
               </Col>
               <Col md={4}>
                 <Form.Control
                   size="sm"
                   type="date"
-                  value={addendumFollowUp}
-                  onChange={(e) => setAddendumFollowUp(e.target.value)}
+                  value={addendum.followUp}
+                  onChange={(e) => updateAddendum((p) => ({ ...p, followUp: e.target.value }))}
                 />
               </Col>
             </Row>
@@ -645,19 +683,31 @@ export default function EmrRecordModal({
   onSaved,
   readOnlyCompleted = false,
 }: Props) {
+  const apptId = appointment?.id ?? 0;
   const patientsList =
     Array.isArray(appointment?.patients) && appointment.patients.length > 0
       ? appointment.patients
       : [{ fullName: appointment?.patientName || "Bệnh nhân" }];
 
   const [tabState, setTabState] = useState<{ apptId: number; index: number }>({
-    apptId: appointment?.id ?? 0,
+    apptId,
     index: 0,
   });
-  const activePatientIndex = tabState.apptId === (appointment?.id ?? 0) ? tabState.index : 0;
+  const [drafts, setDrafts] = useState<Record<string, EmrDraftBundle>>({});
+
+  const activePatientIndex = tabState.apptId === apptId ? tabState.index : 0;
   const currentRecord = records.find((r) => (r.patientIndex ?? 0) === activePatientIndex);
   const isCompleted = readOnlyCompleted || appointment?.status === "COMPLETED";
-  const formKey = `${appointment?.id ?? 0}-${activePatientIndex}-${currentRecord?.version ?? 0}-${show ? "open" : "closed"}`;
+  const draftKey = `${apptId}:${activePatientIndex}`;
+  const dirtyTabIndices = new Set<number>();
+  for (const key of Object.keys(drafts)) {
+    if (key.startsWith(`${apptId}:`)) {
+      const idx = Number(key.slice(`${apptId}:`.length));
+      if (Number.isInteger(idx)) dirtyTabIndices.add(idx);
+    }
+  }
+
+  const formKey = `${apptId}-${activePatientIndex}-${show ? "open" : "closed"}`;
 
   return (
     <Modal show={show} onHide={onHide} size="xl" centered scrollable>
@@ -668,10 +718,24 @@ export default function EmrRecordModal({
         appointment={appointment}
         patientsList={patientsList}
         activePatientIndex={activePatientIndex}
-        onChangePatientIndex={(idx) =>
-          setTabState({ apptId: appointment?.id ?? 0, index: idx })
-        }
+        onChangePatientIndex={(idx) => setTabState({ apptId, index: idx })}
         currentRecord={currentRecord}
+        savedDraft={drafts[draftKey]}
+        dirtyTabIndices={dirtyTabIndices}
+        onDraftChange={(next) =>
+          setDrafts((prev) => ({
+            ...prev,
+            [draftKey]: next,
+          }))
+        }
+        onClearDraft={() =>
+          setDrafts((prev) => {
+            if (!(draftKey in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[draftKey];
+            return copy;
+          })
+        }
         onSaved={onSaved}
         isCompleted={isCompleted}
       />

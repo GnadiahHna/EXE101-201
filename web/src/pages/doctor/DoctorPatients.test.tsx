@@ -114,4 +114,159 @@ describe('DoctorPatients page', () => {
     expect(screen.getByText(/2 phiên bản/)).toBeInTheDocument();
     expect(screen.getByText(/Lưu ý tái khám sau 5 ngày/)).toBeInTheDocument();
   });
+
+  it('ignores stale openPatientHistory and stale search responses', async () => {
+    let resolveListA!: (val: unknown) => void;
+    let resolveListB!: (val: unknown) => void;
+    let listCall = 0;
+
+    fetchDoctorPatientsMock.mockImplementation(() => {
+      listCall += 1;
+      if (listCall === 1) {
+        return Promise.resolve({
+          ok: true,
+          data: [
+            {
+              patientKey: 'profile:1',
+              patientProfileId: 1,
+              fullName: 'Bệnh nhân A',
+              allergies: [],
+              medicalHistory: [],
+              visitCount: 1,
+              completedCount: 1,
+            },
+            {
+              patientKey: 'profile:2',
+              patientProfileId: 2,
+              fullName: 'Bệnh nhân B',
+              allergies: [],
+              medicalHistory: [],
+              visitCount: 1,
+              completedCount: 1,
+            },
+          ],
+          pagination: { page: 1, limit: 20, total: 2, totalPages: 1 },
+        });
+      }
+      if (listCall === 2) {
+        return new Promise((r) => {
+          resolveListA = r;
+        });
+      }
+      return new Promise((r) => {
+        resolveListB = r;
+      });
+    });
+
+    let resolveHistA!: (val: unknown) => void;
+    let resolveHistB!: (val: unknown) => void;
+    fetchDoctorPatientHistoryMock.mockImplementation((key: string) => {
+      if (key === 'profile:1') {
+        return new Promise((r) => {
+          resolveHistA = r;
+        });
+      }
+      return new Promise((r) => {
+        resolveHistB = r;
+      });
+    });
+
+    render(<DoctorPatients />);
+    expect(await screen.findByText('Bệnh nhân A')).toBeInTheDocument();
+
+    // Open A history (stays pending), close modal, open B history, resolve B first then stale A
+    const historyBtns = screen.getAllByRole('button', { name: 'Xem lịch sử' });
+    fireEvent.click(historyBtns[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Đóng' }));
+    fireEvent.click(historyBtns[1]);
+
+    resolveHistB({
+      ok: true,
+      data: {
+        patient: { patientKey: 'profile:2', fullName: 'Bệnh nhân B', allergies: [], medicalHistory: [], visitCount: 1 },
+        visits: [
+          {
+            appointmentId: 202,
+            appointmentNo: 'OFF0202',
+            appointmentDate: '2027-01-02',
+            appointmentTime: '10:00',
+            status: 'COMPLETED',
+            patientIndex: 0,
+            prescriptions: [],
+            prescriptionVersionCount: 0,
+          },
+        ],
+      },
+    });
+    expect(await screen.findByText(/#OFF0202/)).toBeInTheDocument();
+
+    // Late stale response for A must be ignored
+    resolveHistA({
+      ok: true,
+      data: {
+        patient: { patientKey: 'profile:1', fullName: 'Bệnh nhân A', allergies: [], medicalHistory: [], visitCount: 1 },
+        visits: [
+          {
+            appointmentId: 101,
+            appointmentNo: 'OFF0101',
+            appointmentDate: '2027-01-01',
+            appointmentTime: '09:00',
+            status: 'COMPLETED',
+            patientIndex: 0,
+            prescriptions: [],
+            prescriptionVersionCount: 0,
+          },
+        ],
+      },
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/#OFF0202/)).toBeInTheDocument();
+      expect(screen.queryByText(/#OFF0101/)).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Đóng' }));
+
+    // Trigger two searches; second resolves first, stale first resolves later
+    const searchInput = screen.getByPlaceholderText('Tìm tên, SĐT, chẩn đoán, ICD-10...');
+    fireEvent.change(searchInput, { target: { value: 'first' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Tìm' }));
+    fireEvent.change(searchInput, { target: { value: 'second' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Tìm' }));
+
+    resolveListB({
+      ok: true,
+      data: [
+        {
+          patientKey: 'profile:22',
+          patientProfileId: 22,
+          fullName: 'Kết quả mới B',
+          allergies: [],
+          medicalHistory: [],
+          visitCount: 1,
+          completedCount: 1,
+        },
+      ],
+      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+    });
+    expect(await screen.findByText('Kết quả mới B')).toBeInTheDocument();
+
+    resolveListA({
+      ok: true,
+      data: [
+        {
+          patientKey: 'profile:11',
+          patientProfileId: 11,
+          fullName: 'Kết quả cũ A',
+          allergies: [],
+          medicalHistory: [],
+          visitCount: 1,
+          completedCount: 1,
+        },
+      ],
+      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Kết quả mới B')).toBeInTheDocument();
+      expect(screen.queryByText('Kết quả cũ A')).not.toBeInTheDocument();
+    });
+  });
 });

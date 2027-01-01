@@ -1,5 +1,5 @@
 // src/pages/doctor/DoctorAppointment.tsx
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -56,9 +56,22 @@ export default function DoctorAppointment() {
 
   // Modal
   const [viewItem, setViewItem] = useState<Appointment | null>(null);
-  const [addedPrescription, setAddedPrescription] = useState<boolean>(false);
-  const [prescriptions, setPrescriptions] = useState<PrescriptionType[]>([]);
-  const [emrRecords, setEmrRecords] = useState<MedicalRecord[]>([]);
+  const [rxState, setRxState] = useState<{
+    appointmentId: number | null;
+    loading: boolean;
+    loaded: boolean;
+    records: PrescriptionType[];
+  }>({ appointmentId: null, loading: false, loaded: false, records: [] });
+  const [emrState, setEmrState] = useState<{
+    appointmentId: number | null;
+    loading: boolean;
+    loaded: boolean;
+    error: string | null;
+    records: MedicalRecord[];
+  }>({ appointmentId: null, loading: false, loaded: false, error: null, records: [] });
+  const [detailReloadNonce, setDetailReloadNonce] = useState<number>(0);
+  const activeViewItemIdRef = useRef<number | null>(null);
+  const detailLoadReqRef = useRef<number>(0);
   const [showEmrModal, setShowEmrModal] = useState<boolean>(false);
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
   const [printPatientIndex, setPrintPatientIndex] = useState<number>(0);
@@ -132,30 +145,120 @@ export default function DoctorAppointment() {
     })();
   }, [shifts]);
 
+  const viewItemId = viewItem?.id ?? null;
+
+  const selectViewItem = (item: Appointment | null) => {
+    detailLoadReqRef.current += 1;
+    activeViewItemIdRef.current = item?.id ?? null;
+    setViewItem(item);
+    setShowEmrModal(false);
+    setShowPrintModal(false);
+    if (!item) {
+      setRxState({ appointmentId: null, loading: false, loaded: false, records: [] });
+      setEmrState({ appointmentId: null, loading: false, loaded: false, error: null, records: [] });
+    } else {
+      setRxState({ appointmentId: item.id, loading: true, loaded: false, records: [] });
+      setEmrState({ appointmentId: item.id, loading: true, loaded: false, error: null, records: [] });
+    }
+  };
+
+  useEffect(() => {
+    activeViewItemIdRef.current = viewItemId;
+  }, [viewItemId]);
+
+  const currentPrescriptions = rxState.appointmentId === viewItemId ? rxState.records : [];
+  const addedPrescription =
+    viewItemId !== null &&
+    rxState.appointmentId === viewItemId &&
+    rxState.loaded &&
+    rxState.records.length > 0;
+  const currentEmrRecords = emrState.appointmentId === viewItemId ? emrState.records : [];
+  const emrLoading =
+    viewItemId !== null && (emrState.appointmentId !== viewItemId || emrState.loading);
+  const emrLoadError = emrState.appointmentId === viewItemId ? emrState.error : null;
+  const emrReady =
+    viewItemId !== null &&
+    emrState.appointmentId === viewItemId &&
+    emrState.loaded &&
+    !emrState.loading &&
+    !emrState.error;
+
   /* ---- Reload prescriptions & EMR when viewItem modal is opened ---- */
   useEffect(() => {
-    if (!viewItem) return;
+    if (viewItemId === null) return;
     let cancelled = false;
+    const reqId = ++detailLoadReqRef.current;
     (async () => {
-      const [presRes, emrRes] = await Promise.all([
-        getPrescriptionsByAppointment(viewItem.id),
-        getEmrByAppointment(viewItem.id),
-      ]);
-      if (cancelled) return;
-      if (presRes.ok && presRes.data) {
-        setPrescriptions(presRes.data);
-        setAddedPrescription(presRes.data.length > 0);
-      }
-      if (emrRes.ok && emrRes.data) {
-        setEmrRecords(emrRes.data);
-      } else {
-        setEmrRecords([]);
+      setRxState({ appointmentId: viewItemId, loading: true, loaded: false, records: [] });
+      setEmrState({
+        appointmentId: viewItemId,
+        loading: true,
+        loaded: false,
+        error: null,
+        records: [],
+      });
+      try {
+        const [presRes, emrRes] = await Promise.all([
+          getPrescriptionsByAppointment(viewItemId),
+          getEmrByAppointment(viewItemId),
+        ]);
+        if (
+          cancelled ||
+          reqId !== detailLoadReqRef.current ||
+          activeViewItemIdRef.current !== viewItemId
+        ) {
+          return;
+        }
+        if (presRes.ok && presRes.data) {
+          setRxState({
+            appointmentId: viewItemId,
+            loading: false,
+            loaded: true,
+            records: presRes.data,
+          });
+        } else {
+          setRxState({ appointmentId: viewItemId, loading: false, loaded: false, records: [] });
+        }
+        if (emrRes.ok && emrRes.data) {
+          setEmrState({
+            appointmentId: viewItemId,
+            loading: false,
+            loaded: true,
+            error: null,
+            records: emrRes.data,
+          });
+        } else {
+          setEmrState({
+            appointmentId: viewItemId,
+            loading: false,
+            loaded: false,
+            error: emrRes.error || "Không thể tải hồ sơ bệnh án (EMR).",
+            records: [],
+          });
+        }
+      } catch (err) {
+        if (
+          cancelled ||
+          reqId !== detailLoadReqRef.current ||
+          activeViewItemIdRef.current !== viewItemId
+        ) {
+          return;
+        }
+        setRxState({ appointmentId: viewItemId, loading: false, loaded: false, records: [] });
+        setEmrState({
+          appointmentId: viewItemId,
+          loading: false,
+          loaded: false,
+          error:
+            err instanceof Error ? err.message : "Không thể tải hồ sơ bệnh án (EMR).",
+          records: [],
+        });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [viewItem]);
+  }, [viewItemId, detailReloadNonce]);
 
   /* ---- Client filters ---- */
   const filtered = useMemo(() => {
@@ -181,11 +284,12 @@ export default function DoctorAppointment() {
       const res = await apiStartAppointment(id);
       if (res.ok) {
         if (res.data) {
+          activeViewItemIdRef.current = res.data.id;
           setViewItem(res.data);
           setAppointments((current) => current.map((item) => item.id === id ? res.data! : item));
         }
         await reloadAfterAction();
-        setAddedPrescription(false);
+        setDetailReloadNonce((n) => n + 1);
       } else {
         setError(res.error || "Failed to start appointment");
       }
@@ -208,9 +312,11 @@ export default function DoctorAppointment() {
     navigate(`/doctor/appointment/${viewItem.id}/prescription${qs ? `?${qs}` : ""}`);
   };
 
-  const hasCompletableEmr = emrRecords.some(
-    (rec) => Boolean(rec.noPrescriptionNeeded) || Boolean(rec.diagnosis?.trim())
-  );
+  const hasCompletableEmr =
+    emrReady &&
+    currentEmrRecords.some(
+      (rec) => Boolean(rec.noPrescriptionNeeded) || Boolean(rec.diagnosis?.trim())
+    );
 
   const completeAppointment = async (id: number) => {
     setLoading(true);
@@ -219,7 +325,7 @@ export default function DoctorAppointment() {
       const res = await apiCompleteAppointment(id);
       if (res.ok) {
         await reloadAfterAction();
-        setViewItem(null);
+        selectViewItem(null);
       } else {
         setError(res.error || "Failed to complete appointment");
       }
@@ -266,7 +372,7 @@ export default function DoctorAppointment() {
       await reloadAfterAction();
       setShowCancelModal(false);
       setCancelAppointmentId(null);
-      setViewItem(null);
+      selectViewItem(null);
     } else {
       setError(res.error || "Hủy lịch hẹn thất bại.");
     }
@@ -346,7 +452,7 @@ export default function DoctorAppointment() {
       if (res.ok) {
         await reloadAfterAction();
         setShowRescheduleModal(false);
-        setViewItem(null);
+        selectViewItem(null);
         setRescheduleAppointmentId(null);
         setSelectedShiftId(null);
         setRescheduleDoctorId(null);
@@ -449,8 +555,7 @@ export default function DoctorAppointment() {
                   <Button
                     size="sm"
                     variant="outline-primary"
-                    onClick={async () => {
-                      setAddedPrescription(false);
+                    onClick={() => {
                       if (a.intakeSummaryDoc?.stale) {
                         // Do not hide fresh profile allergies behind an outdated cached summary
                         setIntakeSummary(null);
@@ -480,13 +585,7 @@ export default function DoctorAppointment() {
                         setStaleSummaryNotice(false);
                         setShowRawIntake(false);
                       }
-                      setViewItem(a);
-                      // Check if appointment already has prescription
-                      const presRes = await getPrescriptionsByAppointment(a.id);
-                      if (presRes.ok && presRes.data) {
-                        setPrescriptions(presRes.data);
-                        setAddedPrescription(presRes.data.length > 0);
-                      }
+                      selectViewItem(a);
                     }}
                   >
                     View
@@ -502,7 +601,7 @@ export default function DoctorAppointment() {
       </div>
 
       {/* ---- Modal (Detail + Actions) ---- */}
-      <Modal show={!!viewItem} onHide={() => setViewItem(null)} centered size="lg">
+      <Modal show={!!viewItem} onHide={() => selectViewItem(null)} centered size="lg">
         <Modal.Header closeButton>
           <Modal.Title>Chi tiết lịch hẹn #{viewItem?.appointmentNo || viewItem?.id}</Modal.Title>
         </Modal.Header>
@@ -739,21 +838,35 @@ export default function DoctorAppointment() {
                   <Button
                     size="sm"
                     variant="outline-primary"
+                    disabled={!emrReady}
                     onClick={() => setShowEmrModal(true)}
                   >
                     {normStatus(viewItem.status) === "COMPLETED"
                       ? "Xem / Bổ sung (Addendum)"
-                      : emrRecords.length > 0
+                      : currentEmrRecords.length > 0
                         ? "Sửa bệnh án (EMR)"
                         : "Ghi bệnh án (EMR)"}
                   </Button>
                 </div>
-                {emrRecords.length === 0 ? (
+                {emrLoading ? (
+                  <div className="small text-muted">Đang tải hồ sơ bệnh án...</div>
+                ) : emrLoadError ? (
+                  <div className="alert alert-warning py-2 px-3 mb-0 small d-flex justify-content-between align-items-center gap-2">
+                    <span>{emrLoadError}</span>
+                    <Button
+                      size="sm"
+                      variant="outline-warning"
+                      onClick={() => setDetailReloadNonce((n) => n + 1)}
+                    >
+                      Thử lại
+                    </Button>
+                  </div>
+                ) : currentEmrRecords.length === 0 ? (
                   <div className="small text-muted">
                     Chưa có ghi nhận chẩn đoán / sinh hiệu. Bác sĩ có thể lưu bệnh án (hoặc chọn &ldquo;Khám tư vấn không cần kê thuốc&rdquo; để hoàn tất khám không đơn).
                   </div>
                 ) : (
-                  emrRecords.map((rec) => (
+                  currentEmrRecords.map((rec) => (
                     <div key={rec.id} className="small border-top pt-2 mt-2">
                       {patientsList.length > 1 && (
                         <div className="fw-bold text-primary">
@@ -784,7 +897,7 @@ export default function DoctorAppointment() {
               </div>
 
               {/* Display prescriptions if any */}
-              {prescriptions.length > 0 && (
+              {currentPrescriptions.length > 0 && (
                 <div className="mt-3">
                   <div className="d-flex justify-content-between align-items-center mb-2">
                     <h6 className="mb-0">Đơn thuốc:</h6>
@@ -792,14 +905,14 @@ export default function DoctorAppointment() {
                       size="sm"
                       variant="outline-info"
                       onClick={() => {
-                        setPrintPatientIndex(0);
+                        setPrintPatientIndex(currentPrescriptions[0]?.patientIndex ?? 0);
                         setShowPrintModal(true);
                       }}
                     >
                       In / Tải PDF (TT 52)
                     </Button>
                   </div>
-                  {prescriptions.map((prescription, idx) => (
+                  {currentPrescriptions.map((prescription, idx) => (
                     <div key={prescription.id || idx} className="border rounded p-3 mb-2">
                       <div className="d-flex justify-content-between align-items-center mb-1">
                         <div>
@@ -895,6 +1008,7 @@ export default function DoctorAppointment() {
                   <>
                     <Button
                       variant="outline-dark"
+                      disabled={!emrReady}
                       onClick={() => setShowEmrModal(true)}
                     >
                       Bệnh án (EMR)
@@ -932,6 +1046,7 @@ export default function DoctorAppointment() {
                 <Button
                   variant="outline-dark"
                   size="sm"
+                  disabled={!emrReady}
                   onClick={() => setShowEmrModal(true)}
                 >
                   Bổ sung bệnh án
@@ -943,12 +1058,12 @@ export default function DoctorAppointment() {
                 >
                   Bổ sung đơn thuốc
                 </Button>
-                {prescriptions.length > 0 && (
+                {currentPrescriptions.length > 0 && (
                   <Button
                     variant="outline-info"
                     size="sm"
                     onClick={() => {
-                      setPrintPatientIndex(0);
+                      setPrintPatientIndex(currentPrescriptions[0]?.patientIndex ?? 0);
                       setShowPrintModal(true);
                     }}
                   >
@@ -957,7 +1072,7 @@ export default function DoctorAppointment() {
                 )}
               </>
             )}
-            <Button variant="secondary" onClick={() => setViewItem(null)}>
+            <Button variant="secondary" onClick={() => selectViewItem(null)}>
               Đóng
             </Button>
           </Stack>
@@ -1134,16 +1249,21 @@ export default function DoctorAppointment() {
       </Modal>
 
       <EmrRecordModal
-        show={showEmrModal}
+        show={showEmrModal && emrReady}
         onHide={() => setShowEmrModal(false)}
         appointment={viewItem}
-        records={emrRecords}
+        records={currentEmrRecords}
         readOnlyCompleted={viewItem ? normStatus(viewItem.status) === "COMPLETED" : false}
         onSaved={(saved) => {
-          setEmrRecords((prev) => {
-            const idx = prev.findIndex((r) => r.patientIndex === saved.patientIndex);
-            if (idx === -1) return [...prev, saved];
-            return prev.map((r, i) => (i === idx ? saved : r));
+          if (!saved || saved.appointmentId !== activeViewItemIdRef.current) return;
+          setEmrState((prev) => {
+            if (prev.appointmentId !== saved.appointmentId) return prev;
+            const idx = prev.records.findIndex((r) => r.patientIndex === saved.patientIndex);
+            const nextRecords =
+              idx === -1
+                ? [...prev.records, saved]
+                : prev.records.map((r, i) => (i === idx ? saved : r));
+            return { ...prev, loaded: true, error: null, records: nextRecords };
           });
         }}
       />

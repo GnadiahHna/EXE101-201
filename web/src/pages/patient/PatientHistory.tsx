@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Badge, Button, Modal, Spinner } from "react-bootstrap";
 import { statusLabel, type UiStatus } from "../../components/appointment/AppointmentStatus";
 import { fetchMyHistoryAppointments, type Appointment } from "../../api/appointment";
@@ -36,8 +36,11 @@ export default function PatientHistory() {
   const [error, setError] = useState<string | null>(null);
   const [showDetail, setShowDetail] = useState(false);
   const [detailAppointment, setDetailAppointment] = useState<Appointment | null>(null);
+  const detailRequestRef = useRef(0);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [emrError, setEmrError] = useState<string | null>(null);
+  const [emrLoading, setEmrLoading] = useState(false);
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
   const [medicalRecords, setMedicalRecords] = useState<MedicalRecord[]>([]);
   const [showPrint, setShowPrint] = useState(false);
@@ -120,10 +123,13 @@ export default function PatientHistory() {
 
   const openDetail = useCallback(
     async (appointment: Appointment) => {
+      const requestId = ++detailRequestRef.current;
       setDetailAppointment(appointment);
       setShowDetail(true);
       setDetailLoading(true);
       setDetailError(null);
+      setEmrError(null);
+      setEmrLoading(false);
       setPrescriptions([]);
       setMedicalRecords([]);
       try {
@@ -131,6 +137,7 @@ export default function PatientHistory() {
           getPrescriptionsByAppointment(appointment.id),
           getEmrByAppointment(appointment.id),
         ]);
+        if (requestId !== detailRequestRef.current) return;
         if (res.ok && res.data) {
           setPrescriptions(res.data);
         } else {
@@ -138,23 +145,54 @@ export default function PatientHistory() {
         }
         if (emrRes.ok && emrRes.data) {
           setMedicalRecords(emrRes.data);
+        } else {
+          setEmrError(emrRes.error || "Không thể tải kết quả khám bệnh (EMR).");
         }
       } catch (err) {
+        if (requestId !== detailRequestRef.current) return;
         const message =
           err instanceof Error ? err.message : "Không thể tải đơn thuốc.";
         setDetailError(message);
       } finally {
-        setDetailLoading(false);
+        if (requestId === detailRequestRef.current) setDetailLoading(false);
       }
     },
     []
   );
 
+  const retryLoadEmr = useCallback(async () => {
+    if (!detailAppointment) return;
+    const requestId = detailRequestRef.current;
+    setEmrLoading(true);
+    setEmrError(null);
+    try {
+      const emrRes = await getEmrByAppointment(detailAppointment.id);
+      if (requestId !== detailRequestRef.current) return;
+      if (emrRes.ok && emrRes.data) {
+        setMedicalRecords(emrRes.data);
+      } else {
+        setEmrError(emrRes.error || "Không thể tải kết quả khám bệnh (EMR).");
+      }
+    } catch (err) {
+      if (requestId !== detailRequestRef.current) return;
+      setEmrError(
+        err instanceof Error ? err.message : "Không thể tải kết quả khám bệnh (EMR)."
+      );
+    } finally {
+      if (requestId === detailRequestRef.current) setEmrLoading(false);
+    }
+  }, [detailAppointment]);
+
   const closeDetail = () => {
+    detailRequestRef.current += 1;
     setShowDetail(false);
     setDetailAppointment(null);
     setDetailError(null);
+    setEmrError(null);
+    setEmrLoading(false);
     setPrescriptions([]);
+    setMedicalRecords([]);
+    setDetailLoading(false);
   };
 
   return (
@@ -283,12 +321,26 @@ export default function PatientHistory() {
                 </div>
               ) : null}
 
+              {emrError && !detailLoading && (
+                <Alert variant="warning" className="mb-3 d-flex justify-content-between align-items-center gap-2">
+                  <span>{emrError}</span>
+                  <Button
+                    size="sm"
+                    variant="outline-warning"
+                    disabled={emrLoading}
+                    onClick={() => void retryLoadEmr()}
+                  >
+                    {emrLoading ? "Đang tải..." : "Thử lại"}
+                  </Button>
+                </Alert>
+              )}
+
               {medicalRecords.length > 0 && (
                 <div className="mb-3 p-3 border rounded bg-light">
                   <h6 className="fw-bold mb-2">Kết quả khám bệnh (EMR)</h6>
                   {medicalRecords.map((rec) => (
                     <div key={rec.id} className="small mb-2">
-                      {medicalRecords.length > 1 && (
+                      {(detailAppointment.patients?.length ?? 0) > 1 && (
                         <div className="fw-bold text-primary">
                           #{rec.patientIndex + 1}. {rec.patientName || "Bệnh nhân"}
                         </div>
@@ -356,7 +408,7 @@ export default function PatientHistory() {
                       size="sm"
                       variant="outline-info"
                       onClick={() => {
-                        setPrintPatientIndex(0);
+                        setPrintPatientIndex(prescriptions[0]?.patientIndex ?? 0);
                         setShowPrint(true);
                       }}
                     >
