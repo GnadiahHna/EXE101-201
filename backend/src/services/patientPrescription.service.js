@@ -135,7 +135,10 @@ class PatientPrescriptionService {
     });
 
     // Patient-safe medical records (strictly strips internalNotes)
-    const rawRecords = await MedicalRecord.find({ appointmentId: appointment.id })
+    const rawRecords = await MedicalRecord.find({
+      appointmentId: appointment.id,
+      isCommitted: { $ne: false },
+    })
       .sort({ patientIndex: 1 })
       .select('-internalNotes')
       .lean();

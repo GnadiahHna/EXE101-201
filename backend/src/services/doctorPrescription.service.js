@@ -866,6 +866,25 @@ const rollbackClaimedVersion = async ({
   ).catch(() => {});
 };
 
+const reclaimClaimedVersion = async ({
+  appointmentId,
+  patientIndex,
+  expectedPrevVersion,
+  nextVersion,
+}) => {
+  const verField = `prescriptionVersions.${patientIndex}`;
+  const updateOp =
+    expectedPrevVersion === 0
+      ? { $unset: { [verField]: '' } }
+      : { $set: { [verField]: expectedPrevVersion } };
+  const reclaimed = await Appointment.findOneAndUpdate(
+    { id: appointmentId, [verField]: nextVersion },
+    updateOp,
+    { new: true },
+  ).lean();
+  return Boolean(reclaimed);
+};
+
 const withPrescriptionWriteLock = async (appointmentId, patientIndex, work) => {
   const jobName = `rx-write:${appointmentId}:${patientIndex}`;
   const token = crypto.randomUUID();
@@ -968,6 +987,7 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
         const expectedPrevVersion = 0;
         const nextVersion = 1;
         let claimedVersion = false;
+        let promotedBatch = false;
         const writeBatchId = crypto.randomUUID();
         const docs = itemsToPersist.map((item, idx) => ({
           ...item,
@@ -992,7 +1012,7 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
         const createdAuditIds = [];
 
         try {
-          // Stage rows invisibly first (isCommitted: false, isLatest: false), then fence & commit.
+          // Stage rows invisibly first (isCommitted: false, isLatest: false), then fence & audit before publishing.
           const created = await Prescription.insertMany(docs, insertOpts);
 
           await assertLockHeld();
@@ -1005,12 +1025,6 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
             session,
           });
           claimedVersion = true;
-
-          await Prescription.updateMany(
-            { appointmentId: appointment.id, writeBatchId },
-            { $set: { isCommitted: true, isLatest: true } },
-            updateOpts,
-          );
 
           const createAudit = await auditPrescriptionWrite({
             doctor,
@@ -1039,6 +1053,25 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
           });
           if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
 
+          if (!session) {
+            await assertLockHeld();
+            const stillInProgress = await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' });
+            if (!stillInProgress) {
+              throw new ApiError(
+                409,
+                'Prescriptions can only be managed while the appointment is IN_PROGRESS',
+                'CONCURRENT_PRESCRIPTION_UPDATE',
+              );
+            }
+          }
+
+          await Prescription.updateMany(
+            { appointmentId: appointment.id, writeBatchId },
+            { $set: { isCommitted: true, isLatest: true } },
+            updateOpts,
+          );
+          promotedBatch = true;
+
           return serialize(
             created.map((d) => ({
               ...(d.toObject ? d.toObject() : d),
@@ -1048,16 +1081,34 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
           );
         } catch (err) {
           if (!session) {
-            await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
-            if (claimedVersion && err?.code !== 11000) {
-              await rollbackClaimedVersion({
+            if (promotedBatch) {
+              const reclaimed = await reclaimClaimedVersion({
                 appointmentId: appointment.id,
                 patientIndex: target.patientIndex,
                 expectedPrevVersion,
                 nextVersion,
               });
+              if (reclaimed) {
+                await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
+                await cleanupAuditLogs(createdAuditIds);
+              } else {
+                await Prescription.updateMany(
+                  { appointmentId: appointment.id, writeBatchId },
+                  { $set: { isLatest: false } },
+                ).catch(() => {});
+              }
+            } else {
+              await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
+              if (claimedVersion && err?.code !== 11000) {
+                await rollbackClaimedVersion({
+                  appointmentId: appointment.id,
+                  patientIndex: target.patientIndex,
+                  expectedPrevVersion,
+                  nextVersion,
+                });
+              }
+              await cleanupAuditLogs(createdAuditIds);
             }
-            await cleanupAuditLogs(createdAuditIds);
           }
           if (err?.code === 11000) {
             throw new ApiError(
@@ -1156,6 +1207,7 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
       const batchObjectIds = newDocs.map((d) => d._id);
       const createdAuditIds = [];
       let claimedVersion = false;
+      let promotedBatch = false;
       let supersededExisting = false;
 
       try {
@@ -1172,20 +1224,6 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
           session,
         });
         claimedVersion = true;
-
-        // Promote batch (enforced by unique partial index on committed lineIndex) then supersede prior version
-        await Prescription.updateMany(
-          { appointmentId: appointment.id, writeBatchId },
-          { $set: { isCommitted: true, isLatest: true } },
-          updateOpts,
-        );
-
-        await Prescription.updateMany(
-          { appointmentId: appointment.id, id: { $in: existingIds } },
-          { $set: { isLatest: false, supersededAt: now } },
-          updateOpts,
-        );
-        supersededExisting = true;
 
         const updateAudit = await auditPrescriptionWrite({
           doctor,
@@ -1214,6 +1252,33 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
         });
         if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
 
+        if (!session) {
+          await assertLockHeld();
+          const stillInProgress = await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' });
+          if (!stillInProgress) {
+            throw new ApiError(
+              409,
+              'Prescriptions can only be managed while the appointment is IN_PROGRESS',
+              'CONCURRENT_PRESCRIPTION_UPDATE',
+            );
+          }
+        }
+
+        // Promote batch (enforced by unique partial index on committed lineIndex) then supersede prior version
+        await Prescription.updateMany(
+          { appointmentId: appointment.id, writeBatchId },
+          { $set: { isCommitted: true, isLatest: true } },
+          updateOpts,
+        );
+        promotedBatch = true;
+
+        await Prescription.updateMany(
+          { appointmentId: appointment.id, id: { $in: existingIds } },
+          { $set: { isLatest: false, supersededAt: now } },
+          updateOpts,
+        );
+        supersededExisting = true;
+
         return serialize(
           created.map((d) => ({
             ...(d.toObject ? d.toObject() : d),
@@ -1223,22 +1288,48 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
         );
       } catch (err) {
         if (!session) {
-          await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
-          if (supersededExisting) {
-            await Prescription.updateMany(
-              { appointmentId: appointment.id, id: { $in: existingIds } },
-              { $set: { isLatest: true, supersededAt: null } },
-            ).catch(() => {});
-          }
-          if (claimedVersion && err?.code !== 11000) {
-            await rollbackClaimedVersion({
+          if (promotedBatch) {
+            const reclaimed = await reclaimClaimedVersion({
               appointmentId: appointment.id,
               patientIndex: target.patientIndex,
               expectedPrevVersion: prevVersion,
               nextVersion,
             });
+            if (reclaimed) {
+              await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
+              if (supersededExisting) {
+                await Prescription.updateMany(
+                  { appointmentId: appointment.id, id: { $in: existingIds } },
+                  { $set: { isLatest: true, supersededAt: null } },
+                ).catch(() => {});
+              }
+              await cleanupAuditLogs(createdAuditIds);
+            } else {
+              // Another writer already consumed nextVersion (e.g. committed v3): keep v2 in history
+              // and ensure neither existingIds nor writeBatchId remain marked isLatest:true.
+              await Prescription.updateMany(
+                { appointmentId: appointment.id, writeBatchId },
+                { $set: { isLatest: false } },
+              ).catch(() => {});
+              if (existingIds.length > 0) {
+                await Prescription.updateMany(
+                  { appointmentId: appointment.id, id: { $in: existingIds } },
+                  { $set: { isLatest: false } },
+                ).catch(() => {});
+              }
+            }
+          } else {
+            await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
+            if (claimedVersion && err?.code !== 11000) {
+              await rollbackClaimedVersion({
+                appointmentId: appointment.id,
+                patientIndex: target.patientIndex,
+                expectedPrevVersion: prevVersion,
+                nextVersion,
+              });
+            }
+            await cleanupAuditLogs(createdAuditIds);
           }
-          await cleanupAuditLogs(createdAuditIds);
         }
         if (err?.code === 11000) {
           throw new ApiError(
@@ -1332,6 +1423,7 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
       const batchObjectIds = newDocs.map((d) => d._id);
       const createdAuditIds = [];
       let claimedVersion = false;
+      let promotedBatch = false;
       let supersededExisting = false;
 
       try {
@@ -1347,21 +1439,6 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
           session,
         });
         claimedVersion = true;
-
-        await Prescription.updateMany(
-          { appointmentId: appointment.id, writeBatchId },
-          { $set: { isCommitted: true, isLatest: true } },
-          updateOpts,
-        );
-
-        if (existingIds.length > 0) {
-          await Prescription.updateMany(
-            { appointmentId: appointment.id, id: { $in: existingIds } },
-            { $set: { isLatest: false, supersededAt: now } },
-            updateOpts,
-          );
-          supersededExisting = true;
-        }
 
         const amendAudit = await auditPrescriptionWrite({
           doctor,
@@ -1391,6 +1468,34 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
         });
         if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
 
+        if (!session) {
+          await assertLockHeld();
+          const stillCompleted = await Appointment.exists({ id: appointment.id, status: 'COMPLETED' });
+          if (!stillCompleted) {
+            throw new ApiError(
+              409,
+              'Prescription amendments can only be added to COMPLETED appointments',
+              'CONCURRENT_PRESCRIPTION_UPDATE',
+            );
+          }
+        }
+
+        await Prescription.updateMany(
+          { appointmentId: appointment.id, writeBatchId },
+          { $set: { isCommitted: true, isLatest: true } },
+          updateOpts,
+        );
+        promotedBatch = true;
+
+        if (existingIds.length > 0) {
+          await Prescription.updateMany(
+            { appointmentId: appointment.id, id: { $in: existingIds } },
+            { $set: { isLatest: false, supersededAt: now } },
+            updateOpts,
+          );
+          supersededExisting = true;
+        }
+
         return serialize(
           created.map((d) => ({
             ...(d.toObject ? d.toObject() : d),
@@ -1400,22 +1505,46 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
         );
       } catch (err) {
         if (!session) {
-          await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
-          if (supersededExisting && existingIds.length > 0) {
-            await Prescription.updateMany(
-              { appointmentId: appointment.id, id: { $in: existingIds } },
-              { $set: { isLatest: true, supersededAt: null } },
-            ).catch(() => {});
-          }
-          if (claimedVersion && err?.code !== 11000) {
-            await rollbackClaimedVersion({
+          if (promotedBatch) {
+            const reclaimed = await reclaimClaimedVersion({
               appointmentId: appointment.id,
               patientIndex: target.patientIndex,
               expectedPrevVersion,
               nextVersion,
             });
+            if (reclaimed) {
+              await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
+              if (supersededExisting && existingIds.length > 0) {
+                await Prescription.updateMany(
+                  { appointmentId: appointment.id, id: { $in: existingIds } },
+                  { $set: { isLatest: true, supersededAt: null } },
+                ).catch(() => {});
+              }
+              await cleanupAuditLogs(createdAuditIds);
+            } else {
+              await Prescription.updateMany(
+                { appointmentId: appointment.id, writeBatchId },
+                { $set: { isLatest: false } },
+              ).catch(() => {});
+              if (existingIds.length > 0) {
+                await Prescription.updateMany(
+                  { appointmentId: appointment.id, id: { $in: existingIds } },
+                  { $set: { isLatest: false } },
+                ).catch(() => {});
+              }
+            }
+          } else {
+            await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
+            if (claimedVersion && err?.code !== 11000) {
+              await rollbackClaimedVersion({
+                appointmentId: appointment.id,
+                patientIndex: target.patientIndex,
+                expectedPrevVersion,
+                nextVersion,
+              });
+            }
+            await cleanupAuditLogs(createdAuditIds);
           }
-          await cleanupAuditLogs(createdAuditIds);
         }
         if (err?.code === 11000) {
           throw new ApiError(

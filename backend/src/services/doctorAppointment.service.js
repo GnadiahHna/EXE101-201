@@ -159,6 +159,7 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
       Prescription.exists({ appointmentId: id, isLatest: { $ne: false }, isCommitted: { $ne: false } }),
       MedicalRecord.exists({
         appointmentId: id,
+        isCommitted: { $ne: false },
         $or: [
           { noPrescriptionNeeded: true },
           { diagnosis: { $nin: [null, ''] } },
@@ -177,8 +178,9 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
 
     // Lock EMR BEFORE transition(COMPLETED) so a concurrent stale upsertRecord cannot sneak
     // between transition() and updateMany() and overwrite a completed record.
+    await MedicalRecord.deleteMany({ appointmentId: id, isCommitted: false });
     await MedicalRecord.updateMany(
-      { appointmentId: id, completedLocked: { $ne: true } },
+      { appointmentId: id, isCommitted: { $ne: false }, completedLocked: { $ne: true } },
       { $set: { completedLocked: true } },
     );
 
@@ -205,7 +207,7 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
       const checkAppt = await Appointment.findOne({ id }).select('status').lean();
       if (checkAppt && checkAppt.status !== 'COMPLETED') {
         await MedicalRecord.updateMany(
-          { appointmentId: id, completedLocked: true },
+          { appointmentId: id, isCommitted: { $ne: false }, completedLocked: true },
           { $set: { completedLocked: false } },
         ).catch(() => {});
       }
@@ -215,8 +217,9 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
     const { appointment } = transitionRes;
 
     // Belt-and-suspenders lock after transition
+    await MedicalRecord.deleteMany({ appointmentId: id, isCommitted: false });
     await MedicalRecord.updateMany(
-      { appointmentId: id, completedLocked: { $ne: true } },
+      { appointmentId: id, isCommitted: { $ne: false }, completedLocked: { $ne: true } },
       { $set: { completedLocked: true } },
     );
 

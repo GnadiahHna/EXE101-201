@@ -199,7 +199,7 @@ const listPatients = async (doctor, query = {}) => {
     profileQueryOr.length > 0
       ? PatientProfile.find({ $or: profileQueryOr }).lean()
       : [],
-    MedicalRecord.find({ appointmentId: { $in: apptIds }, doctorId: doctor.id })
+    MedicalRecord.find({ appointmentId: { $in: apptIds }, doctorId: doctor.id, isCommitted: { $ne: false } })
       .select('appointmentId patientIndex diagnosis icd10Code icd10Name followUpDate updatedAt')
       .lean(),
   ]);
@@ -353,7 +353,7 @@ const getPatientHistory = async (doctor, rawPatientKey) => {
     specialtyIds.length > 0
       ? Specialty.find({ id: { $in: specialtyIds } }).select('id name').lean()
       : [],
-    MedicalRecord.find({ appointmentId: { $in: apptIds }, doctorId: doctor.id }).lean(),
+    MedicalRecord.find({ appointmentId: { $in: apptIds }, doctorId: doctor.id, isCommitted: { $ne: false } }).lean(),
     Prescription.find({ appointmentId: { $in: apptIds }, isCommitted: { $ne: false } })
       .sort({ patientIndex: 1, version: -1, id: 1 })
       .lean(),

@@ -56,6 +56,7 @@ const getPrintData = async (actor, appointmentId, query = {}, req = null, opts =
     MedicalRecord.findOne({
       appointmentId: appointment.id,
       patientIndex: target.patientIndex,
+      isCommitted: { $ne: false },
     })
       .select(isPatientView ? '-internalNotes' : '')
       .lean(),

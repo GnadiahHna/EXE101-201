@@ -1345,6 +1345,11 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
       return { promise, resolve };
     };
 
+    const auditService = require('../src/services/audit.service');
+    const origRecordAudit = auditService.recordAudit.bind(auditService);
+    const origRxUpdateMany = Prescription.updateMany.bind(Prescription);
+    const origEmrCreate = MedicalRecord.create.bind(MedicalRecord);
+
     try {
       // 13a. Prescription update held >15s while lock expires and Request 2 wins v2
       const rxAppt = await Appointment.create({
@@ -1714,7 +1719,211 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
       const afterSub2 = await MedicalRecord.findOne({ appointmentId: emrAfterAppt.id, patientIndex: 0 }).lean();
       assert.equal(afterSub2.diagnosis, 'Chẩn đoán gốc trước hoàn tất');
       assert.equal(afterSub2.completedLocked, true);
+
+      // 13a-3 Subcase A: AuditLog fails after claimPrescriptionVersion(1 -> 2), BEFORE publish.
+      // Lock expires (>15s): Req B sees only v1 and gets 409 (version 2 claimed); Req A rolls back cleanly to v1 only.
+      const subAAppt = await Appointment.create({
+        id: 58636,
+        appointmentNo: 'OFF580036',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '10:35',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('POST', `/prescriptions/batch-create/${subAAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Vitamin C 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+      });
+
+      const auditPaused = createDeferred();
+      const auditResume = createDeferred();
+      let auditIntercepted = false;
+      auditService.recordAudit = async (payload) => {
+        if (
+          !auditIntercepted &&
+          payload?.action === AUDIT_ACTIONS.PRESCRIPTION_UPDATE &&
+          payload?.targetId === subAAppt.id
+        ) {
+          auditIntercepted = true;
+          auditPaused.resolve();
+          await auditResume.promise;
+          throw new Error('Simulated audit failure before publish');
+        }
+        return origRecordAudit(payload);
+      };
+
+      const subAReqAPromise = apiReq('PUT', `/prescriptions/update/${subAAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '5 ngày' }] },
+      });
+      await auditPaused.promise;
+      fakeClock.advanceByMs(16000);
+
+      const subAHistMid = await apiReq('GET', `/prescriptions/history/${subAAppt.id}`, { token: doctor1Token });
+      assert.deepEqual(subAHistMid.body.data.map((g) => g.version), [1]);
+      const subAReqB = await apiReq('PUT', `/prescriptions/update/${subAAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Ibuprofen 400mg', dosage: '400 mg', duration: '4 ngày' }] },
+      });
+      assert.equal(subAReqB.status, 409, JSON.stringify(subAReqB.body));
+
+      auditResume.resolve();
+      const subAReqARes = await subAReqAPromise;
+      auditService.recordAudit = origRecordAudit;
+
+      assert.equal(subAReqARes.status, 500, JSON.stringify(subAReqARes.body));
+      const subARows = await Prescription.find({ appointmentId: subAAppt.id }).lean();
+      assert.equal(subARows.length, 1, JSON.stringify(subARows));
+      assert.equal(subARows[0].version, 1);
+      assert.equal(subARows[0].isLatest, true);
+      assert.equal(subARows[0].isCommitted, true);
+      const subAApptAfter = await Appointment.findOne({ id: subAAppt.id }).lean();
+      assert.equal(subAApptAfter.prescriptionVersions?.[0] ?? subAApptAfter.prescriptionVersions?.get?.('0'), 1);
+
+      // 13a-3 Subcase B: Req A promotes v2, pauses on supersede updateMany, lock expires (>15s),
+      // Req B reads v2 and commits v3 (200), then Req A's supersede throws -> reclaimClaimedVersion(2 -> 1) refuses,
+      // keeping history strictly [3, 2, 1] with only v3 marked isLatest:true.
+      const subBAppt = await Appointment.create({
+        id: 58637,
+        appointmentNo: 'OFF580037',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '10:55',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('POST', `/prescriptions/batch-create/${subBAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Vitamin C 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+      });
+
+      const supPaused = createDeferred();
+      const supResume = createDeferred();
+      let supFailedOnce = false;
+      Prescription.updateMany = async function (filter, update, options) {
+        if (
+          !supFailedOnce &&
+          filter?.appointmentId === subBAppt.id &&
+          update?.$set?.isLatest === false &&
+          filter?.id?.$in
+        ) {
+          supFailedOnce = true;
+          supPaused.resolve();
+          await supResume.promise;
+          throw new Error('Simulated supersede failure after promote');
+        }
+        return origRxUpdateMany(filter, update, options);
+      };
+
+      const subBReqAPromise = apiReq('PUT', `/prescriptions/update/${subBAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '5 ngày' }] },
+      });
+      await supPaused.promise;
+      fakeClock.advanceByMs(16000);
+
+      const subBReqB = await apiReq('PUT', `/prescriptions/update/${subBAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Ibuprofen 400mg', dosage: '400 mg', duration: '4 ngày' }] },
+      });
+      assert.equal(subBReqB.status, 200, JSON.stringify(subBReqB.body));
+      assert.equal(subBReqB.body.data[0].version, 3);
+
+      supResume.resolve();
+      const subBReqARes = await subBReqAPromise;
+      Prescription.updateMany = origRxUpdateMany;
+
+      assert.equal(subBReqARes.status, 500, JSON.stringify(subBReqARes.body));
+      const subBRows = await Prescription.find({ appointmentId: subBAppt.id }).sort({ version: -1 }).lean();
+      assert.deepEqual(subBRows.map((r) => r.version), [3, 2, 1], JSON.stringify(subBRows));
+      assert.deepEqual(subBRows.filter((r) => r.isLatest).map((r) => r.version), [3], JSON.stringify(subBRows));
+      assert.equal(subBRows.every((r) => r.isCommitted === true), true);
+      const subBHist = await apiReq('GET', `/prescriptions/history/${subBAppt.id}`, { token: doctor1Token });
+      assert.deepEqual(subBHist.body.data.map((g) => g.version), [3, 2, 1]);
+      assert.deepEqual(subBHist.body.data.filter((g) => g.isLatest).map((g) => g.version), [3]);
+
+      // 13c-3. Appointment has Rx and NO MedicalRecord: upsertRecord stages isCommitted:false and pauses,
+      // lock expires (>15s), completeAppointment completes & deletes staging, addAddendum creates committed record
+      // with completedLocked:true, then stale upsertRecord resumes -> 409 without leaking diagnosis or clobbering addendum.
+      const noEmrAppt = await Appointment.create({
+        id: 58638,
+        appointmentNo: 'OFF580038',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '11:15',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('POST', `/prescriptions/batch-create/${noEmrAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+      });
+
+      const createPaused = createDeferred();
+      const createResume = createDeferred();
+      let createPausedOnce = false;
+      MedicalRecord.create = async function (doc) {
+        const res = await origEmrCreate(doc);
+        if (!createPausedOnce && doc?.appointmentId === noEmrAppt.id) {
+          createPausedOnce = true;
+          assert.equal(res.isCommitted, false);
+          createPaused.resolve();
+          await createResume.promise;
+        }
+        return res;
+      };
+
+      const staleCreatePromise = apiReq('PUT', `/emr/appointments/${noEmrAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Chẩn đoán stale khi chưa có EMR' },
+      });
+      await createPaused.promise;
+
+      // Staging row must be invisible to EMR readers
+      const hiddenRead = await apiReq('GET', `/emr/appointments/${noEmrAppt.id}`, { token: doctor1Token });
+      assert.equal(hiddenRead.status, 200);
+      assert.equal(hiddenRead.body.data.length, 0);
+
+      fakeClock.advanceByMs(16000);
+      const noEmrComplete = await apiReq('PUT', `/appointments/complete/${noEmrAppt.id}`, { token: doctor1Token });
+      assert.equal(noEmrComplete.status, 200, JSON.stringify(noEmrComplete.body));
+
+      const addendumRes = await apiReq('POST', `/emr/appointments/${noEmrAppt.id}/addendum`, {
+        token: doctor1Token,
+        body: {
+          reason: 'Bổ sung sau hoàn tất',
+          content: 'Theo dõi thêm sau khi hoàn tất khám',
+        },
+      });
+      assert.equal(addendumRes.status, 201, JSON.stringify(addendumRes.body));
+
+      createResume.resolve();
+      const staleCreateRes = await staleCreatePromise;
+      MedicalRecord.create = origEmrCreate;
+
+      assert.equal(staleCreateRes.status, 409, JSON.stringify(staleCreateRes.body));
+      assert.equal(staleCreateRes.body?.error?.code, 'CONCURRENT_CLINICAL_UPDATE');
+      const finalNoEmr = await MedicalRecord.findOne({ appointmentId: noEmrAppt.id, patientIndex: 0 }).lean();
+      assert.ok(finalNoEmr);
+      assert.equal(finalNoEmr.diagnosis, null);
+      assert.equal(finalNoEmr.isCommitted, true);
+      assert.equal(finalNoEmr.completedLocked, true);
+      assert.equal(finalNoEmr.addenda.length, 1);
+      assert.equal(finalNoEmr.addenda[0].reason, 'Bổ sung sau hoàn tất');
     } finally {
+      auditService.recordAudit = origRecordAudit;
+      Prescription.updateMany = origRxUpdateMany;
+      MedicalRecord.create = origEmrCreate;
       setClock(origClock);
       if (prevTxFlag === undefined) delete process.env.ENABLE_MONGO_TRANSACTIONS;
       else process.env.ENABLE_MONGO_TRANSACTIONS = prevTxFlag;
