@@ -66,10 +66,20 @@ const SUBSCRIPT_MAP = Object.freeze({
 
 const normalizeClinicalSymbols = (input) =>
   String(input)
+    .replace(/㎍/g, 'mcg')
+    .replace(/㎎/g, 'mg')
+    .replace(/㎏/g, 'kg')
+    .replace(/㎖/g, 'ml')
+    .replace(/㎕/g, 'mcl')
+    .replace(/㎜/g, 'mm')
+    .replace(/㎝/g, 'cm')
+    .replace(/℃/g, ' C')
+    .replace(/℉/g, ' F')
     .replace(/[µμ]g/gi, 'mcg')
     .replace(/[µμ]l/gi, 'mcl')
     .replace(/[µμ]mol/gi, 'mcmol')
     .replace(/[µμ]/g, 'u')
+    .replace(/(\d)?⅟/g, (_, prevDigit) => (prevDigit ? `${prevDigit} 1/` : '1/'))
     .replace(/(\d)?([¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞↉])/g, (_, prevDigit, frac) =>
       prevDigit ? `${prevDigit} ${VULGAR_FRACTIONS[frac]}` : VULGAR_FRACTIONS[frac],
     )
@@ -83,9 +93,14 @@ const normalizeClinicalSymbols = (input) =>
     .replace(/≥/g, '>=')
     .replace(/≠/g, '!=')
     .replace(/≈/g, '~')
+    .replace(/−/g, '-')
     .replace(/[–—]/g, '-')
     .replace(/°C/g, ' C')
     .replace(/°/g, ' do ')
+    .replace(/‰/g, ' o/oo')
+    .replace(/…/g, '...')
+    .replace(/[·•]/g, '-')
+    .replace(/[\u00A0\u2000-\u200B\u202F\uFEFF]/g, ' ')
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"');
 
@@ -96,7 +111,7 @@ const foldVietnamese = (input) => {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
     .replace(/Đ/g, 'D')
-    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/[^\x20-\x7E]/g, '?')
     .replace(/\s+/g, ' ')
     .trim();
 };
@@ -145,7 +160,7 @@ const wrapText = (rawText, maxChars) => {
 };
 
 const formatDateVi = (isoOrDate) => {
-  if (!isoOrDate) return '—';
+  if (!isoOrDate) return '-';
   const raw = String(isoOrDate);
   if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
     const [y, m, d] = raw.slice(0, 10).split('-');

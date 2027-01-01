@@ -121,6 +121,11 @@ const prescriptionSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    isCommitted: {
+      type: Boolean,
+      default: true,
+      index: true,
+    },
     lineIndex: {
       type: Number,
       default: null,
@@ -136,7 +141,7 @@ prescriptionSchema.index({ appointmentId: 1, isLatest: 1, patientIndex: 1 });
 prescriptionSchema.index({ patientProfileId: 1, createdAt: -1 });
 prescriptionSchema.index(
   { appointmentId: 1, patientIndex: 1, version: 1, lineIndex: 1 },
-  { unique: true, partialFilterExpression: { lineIndex: { $type: 'number' } } },
+  { unique: true, partialFilterExpression: { isCommitted: true, lineIndex: { $type: 'number' } } },
 );
 
 prescriptionSchema.plugin(baseSchemaPlugin, {

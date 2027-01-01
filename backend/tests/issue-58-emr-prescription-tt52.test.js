@@ -625,7 +625,7 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
     assert.equal((await apiReq('GET', '/doctor/patients', { token: receptionistToken })).status, 403);
   });
 
-  it('6. PDF preserves clinical Unicode symbols (50 mcg, 1/2 vien, 1 1/2 vien, 1/10 vien, 10^6 IU, SpO2) and wrapText keeps all 93 chars without truncation', () => {
+  it('6. PDF preserves clinical Unicode symbols (50 mcg, 1/2 vien, 1 1/2 vien, 1/10 vien, 10^6 IU, SpO2, ⅟₂) and wrapText keeps all 93 chars without truncation', () => {
     const { buildPrescriptionPdfBuffer } = require('../src/utils/prescriptionPdf');
     const longWord = 'A'.repeat(93);
     const pdfBuf = buildPrescriptionPdfBuffer({
@@ -650,6 +650,12 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
           dosage: '1½ viên',
           duration: '14 ngày',
         },
+        {
+          medicineName: 'Alpha Chymo',
+          dose: '⅟₂ viên',
+          frequency: '1⅟₂ viên sáng',
+          duration: '7 ngày',
+        },
       ],
     });
     const pdfText = pdfBuf.toString('latin1');
@@ -659,6 +665,9 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
     assert.ok(pdfText.includes('1/10 vien'), 'expected ⅒ viên to normalize to 1/10 vien');
     assert.ok(pdfText.includes('10^6 IU'), 'expected 10⁶ IU to normalize to 10^6 IU');
     assert.ok(pdfText.includes('SpO2'), 'expected SpO₂ to normalize to SpO2');
+    assert.ok(pdfText.includes('Lieu moi lan: 1/2 vien'), 'expected ⅟₂ viên to normalize to 1/2 vien (not 2 vien)');
+    assert.ok(!pdfText.includes('Lieu moi lan: 2 vien'), 'must never drop ⅟ leaving 2 vien');
+    assert.ok(pdfText.includes('Tan suat: 1 1/2 vien sang'), 'expected 1⅟₂ viên to normalize to 1 1/2 vien');
 
     // Reconstruct every emitted PDF text string literal `(…) Tj` and verify all 93 As survived
     const tjLiterals = [...pdfText.matchAll(/\(([^()]*)\) Tj/g)].map((m) => m[1]);
@@ -722,6 +731,34 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
     });
     assert.equal(spoofed.status, 400, JSON.stringify(spoofed.body));
     assert.equal(spoofed.body?.error?.code, 'PATIENT_TARGET_MISMATCH');
+
+    // Legacy multi-patient appointment WITHOUT unattributedAllergies where top-level and patients[1] share Penicillin:
+    // fail-safe must STILL warn patientIndex=0 instead of subtracting patients[1]'s allergy
+    const legacyOverlap = await Appointment.create({
+      id: 58619,
+      appointmentNo: 'OFF580019',
+      patientId: patient1.id,
+      doctorId: doctor1.id,
+      specialtyId: specialty.id,
+      shiftId: shift.id,
+      appointmentDate: shift.date,
+      appointmentTime: '09:45',
+      status: APPOINTMENT_STATUSES.IN_PROGRESS,
+      intake: { symptoms: 'Sốt', allergies: ['Penicillin'] },
+      patients: [
+        { id: null, fullName: 'Legacy A', gender: 'Male', dob: '1990-01-01', relationship: 'SELF', intake: { allergies: [] } },
+        { id: null, fullName: 'Legacy B', gender: 'Female', dob: '1992-02-02', relationship: 'SPOUSE', intake: { allergies: ['Penicillin'] } },
+      ],
+    });
+    const legacyBlocked = await apiReq('POST', `/prescriptions/batch-create/${legacyOverlap.id}`, {
+      token: doctor1Token,
+      body: {
+        patientIndex: 0,
+        prescriptions: [{ medicineName: 'Amoxicillin 500mg', dosage: '500 mg', duration: '5 ngày' }],
+      },
+    });
+    assert.equal(legacyBlocked.status, 409, JSON.stringify(legacyBlocked.body));
+    assert.equal(legacyBlocked.body?.error?.code, 'ALLERGY_WARNING');
   });
 
   it('8. Non-transaction partial insertMany failure rolls back partial v2 rows and concurrent updates yield 1 winner + 1 409', async () => {
@@ -1493,6 +1530,190 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
       const finalEmr = await MedicalRecord.findOne({ appointmentId: emrAppt.id, patientIndex: 0 }).lean();
       assert.equal(finalEmr.diagnosis, 'Chẩn đoán gốc trước hoàn tất');
       assert.equal(finalEmr.completedLocked, true);
+
+      // 13a-2. Two-phase staging: Req A inserts staging v2 and pauses AFTER insertMany,
+      // lock expires (>15s), Req B sees ONLY v1 and commits v2 cleanly, Req A fails 409 and cleans staging only
+      const stageAppt = await Appointment.create({
+        id: 58633,
+        appointmentNo: 'OFF580033',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '09:35',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('POST', `/prescriptions/batch-create/${stageAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Vitamin C 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+      });
+
+      const stagePaused = createDeferred();
+      const stageResume = createDeferred();
+      const origInsertMany = Prescription.insertMany.bind(Prescription);
+      let stagePausedOnce = false;
+      Prescription.insertMany = async (docs, opts) => {
+        const res = await origInsertMany(docs, opts);
+        if (!stagePausedOnce && Array.isArray(docs) && docs[0]?.appointmentId === stageAppt.id && docs[0]?.version === 2) {
+          stagePausedOnce = true;
+          stagePaused.resolve();
+          await stageResume.promise;
+        }
+        return res;
+      };
+
+      const stageReqAPromise = apiReq('PUT', `/prescriptions/update/${stageAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '5 ngày' }] },
+      });
+      await stagePaused.promise;
+      fakeClock.advanceByMs(16000);
+
+      const stageReqBRes = await apiReq('PUT', `/prescriptions/update/${stageAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Ibuprofen 400mg', dosage: '400 mg', duration: '4 ngày' }] },
+      });
+      assert.equal(stageReqBRes.status, 200, JSON.stringify(stageReqBRes.body));
+      assert.equal(stageReqBRes.body.data[0].version, 2);
+
+      stageResume.resolve();
+      const stageReqARes = await stageReqAPromise;
+      Prescription.insertMany = origInsertMany;
+
+      assert.equal(stageReqARes.status, 409, JSON.stringify(stageReqARes.body));
+      assert.equal(stageReqARes.body?.error?.code, 'CONCURRENT_PRESCRIPTION_UPDATE');
+      const stageAllRows = await Prescription.find({ appointmentId: stageAppt.id }).sort({ version: 1 }).lean();
+      assert.equal(stageAllRows.length, 2, JSON.stringify(stageAllRows));
+      assert.equal(stageAllRows[0].version, 1);
+      assert.equal(stageAllRows[0].isLatest, false);
+      assert.equal(stageAllRows[0].isCommitted, true);
+      assert.equal(stageAllRows[1].version, 2);
+      assert.equal(stageAllRows[1].isLatest, true);
+      assert.equal(stageAllRows[1].isCommitted, true);
+      assert.equal(stageAllRows[1].medicineName, 'Ibuprofen 400mg');
+      const stageHistory = await apiReq('GET', `/prescriptions/history/${stageAppt.id}`, { token: doctor1Token });
+      assert.deepEqual(stageHistory.body.data.map((g) => g.version), [2, 1]);
+
+      // 13c-2. EMR paused AFTER findOneAndUpdate writes stale diagnosis (right before post-write fence check):
+      // lock expires (>15s), completeAppointment locks EMR + transitions COMPLETED, then rollback MUST restore original diagnosis
+      const emrPostAppt = await Appointment.create({
+        id: 58634,
+        appointmentNo: 'OFF580034',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '09:55',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('POST', `/prescriptions/batch-create/${emrPostAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+      });
+      await apiReq('PUT', `/emr/appointments/${emrPostAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Chẩn đoán gốc trước hoàn tất' },
+      });
+
+      // Subcase 1: pause right BEFORE MedicalRecord.findOneAndUpdate (after assertLockHeld + status check passed)
+      const beforeUpdatePaused = createDeferred();
+      const beforeUpdateResume = createDeferred();
+      const origEmrFindOneAndUpdate = MedicalRecord.findOneAndUpdate.bind(MedicalRecord);
+      let beforePausedOnce = false;
+      MedicalRecord.findOneAndUpdate = function (...args) {
+        const filter = args[0] || {};
+        if (!beforePausedOnce && filter.appointmentId === emrPostAppt.id) {
+          beforePausedOnce = true;
+          return {
+            lean: async () => {
+              beforeUpdatePaused.resolve();
+              await beforeUpdateResume.promise;
+              return origEmrFindOneAndUpdate(...args).lean();
+            },
+          };
+        }
+        return origEmrFindOneAndUpdate(...args);
+      };
+
+      const preWritePromise = apiReq('PUT', `/emr/appointments/${emrPostAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Ghi đè trước update' },
+      });
+      await beforeUpdatePaused.promise;
+      fakeClock.advanceByMs(16000);
+      const completeRes1 = await apiReq('PUT', `/appointments/complete/${emrPostAppt.id}`, { token: doctor1Token });
+      assert.equal(completeRes1.status, 200, JSON.stringify(completeRes1.body));
+      beforeUpdateResume.resolve();
+      const preWriteRes = await preWritePromise;
+      MedicalRecord.findOneAndUpdate = origEmrFindOneAndUpdate;
+      assert.equal(preWriteRes.status, 409, JSON.stringify(preWriteRes.body));
+      const afterSub1 = await MedicalRecord.findOne({ appointmentId: emrPostAppt.id, patientIndex: 0 }).lean();
+      assert.equal(afterSub1.diagnosis, 'Chẩn đoán gốc trước hoàn tất');
+      assert.equal(afterSub1.completedLocked, true);
+
+      // Subcase 2: pause right AFTER MedicalRecord.findOneAndUpdate actually commits stale write,
+      // then completeAppointment sets completedLocked=true & COMPLETED -> rollbackEmrFenceWrite must STILL restore original diagnosis!
+      const emrAfterAppt = await Appointment.create({
+        id: 58635,
+        appointmentNo: 'OFF580035',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '10:15',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('POST', `/prescriptions/batch-create/${emrAfterAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+      });
+      await apiReq('PUT', `/emr/appointments/${emrAfterAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Chẩn đoán gốc trước hoàn tất' },
+      });
+
+      const afterUpdatePaused = createDeferred();
+      const afterUpdateResume = createDeferred();
+      let afterPausedOnce = false;
+      MedicalRecord.findOneAndUpdate = function (...args) {
+        const filter = args[0] || {};
+        if (!afterPausedOnce && filter.appointmentId === emrAfterAppt.id) {
+          afterPausedOnce = true;
+          const q = origEmrFindOneAndUpdate(...args);
+          const origLean = q.lean.bind(q);
+          q.lean = async () => {
+            const res = await origLean();
+            afterUpdatePaused.resolve();
+            await afterUpdateResume.promise;
+            return res;
+          };
+          return q;
+        }
+        return origEmrFindOneAndUpdate(...args);
+      };
+
+      const afterWritePromise = apiReq('PUT', `/emr/appointments/${emrAfterAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Ghi đè sau update' },
+      });
+      await afterUpdatePaused.promise;
+      fakeClock.advanceByMs(16000);
+      const completeRes2 = await apiReq('PUT', `/appointments/complete/${emrAfterAppt.id}`, { token: doctor1Token });
+      assert.equal(completeRes2.status, 200, JSON.stringify(completeRes2.body));
+      afterUpdateResume.resolve();
+      const afterWriteRes = await afterWritePromise;
+      MedicalRecord.findOneAndUpdate = origEmrFindOneAndUpdate;
+      assert.equal(afterWriteRes.status, 409, JSON.stringify(afterWriteRes.body));
+      assert.equal(afterWriteRes.body?.error?.code, 'CONCURRENT_CLINICAL_UPDATE');
+      const afterSub2 = await MedicalRecord.findOne({ appointmentId: emrAfterAppt.id, patientIndex: 0 }).lean();
+      assert.equal(afterSub2.diagnosis, 'Chẩn đoán gốc trước hoàn tất');
+      assert.equal(afterSub2.completedLocked, true);
     } finally {
       setClock(origClock);
       if (prevTxFlag === undefined) delete process.env.ENABLE_MONGO_TRANSACTIONS;

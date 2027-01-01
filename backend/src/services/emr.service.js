@@ -437,9 +437,12 @@ const rollbackEmrFenceWrite = async (appointmentId, patientIndex, { created, bef
     delete restore.createdAt;
     delete restore.updatedAt;
     delete restore.__v;
+    delete restore.completedLocked;
     restore.writeFenceToken = beforeSnapshot.writeFenceToken ?? null;
+    // Match writeFenceToken even if completeAppointment already flipped completedLocked=true,
+    // restoring original clinical content while preserving completedLocked=true.
     await MedicalRecord.updateOne(
-      { appointmentId, patientIndex, writeFenceToken: lockToken, completedLocked: { $ne: true } },
+      { appointmentId, patientIndex, writeFenceToken: lockToken },
       { $set: restore },
     ).catch(() => {});
   }

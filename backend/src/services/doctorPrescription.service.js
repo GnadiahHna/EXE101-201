@@ -313,26 +313,7 @@ const evaluateAppointmentSafety = async (appointment, items, scopeOpts = {}) => 
         .filter(Boolean);
     }
 
-    const allAttributedAllergyKeys = new Set();
-    const allAttributedHistoryKeys = new Set();
-    const allAttributedMedKeys = new Set();
-    for (const patient of patients) {
-      const pid = Number(patient?.id);
-      const prof = Number.isSafeInteger(pid) ? profileById.get(pid) : null;
-      for (const a of dedupeStrings(patient?.intake?.allergies, patient?.allergies, prof?.allergies)) {
-        allAttributedAllergyKeys.add(a.toLowerCase());
-      }
-      for (const h of dedupeStrings(patient?.intake?.medicalHistory, patient?.medicalHistory, prof?.medicalHistory)) {
-        allAttributedHistoryKeys.add(h.toLowerCase());
-      }
-      if (patient?.intake?.currentMedications) {
-        for (const m of String(patient.intake.currentMedications).split(';')) {
-          const cleaned = m.trim().toLowerCase();
-          if (cleaned) allAttributedMedKeys.add(cleaned);
-        }
-      }
-    }
-
+    const checkedAllergyKeys = new Set();
     for (const idx of indicesToCheck) {
       const patient = patients[idx];
       const pid = Number(patient?.id);
@@ -345,6 +326,7 @@ const evaluateAppointmentSafety = async (appointment, items, scopeOpts = {}) => 
       );
 
       if (perPatientAllergies.length === 0) continue;
+      for (const a of perPatientAllergies) checkedAllergyKeys.add(a.toLowerCase());
       const patientName = String(patient?.fullName || '').trim() || `Bệnh nhân #${idx + 1}`;
       const patientWarnings = checkAllergiesForMedicines(items, perPatientAllergies);
       for (const w of patientWarnings) {
@@ -358,15 +340,17 @@ const evaluateAppointmentSafety = async (appointment, items, scopeOpts = {}) => 
       }
     }
 
-    // Always evaluate unattributed appointment-level allergies even when patientIndex is supplied
-    // (preserves isolation of allergies explicitly attributed to another patient j !== idx).
-    // Prefer explicit provenance saved at booking time; fall back to set difference for legacy docs.
+    // Always evaluate unattributed appointment-level allergies even when patientIndex is supplied.
+    // For new bookings with explicit provenance, check unattributedAllergies directly (even if the
+    // same string also appears on another patient). For legacy docs without provenance, fail safe by
+    // checking appointment.intake.allergies without subtracting other patients' allergies.
     if (patients.length > 1) {
-      const extraTopAllergies = Array.isArray(appointment.intake?.unattributedAllergies)
+      const rawTopAllergies = Array.isArray(appointment.intake?.unattributedAllergies)
         ? dedupeStrings(appointment.intake.unattributedAllergies)
-        : dedupeStrings(appointment.intake?.allergies).filter(
-          (allergy) => !allAttributedAllergyKeys.has(allergy.toLowerCase()),
-        );
+        : dedupeStrings(appointment.intake?.allergies);
+      const extraTopAllergies = rawTopAllergies.filter(
+        (allergy) => !checkedAllergyKeys.has(allergy.toLowerCase()),
+      );
       if (extraTopAllergies.length > 0) {
         const extraWarnings = checkAllergiesForMedicines(items, extraTopAllergies);
         for (const w of extraWarnings) {
@@ -386,9 +370,7 @@ const evaluateAppointmentSafety = async (appointment, items, scopeOpts = {}) => 
         ? (
           Array.isArray(appointment.intake?.unattributedMedicalHistory)
             ? dedupeStrings(appointment.intake.unattributedMedicalHistory)
-            : dedupeStrings(appointment.intake?.medicalHistory).filter(
-              (entry) => !allAttributedHistoryKeys.has(entry.toLowerCase()),
-            )
+            : dedupeStrings(appointment.intake?.medicalHistory)
         )
         : dedupeStrings(appointment.intake?.medicalHistory);
     medicalHistory = dedupeStrings(
@@ -416,7 +398,7 @@ const evaluateAppointmentSafety = async (appointment, items, scopeOpts = {}) => 
                   .filter(Boolean)
                 : []
             )
-            : topMedParts.filter((m) => !allAttributedMedKeys.has(m.toLowerCase()))
+            : topMedParts
         )
         : topMedParts;
     currentMedications = dedupeStrings(
@@ -743,7 +725,7 @@ const cleanupAuditLogs = async (auditIds) => {
 
 const getByAppointment = async (user, appointmentId, query = {}) => {
   const appointment = await getAppointment(user, appointmentId);
-  const filter = { appointmentId: appointment.id };
+  const filter = { appointmentId: appointment.id, isCommitted: { $ne: false } };
 
   if (isPresent(query.patientIndex) || isPresent(query.patientProfileId)) {
     const target = resolveTargetPatient(appointment, query);
@@ -770,7 +752,7 @@ const getByAppointment = async (user, appointmentId, query = {}) => {
 
 const getHistoryByAppointment = async (user, appointmentId, query = {}) => {
   const appointment = await getAppointment(user, appointmentId);
-  const filter = { appointmentId: appointment.id };
+  const filter = { appointmentId: appointment.id, isCommitted: { $ne: false } };
   if (isPresent(query.patientIndex) || isPresent(query.patientProfileId)) {
     const target = resolveTargetPatient(appointment, query);
     Object.assign(filter, buildPatientScopeFilter(appointment.id, target.patientIndex));
@@ -946,9 +928,10 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
   const scopeFilter = {
     ...buildPatientScopeFilter(initialAppt.id, initialTarget.patientIndex),
     isLatest: { $ne: false },
+    isCommitted: { $ne: false },
   };
 
-  return withPrescriptionWriteLock(initialAppt.id, initialTarget.patientIndex, async ({ isLockHeld, assertLockHeld }) => {
+  return withPrescriptionWriteLock(initialAppt.id, initialTarget.patientIndex, async ({ assertLockHeld }) => {
     // Re-fetch appointment status inside lock to guard against concurrent completion
     const appointment = await getAppointment(doctor, initialAppt.id, 'IN_PROGRESS');
     const target = resolveTargetPatient(appointment, options);
@@ -982,7 +965,6 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
           throw new ApiError(409, 'A prescription already exists for this patient; use the update endpoint');
         }
 
-        await assertLockHeld();
         const expectedPrevVersion = 0;
         const nextVersion = 1;
         let claimedVersion = false;
@@ -997,17 +979,23 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
           patientProfileId: target.patientProfileId,
           patientName: target.patientName,
           version: nextVersion,
-          isLatest: true,
+          isLatest: false,
+          isCommitted: false,
           supersededAt: null,
           isAmendment: false,
           amendmentReason: null,
           prescribedBy: doctor.id,
         }));
         const batchObjectIds = docs.map((d) => d._id);
+        const updateOpts = session ? { session } : undefined;
         const insertOpts = session ? { ordered: true, session } : { ordered: true };
         const createdAuditIds = [];
 
         try {
+          // Stage rows invisibly first (isCommitted: false, isLatest: false), then fence & commit.
+          const created = await Prescription.insertMany(docs, insertOpts);
+
+          await assertLockHeld();
           await claimPrescriptionVersion({
             appointmentId: appointment.id,
             patientIndex: target.patientIndex,
@@ -1018,20 +1006,11 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
           });
           claimedVersion = true;
 
-          const created = await Prescription.insertMany(docs, insertOpts);
-
-          if (!session) {
-            const fenceOk =
-              (await isLockHeld()) &&
-              Boolean(await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' }));
-            if (!fenceOk) {
-              throw new ApiError(
-                409,
-                'Khóa cập nhật đơn thuốc hết hạn hoặc lịch hẹn đã hoàn tất trong lúc lưu.',
-                'CONCURRENT_PRESCRIPTION_UPDATE',
-              );
-            }
-          }
+          await Prescription.updateMany(
+            { appointmentId: appointment.id, writeBatchId },
+            { $set: { isCommitted: true, isLatest: true } },
+            updateOpts,
+          );
 
           const createAudit = await auditPrescriptionWrite({
             doctor,
@@ -1060,7 +1039,13 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
           });
           if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
 
-          return serialize(created);
+          return serialize(
+            created.map((d) => ({
+              ...(d.toObject ? d.toObject() : d),
+              isCommitted: true,
+              isLatest: true,
+            })),
+          );
         } catch (err) {
           if (!session) {
             await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
@@ -1105,9 +1090,9 @@ const create = async (doctor, appointmentId, input, options = {}) => {
 
 /**
  * Immutable versioned update (IN_PROGRESS only).
- * Supersedes previous version rows (isLatest: false, supersededAt: now) ONLY after atomically
- * claiming (status=IN_PROGRESS, expectedPrevVersion -> nextVersion) and inserting the new batch
- * with a unique partial index on (appointmentId, patientIndex, version, lineIndex).
+ * Stages new rows invisibly (isCommitted: false, isLatest: false), then acquires Appointment CAS
+ * fencing (status=IN_PROGRESS, expectedPrevVersion -> nextVersion) before promoting the batch to
+ * committed/latest and superseding the previous version.
  */
 const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
   const items = validateItems(input);
@@ -1116,9 +1101,10 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
   const scopeFilter = {
     ...buildPatientScopeFilter(initialAppt.id, initialTarget.patientIndex),
     isLatest: { $ne: false },
+    isCommitted: { $ne: false },
   };
 
-  return withPrescriptionWriteLock(initialAppt.id, initialTarget.patientIndex, async ({ isLockHeld, assertLockHeld }) => {
+  return withPrescriptionWriteLock(initialAppt.id, initialTarget.patientIndex, async ({ assertLockHeld }) => {
     const appointment = await getAppointment(doctor, initialAppt.id, 'IN_PROGRESS');
     const target = resolveTargetPatient(appointment, options);
 
@@ -1160,7 +1146,8 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
         patientProfileId: target.patientProfileId,
         patientName: target.patientName,
         version: nextVersion,
-        isLatest: true,
+        isLatest: false,
+        isCommitted: false,
         supersededAt: null,
         isAmendment: false,
         amendmentReason: null,
@@ -1172,6 +1159,9 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
       let supersededExisting = false;
 
       try {
+        // Stage rows invisibly first so a concurrent lock-stealer NEVER sees uncommitted v(N+1)
+        const created = await Prescription.insertMany(newDocs, insertOpts);
+
         await assertLockHeld();
         await claimPrescriptionVersion({
           appointmentId: appointment.id,
@@ -1183,21 +1173,12 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
         });
         claimedVersion = true;
 
-        // Insert new batch BEFORE superseding existing rows so a failed insert or expired lock never hides v1
-        const created = await Prescription.insertMany(newDocs, insertOpts);
-
-        if (!session) {
-          const fenceOk =
-            (await isLockHeld()) &&
-            Boolean(await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' }));
-          if (!fenceOk) {
-            throw new ApiError(
-              409,
-              'Khóa cập nhật đơn thuốc hết hạn hoặc lịch hẹn đã hoàn tất trong lúc lưu.',
-              'CONCURRENT_PRESCRIPTION_UPDATE',
-            );
-          }
-        }
+        // Promote batch (enforced by unique partial index on committed lineIndex) then supersede prior version
+        await Prescription.updateMany(
+          { appointmentId: appointment.id, writeBatchId },
+          { $set: { isCommitted: true, isLatest: true } },
+          updateOpts,
+        );
 
         await Prescription.updateMany(
           { appointmentId: appointment.id, id: { $in: existingIds } },
@@ -1233,7 +1214,13 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
         });
         if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
 
-        return serialize(created);
+        return serialize(
+          created.map((d) => ({
+            ...(d.toObject ? d.toObject() : d),
+            isCommitted: true,
+            isLatest: true,
+          })),
+        );
       } catch (err) {
         if (!session) {
           await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
@@ -1275,9 +1262,8 @@ const update = async (doctor, appointmentId, input, options = {}) => {
 
 /**
  * Post-completion immutable prescription amendment (COMPLETED appointments only).
- * Requires amendmentReason (5..500 chars), preserves all prior versions, runs full safety checks,
- * serializes writes via JobLock + Appointment CAS fencing + unique partial lineIndex index,
- * and records PRESCRIPTION_AMEND (+ PRESCRIPTION_ALLERGY_OVERRIDE if overridden).
+ * Requires amendmentReason (5..500 chars), stages rows invisibly (isCommitted: false, isLatest: false),
+ * then acquires Appointment CAS fencing before promoting & superseding prior versions.
  */
 const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
   const items = validateItems(input);
@@ -1299,9 +1285,10 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
   const scopeFilter = {
     ...buildPatientScopeFilter(initialAppt.id, initialTarget.patientIndex),
     isLatest: { $ne: false },
+    isCommitted: { $ne: false },
   };
 
-  return withPrescriptionWriteLock(initialAppt.id, initialTarget.patientIndex, async ({ isLockHeld, assertLockHeld }) => {
+  return withPrescriptionWriteLock(initialAppt.id, initialTarget.patientIndex, async ({ assertLockHeld }) => {
     const appointment = await getAppointment(doctor, initialAppt.id, 'COMPLETED');
     const target = resolveTargetPatient(appointment, options);
 
@@ -1335,7 +1322,8 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
         patientProfileId: target.patientProfileId,
         patientName: target.patientName,
         version: nextVersion,
-        isLatest: true,
+        isLatest: false,
+        isCommitted: false,
         supersededAt: null,
         isAmendment: true,
         amendmentReason,
@@ -1347,6 +1335,8 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
       let supersededExisting = false;
 
       try {
+        const created = await Prescription.insertMany(newDocs, insertOpts);
+
         await assertLockHeld();
         await claimPrescriptionVersion({
           appointmentId: appointment.id,
@@ -1358,20 +1348,11 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
         });
         claimedVersion = true;
 
-        const created = await Prescription.insertMany(newDocs, insertOpts);
-
-        if (!session) {
-          const fenceOk =
-            (await isLockHeld()) &&
-            Boolean(await Appointment.exists({ id: appointment.id, status: 'COMPLETED' }));
-          if (!fenceOk) {
-            throw new ApiError(
-              409,
-              'Khóa cập nhật đơn thuốc hết hạn trong lúc bổ sung đơn.',
-              'CONCURRENT_PRESCRIPTION_UPDATE',
-            );
-          }
-        }
+        await Prescription.updateMany(
+          { appointmentId: appointment.id, writeBatchId },
+          { $set: { isCommitted: true, isLatest: true } },
+          updateOpts,
+        );
 
         if (existingIds.length > 0) {
           await Prescription.updateMany(
@@ -1410,7 +1391,13 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
         });
         if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
 
-        return serialize(created);
+        return serialize(
+          created.map((d) => ({
+            ...(d.toObject ? d.toObject() : d),
+            isCommitted: true,
+            isLatest: true,
+          })),
+        );
       } catch (err) {
         if (!session) {
           await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);

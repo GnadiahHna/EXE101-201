@@ -59,7 +59,7 @@ class PatientPrescriptionService {
     }
 
     const hasPatientFilter = isPresent(query?.patientIndex) || isPresent(query?.patientProfileId);
-    const prescriptionFilter = { appointmentId: appointment.id };
+    const prescriptionFilter = { appointmentId: appointment.id, isCommitted: { $ne: false } };
     if (hasPatientFilter) {
       const target = resolveTargetPatient(appointment, query);
       Object.assign(prescriptionFilter, buildPatientScopeFilter(appointment.id, target.patientIndex));

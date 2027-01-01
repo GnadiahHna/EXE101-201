@@ -354,7 +354,7 @@ const getPatientHistory = async (doctor, rawPatientKey) => {
       ? Specialty.find({ id: { $in: specialtyIds } }).select('id name').lean()
       : [],
     MedicalRecord.find({ appointmentId: { $in: apptIds }, doctorId: doctor.id }).lean(),
-    Prescription.find({ appointmentId: { $in: apptIds } })
+    Prescription.find({ appointmentId: { $in: apptIds }, isCommitted: { $ne: false } })
       .sort({ patientIndex: 1, version: -1, id: 1 })
       .lean(),
   ]);

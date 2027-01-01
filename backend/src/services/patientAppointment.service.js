@@ -1021,7 +1021,7 @@ async function getPatientAppointmentDetail(user, appointmentId) {
   const [doctor, specialty, rawPrescriptions, shift] = await Promise.all([
     User.findOne({ id: appointment.doctorId }).select('id fullName degree practiceLicenseNo').lean(),
     Specialty.findOne({ id: appointment.specialtyId }).select('id name').lean(),
-    Prescription.find({ appointmentId: appointment.id, isLatest: { $ne: false } })
+    Prescription.find({ appointmentId: appointment.id, isLatest: { $ne: false }, isCommitted: { $ne: false } })
       .sort({ patientIndex: 1, version: -1, id: 1 })
       .lean(),
     appointment.shiftId

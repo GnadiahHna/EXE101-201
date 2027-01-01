@@ -21,7 +21,10 @@ const getPrintData = async (actor, appointmentId, query = {}, req = null, opts =
     patientProfileId: query.patientProfileId,
   });
 
-  const patientScope = buildPatientScopeFilter(appointment.id, target.patientIndex);
+  const patientScope = {
+    ...buildPatientScopeFilter(appointment.id, target.patientIndex),
+    isCommitted: { $ne: false },
+  };
   const allRows = await Prescription.find(patientScope)
     .sort({ version: -1, id: 1 })
     .lean();
@@ -154,7 +157,7 @@ const getPrintData = async (actor, appointmentId, query = {}, req = null, opts =
 
 const getHistory = async (actor, appointmentId, query = {}, req = null) => {
   const { appointment, isPatientView } = await getAccessibleAppointment(actor, appointmentId);
-  const filter = { appointmentId: appointment.id };
+  const filter = { appointmentId: appointment.id, isCommitted: { $ne: false } };
   if (isPresent(query.patientIndex) || isPresent(query.patientProfileId)) {
     const target = resolveTargetPatient(appointment, query);
     Object.assign(filter, buildPatientScopeFilter(appointment.id, target.patientIndex));

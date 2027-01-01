@@ -156,7 +156,7 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
     }
 
     const [hasPrescription, hasClinicalRecord] = await Promise.all([
-      Prescription.exists({ appointmentId: id, isLatest: { $ne: false } }),
+      Prescription.exists({ appointmentId: id, isLatest: { $ne: false }, isCommitted: { $ne: false } }),
       MedicalRecord.exists({
         appointmentId: id,
         $or: [
@@ -175,6 +175,13 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
 
     await assertLockHeld();
 
+    // Lock EMR BEFORE transition(COMPLETED) so a concurrent stale upsertRecord cannot sneak
+    // between transition() and updateMany() and overwrite a completed record.
+    await MedicalRecord.updateMany(
+      { appointmentId: id, completedLocked: { $ne: true } },
+      { $set: { completedLocked: true } },
+    );
+
     const nowIso = clock.toISOString();
     const actor = {
       userId: doctor.id,
@@ -183,19 +190,33 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
       email: doctor.email,
     };
 
-    const { appointment } = await appointmentStateService.transition({
-      appointmentId: id,
-      fromStatus: 'IN_PROGRESS',
-      toStatus: 'COMPLETED',
-      actor,
-      extraFields: {
-        actualEndTime: nowIso,
-      },
-    });
+    let transitionRes;
+    try {
+      transitionRes = await appointmentStateService.transition({
+        appointmentId: id,
+        fromStatus: 'IN_PROGRESS',
+        toStatus: 'COMPLETED',
+        actor,
+        extraFields: {
+          actualEndTime: nowIso,
+        },
+      });
+    } catch (transitionErr) {
+      const checkAppt = await Appointment.findOne({ id }).select('status').lean();
+      if (checkAppt && checkAppt.status !== 'COMPLETED') {
+        await MedicalRecord.updateMany(
+          { appointmentId: id, completedLocked: true },
+          { $set: { completedLocked: false } },
+        ).catch(() => {});
+      }
+      throw transitionErr;
+    }
 
-    // Fence existing EMR records so stale in-flight upsertRecord writes cannot overwrite after COMPLETED
+    const { appointment } = transitionRes;
+
+    // Belt-and-suspenders lock after transition
     await MedicalRecord.updateMany(
-      { appointmentId: id },
+      { appointmentId: id, completedLocked: { $ne: true } },
       { $set: { completedLocked: true } },
     );
 
