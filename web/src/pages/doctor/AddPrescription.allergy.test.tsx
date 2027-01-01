@@ -18,6 +18,33 @@ vi.mock('../../api/prescription', () => ({
   getPrescriptionsByAppointment: (...args: unknown[]) => getPrescriptionsByAppointmentMock(...args),
 }));
 
+vi.mock('../../api/prescriptionSafety', () => ({
+  checkPrescriptionSafety: vi.fn().mockResolvedValue({
+    ok: true,
+    data: {
+      allergyWarnings: [],
+      interactionWarnings: [],
+      contraindicationWarnings: [],
+      doseWarnings: [],
+      unlistedDrugs: [],
+      catalogMatches: [],
+      blockingWarnings: [],
+      summary: {
+        totalMedicines: 0,
+        catalogMatchedCount: 0,
+        unlistedCount: 0,
+        allergyWarningCount: 0,
+        interactionWarningCount: 0,
+        contraindicationWarningCount: 0,
+        doseWarningCount: 0,
+        blockingCount: 0,
+        hasWarnings: false,
+        hasBlockingWarnings: false,
+      },
+    },
+  }),
+}));
+
 import AddPrescription from './AddPrescription';
 
 const multiPatientAppt: Appointment = {

@@ -7,8 +7,8 @@ const jwt = require('jsonwebtoken');
 const app = require('../src/app');
 const env = require('../src/config/env');
 const drugDatabase = require('../src/data/drugIngredients.json');
-const { Appointment, User, PatientProfile, Prescription } = require('../src/models');
-const { APPOINTMENT_STATUSES } = require('../src/constants/enums');
+const { Appointment, User, PatientProfile, Prescription, AuditLog } = require('../src/models');
+const { APPOINTMENT_STATUSES, AUDIT_ACTIONS } = require('../src/constants/enums');
 const { checkDrugAllergies } = require('../src/utils/drugAllergyChecker');
 const { evaluatePrescriptionSafety } = require('../src/utils/drugSafetyChecker');
 
@@ -609,5 +609,91 @@ test.describe('Issue #57: Drug formulary (ATC), cross-reactivity, DDI, contraind
       { medicineName: 'Paracetamol Ibuprofen và Omeprazole 20mg', dosage: '1 viên' },
     ]);
     assert.ok(mixedDoseUnverified.doseWarnings.some((w) => w.code === 'DOSE_UNVERIFIED' && w.severity === 'INFO'));
+  });
+
+  test.test('10. Unified Issue #56 + #57: blocking cross-reactivity/DDI override requires overrideReason, writes AuditLog, and checks unlisted activeIngredient', async () => {
+    // Unlisted medicine with matching activeIngredient triggers ALLERGY_DIRECT_UNLISTED
+    const unlistedIngrHits = checkDrugAllergies(
+      [{ medicineName: 'BietDuocLa 100mg', activeIngredient: 'ThuocHoatChatLa' }],
+      ['ThuocHoatChatLa'],
+    );
+    assert.equal(unlistedIngrHits.length, 1);
+    assert.equal(unlistedIngrHits[0].code, 'ALLERGY_DIRECT_UNLISTED');
+
+    // Fresh appointment with Penicillin allergy + Warfarin currentMedications
+    const unifiedAppt = await Appointment.create({
+      appointmentNo: `I57_U_${Date.now()}`,
+      patientId: patient.id,
+      doctorId: doctor.id,
+      specialtyId: 1,
+      shiftId: 573,
+      appointmentDate: '2026-12-22',
+      appointmentTime: '11:00',
+      status: APPOINTMENT_STATUSES.IN_PROGRESS,
+      patients: [
+        {
+          id: null,
+          fullName: 'Unified Test Patient',
+          intake: {
+            allergies: ['Penicillin'],
+            medicalHistory: [],
+            currentMedications: 'Warfarin 5mg',
+          },
+        },
+      ],
+    });
+
+    try {
+      // Missing / short overrideReason must return 400 ALLERGY_OVERRIDE_REASON_REQUIRED
+      const shortReasonRes = await apiRequest('POST', `/api/prescriptions/batch-create/${unifiedAppt.id}`, {
+        headers: { Authorization: `Bearer ${doctorToken}` },
+        body: {
+          prescriptions: [
+            { medicineName: 'Zinnat 250mg', dosage: '250 mg', duration: '5 ngày' },
+            { medicineName: 'Ibuprofen 400mg', dosage: '400 mg', duration: '5 ngày' },
+          ],
+          overrideAllergyConfirmation: true,
+          overrideReason: 'ok',
+        },
+      });
+      assert.equal(shortReasonRes.status, 400);
+      assert.equal(shortReasonRes.body.error.code, 'ALLERGY_OVERRIDE_REASON_REQUIRED');
+      assert.ok(shortReasonRes.body.error.details.some((w) => w.patientName === 'Unified Test Patient' && w.code === 'ALLERGY_CROSS_REACTIVITY'));
+      assert.ok(shortReasonRes.body.error.details.some((w) => w.code === 'DDI_WARFARIN_NSAID'));
+
+      // Valid clinical overrideReason succeeds with 201, marks both overridden rows, creates AuditLog, and includes meta.safetyReport
+      const reason = 'Đã hội chẩn lâm sàng và theo dõi sát INR / phản ứng dị ứng';
+      const overrideRes = await apiRequest('POST', `/api/prescriptions/batch-create/${unifiedAppt.id}`, {
+        headers: { Authorization: `Bearer ${doctorToken}` },
+        body: {
+          prescriptions: [
+            { medicineName: 'Zinnat 250mg', dosage: '250 mg', duration: '5 ngày' },
+            { medicineName: 'Ibuprofen 400mg', dosage: '400 mg', duration: '5 ngày' },
+          ],
+          overrideAllergyConfirmation: true,
+          overrideReason: reason,
+        },
+      });
+      assert.equal(overrideRes.status, 201);
+      assert.equal(overrideRes.body.data[0].allergyWarningAcknowledged, true);
+      assert.equal(overrideRes.body.data[0].allergyOverrideReason, reason);
+      assert.equal(overrideRes.body.data[1].allergyWarningAcknowledged, true);
+      assert.equal(overrideRes.body.data[1].allergyOverrideReason, reason);
+      assert.ok(overrideRes.body.meta.safetyReport.allergyWarnings.length >= 1);
+      assert.ok(overrideRes.body.meta.safetyReport.interactionWarnings.some((w) => w.code === 'DDI_WARFARIN_NSAID'));
+
+      const auditLogs = await AuditLog.find({
+        action: AUDIT_ACTIONS.PRESCRIPTION_ALLERGY_OVERRIDE,
+        targetId: unifiedAppt.id,
+      }).lean();
+      assert.equal(auditLogs.length, 1);
+      assert.equal(auditLogs[0].reason, reason);
+      assert.ok(auditLogs[0].changes.after.overriddenWarnings.some((w) => w.code === 'ALLERGY_CROSS_REACTIVITY'));
+      assert.ok(auditLogs[0].changes.after.overriddenWarnings.some((w) => w.code === 'DDI_WARFARIN_NSAID'));
+    } finally {
+      await AuditLog.deleteMany({ action: AUDIT_ACTIONS.PRESCRIPTION_ALLERGY_OVERRIDE, targetId: unifiedAppt.id });
+      await Prescription.deleteMany({ appointmentId: unifiedAppt.id });
+      await Appointment.deleteMany({ id: unifiedAppt.id });
+    }
   });
 });

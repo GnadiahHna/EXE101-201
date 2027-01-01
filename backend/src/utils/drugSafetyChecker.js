@@ -605,8 +605,17 @@ function checkAllergiesForMedicines(medicines = [], patientAllergies = []) {
       }
     }
 
-    // Check unresolved/unlisted parts using whole-phrase boundary match only
-    for (const part of resolved.unresolvedParts) {
+    // Check unresolved/unlisted parts (and optional unlisted activeIngredient) using whole-phrase boundary match only
+    const unlistedCandidates = [...resolved.unresolvedParts];
+    const rawActiveIngredient = String(item?.activeIngredient ?? '').trim();
+    if (
+      rawActiveIngredient &&
+      !unlistedCandidates.some((p) => p.toLowerCase() === rawActiveIngredient.toLowerCase())
+    ) {
+      unlistedCandidates.push(rawActiveIngredient);
+    }
+
+    for (const part of unlistedCandidates) {
       const normPart = normalizeMedicineLookupText(part);
       if (!normPart) continue;
 
