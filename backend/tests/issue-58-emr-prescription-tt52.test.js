@@ -2361,8 +2361,10 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
       assert.equal(finalCasB.pendingWrite, null);
 
       // 13b-3. Patient detail read right after transition(COMPLETED) & idempotent retry reconcile pending v2 (PRRT_kwDOVrnjmM7LMZZ6)
-      // Subcase A: completeAppointment paused right after transition(COMPLETED) before post-transition reconcile;
-      // GET /appointments/:id by patient MUST roll forward and return v2 (never stale v1).
+      // Subcase A: completeAppointment finishes its pre-transition reconcile against v1 and pauses BEFORE transition;
+      // v2 is then claimed (prescriptionSyncPending.0 set, isCommitted:false) and paused before Phase 3 promote;
+      // completeAppointment runs transition(COMPLETED) and pauses before post-transition reconcile;
+      // patient GET /appointments/:id MUST roll forward and return v2 (would return v1 without reconcile in getPatientAppointmentDetail).
       const detAppt = await Appointment.create({
         id: 58648,
         appointmentNo: 'OFF580048',
@@ -2380,6 +2382,29 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
         body: { prescriptions: [{ medicineName: 'Vitamin C 500mg', dosage: '500 mg', duration: '3 ngày' }] },
       });
 
+      const beforeTransPaused = createDeferred();
+      const beforeTransResume = createDeferred();
+      const afterTransPaused = createDeferred();
+      const afterTransResume = createDeferred();
+      let transOnce = false;
+      appointmentStateService.transition = async function (params, ...rest) {
+        if (!transOnce && (params?.appointmentId === detAppt.id || params === detAppt.id)) {
+          transOnce = true;
+          beforeTransPaused.resolve();
+          await beforeTransResume.promise;
+          const res = await origTransition(params, ...rest);
+          afterTransPaused.resolve();
+          await afterTransResume.promise;
+          return res;
+        }
+        return origTransition(params, ...rest);
+      };
+
+      // 1. Start completeAppointment first so its pre-transition reconcile runs against v1 only.
+      const detCompletePromise = apiReq('PUT', `/appointments/complete/${detAppt.id}`, { token: doctor1Token });
+      await beforeTransPaused.promise;
+
+      // 2. Claim v2 (sets prescriptionSyncPending.0) and pause BEFORE Phase 3 promote.
       const detFwdPaused = createDeferred();
       const detFwdResume = createDeferred();
       let detFwdOnce = false;
@@ -2402,31 +2427,28 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
         body: { prescriptions: [{ medicineName: 'Ibuprofen 400mg', dosage: '400 mg', duration: '4 ngày' }] },
       });
       await detFwdPaused.promise;
-      fakeClock.advanceByMs(16000);
 
-      const transPaused = createDeferred();
-      const transResume = createDeferred();
-      let transOnce = false;
-      appointmentStateService.transition = async function (params, ...rest) {
-        const res = await origTransition(params, ...rest);
-        if (!transOnce && (params?.appointmentId === detAppt.id || params === detAppt.id)) {
-          transOnce = true;
-          transPaused.resolve();
-          await transResume.promise;
-        }
-        return res;
-      };
+      // 3. Resume completeAppointment into transition(COMPLETED), then pause BEFORE post-transition reconcile.
+      beforeTransResume.resolve();
+      await afterTransPaused.promise;
 
-      const detCompletePromise = apiReq('PUT', `/appointments/complete/${detAppt.id}`, { token: doctor1Token });
-      await transPaused.promise;
+      // Prove v2 is still uncommitted right before the patient reads appointment detail.
+      assert.equal(
+        await Prescription.countDocuments({ appointmentId: detAppt.id, version: 2, isCommitted: false }),
+        1,
+      );
 
       const patDetailMid = await apiReq('GET', `/appointments/${detAppt.id}`, { token: patient1Token });
       assert.equal(patDetailMid.status, 200, JSON.stringify(patDetailMid.body));
       assert.equal(patDetailMid.body.data.status, APPOINTMENT_STATUSES.COMPLETED);
       assert.equal(patDetailMid.body.data.prescriptions[0].medicineName, 'Ibuprofen 400mg');
       assert.equal(patDetailMid.body.data.prescriptions[0].version, 2);
+      assert.equal(
+        await Prescription.countDocuments({ appointmentId: detAppt.id, version: 2, isCommitted: true }),
+        1,
+      );
 
-      transResume.resolve();
+      afterTransResume.resolve();
       detFwdResume.resolve();
       const [detCompleteRes, detUpdateRes] = await Promise.all([detCompletePromise, detUpdatePromise]);
       appointmentStateService.transition = origTransition;
