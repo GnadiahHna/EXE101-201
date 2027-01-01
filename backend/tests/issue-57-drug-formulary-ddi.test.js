@@ -583,4 +583,31 @@ test.describe('Issue #57: Drug formulary (ATC), cross-reactivity, DDI, contraind
     assert.equal(augmentinFixed.unlistedDrugs.length, 0);
     assert.equal(augmentinFixed.catalogMatches[0].canonicalName, 'Augmentin');
   });
+
+  test.test('9. PR #92 Round 3 regressions: multi-drug unseparated segments inside conjunction combinations', () => {
+    const mixedCombo = evaluatePrescriptionSafety(
+      [{ medicineName: 'Paracetamol Ibuprofen và Omeprazole' }],
+      { currentMedications: 'Warfarin 5mg' },
+    );
+    assert.ok(mixedCombo.interactionWarnings.some((w) => w.code === 'DDI_WARFARIN_NSAID' && w.severity === 'MAJOR'));
+    assert.equal(mixedCombo.unlistedDrugs.length, 0);
+    assert.equal(mixedCombo.catalogMatches[0].found, true);
+    assert.ok(mixedCombo.catalogMatches[0].activeIngredients.includes('Paracetamol'));
+    assert.ok(mixedCombo.catalogMatches[0].activeIngredients.includes('Ibuprofen'));
+    assert.ok(mixedCombo.catalogMatches[0].activeIngredients.includes('Omeprazole'));
+
+    const mixedWithUnlisted = evaluatePrescriptionSafety(
+      [{ medicineName: 'Paracetamol Ibuprofen và ThuocLa' }],
+      { currentMedications: 'Warfarin 5mg' },
+    );
+    assert.ok(mixedWithUnlisted.interactionWarnings.some((w) => w.code === 'DDI_WARFARIN_NSAID' && w.severity === 'MAJOR'));
+    assert.equal(mixedWithUnlisted.unlistedDrugs.length, 1);
+    assert.ok(mixedWithUnlisted.unlistedDrugs[0].message.includes('ThuocLa'));
+    assert.equal(mixedWithUnlisted.catalogMatches[0].found, false);
+
+    const mixedDoseUnverified = evaluatePrescriptionSafety([
+      { medicineName: 'Paracetamol Ibuprofen và Omeprazole 20mg', dosage: '1 viên' },
+    ]);
+    assert.ok(mixedDoseUnverified.doseWarnings.some((w) => w.code === 'DOSE_UNVERIFIED' && w.severity === 'INFO'));
+  });
 });
