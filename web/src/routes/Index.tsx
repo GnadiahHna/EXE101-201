@@ -48,6 +48,7 @@ import DoctorShifts from '../pages/doctor/DoctorShifts';
 import CreateShift from '../pages/doctor/CreateShift';
 import DoctorAppointment from '../pages/doctor/DoctorAppointment';
 import AddPrescription from '../pages/doctor/AddPrescription';
+import DoctorPatients from '../pages/doctor/DoctorPatients';
 //Trang receptionist
 import RecepLayout from '../components/layout/receplayouts/RecepLayout';
 import RecepShift from '../pages/receptionist/RecepShift';
@@ -147,7 +148,7 @@ export default function AppRoutes() {
             {/* Placeholder routes */}
             <Route path="/doctor/appointments" element={<DoctorAppointment />} />
             <Route path="/doctor/appointment/:id/prescription" element={<AddPrescription />} />
-            <Route path="/doctor/patients" element={<DoctorDashboard />} />
+            <Route path="/doctor/patients" element={<DoctorPatients />} />
           </Route>
         </Route>
       </Route>
