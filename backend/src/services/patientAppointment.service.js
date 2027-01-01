@@ -20,6 +20,7 @@ const env = require('../config/env');
 const emailService = require('./email.service');
 const { formatDoctorDisplayName } = require('../utils/chatText');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
+const { reconcilePendingPrescriptionsForAppointment } = require('./doctorPrescription.service');
 
 const getTodayString = () => {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -1017,6 +1018,8 @@ async function getPatientAppointmentDetail(user, appointmentId) {
   if (!appointment) {
     throw new ApiError(404, 'Không tìm thấy lịch hẹn');
   }
+
+  await reconcilePendingPrescriptionsForAppointment(appointment);
 
   const [doctor, specialty, rawPrescriptions, shift] = await Promise.all([
     User.findOne({ id: appointment.doctorId }).select('id fullName degree practiceLicenseNo').lean(),

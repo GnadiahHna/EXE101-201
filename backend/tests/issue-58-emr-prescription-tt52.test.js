@@ -1352,7 +1352,9 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
     };
 
     const auditService = require('../src/services/audit.service');
+    const { appointmentStateService } = require('../src/services/appointmentState.service');
     const origRecordAudit = auditService.recordAudit.bind(auditService);
+    const origTransition = appointmentStateService.transition.bind(appointmentStateService);
     const origRxUpdateMany = Prescription.updateMany.bind(Prescription);
     const origEmrCreate = MedicalRecord.create.bind(MedicalRecord);
     const origEmrFindOneAndUpdate = MedicalRecord.findOneAndUpdate.bind(MedicalRecord);
@@ -2357,8 +2359,226 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
       assert.equal(finalCasB.diagnosis, 'Viêm phổi');
       assert.equal(finalCasB.version, 2);
       assert.equal(finalCasB.pendingWrite, null);
+
+      // 13b-3. Patient detail read right after transition(COMPLETED) & idempotent retry reconcile pending v2 (PRRT_kwDOVrnjmM7LMZZ6)
+      // Subcase A: completeAppointment paused right after transition(COMPLETED) before post-transition reconcile;
+      // GET /appointments/:id by patient MUST roll forward and return v2 (never stale v1).
+      const detAppt = await Appointment.create({
+        id: 58648,
+        appointmentNo: 'OFF580048',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '14:35',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('POST', `/prescriptions/batch-create/${detAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Vitamin C 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+      });
+
+      const detFwdPaused = createDeferred();
+      const detFwdResume = createDeferred();
+      let detFwdOnce = false;
+      Prescription.updateMany = async function (filter, update, options) {
+        if (
+          !detFwdOnce &&
+          filter?.appointmentId === detAppt.id &&
+          filter?.isCommitted === false &&
+          update?.$set?.isCommitted === true
+        ) {
+          detFwdOnce = true;
+          detFwdPaused.resolve();
+          await detFwdResume.promise;
+        }
+        return origRxUpdateMany(filter, update, options);
+      };
+
+      const detUpdatePromise = apiReq('PUT', `/prescriptions/update/${detAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Ibuprofen 400mg', dosage: '400 mg', duration: '4 ngày' }] },
+      });
+      await detFwdPaused.promise;
+      fakeClock.advanceByMs(16000);
+
+      const transPaused = createDeferred();
+      const transResume = createDeferred();
+      let transOnce = false;
+      appointmentStateService.transition = async function (params, ...rest) {
+        const res = await origTransition(params, ...rest);
+        if (!transOnce && (params?.appointmentId === detAppt.id || params === detAppt.id)) {
+          transOnce = true;
+          transPaused.resolve();
+          await transResume.promise;
+        }
+        return res;
+      };
+
+      const detCompletePromise = apiReq('PUT', `/appointments/complete/${detAppt.id}`, { token: doctor1Token });
+      await transPaused.promise;
+
+      const patDetailMid = await apiReq('GET', `/appointments/${detAppt.id}`, { token: patient1Token });
+      assert.equal(patDetailMid.status, 200, JSON.stringify(patDetailMid.body));
+      assert.equal(patDetailMid.body.data.status, APPOINTMENT_STATUSES.COMPLETED);
+      assert.equal(patDetailMid.body.data.prescriptions[0].medicineName, 'Ibuprofen 400mg');
+      assert.equal(patDetailMid.body.data.prescriptions[0].version, 2);
+
+      transResume.resolve();
+      detFwdResume.resolve();
+      const [detCompleteRes, detUpdateRes] = await Promise.all([detCompletePromise, detUpdatePromise]);
+      appointmentStateService.transition = origTransition;
+      Prescription.updateMany = origRxUpdateMany;
+      assert.equal(detCompleteRes.status, 200, JSON.stringify(detCompleteRes.body));
+      assert.equal(detUpdateRes.status, 200, JSON.stringify(detUpdateRes.body));
+
+      // Subcase B: appointment already COMPLETED with unmaterialized prescriptionSyncPending.0 ->
+      // idempotent PUT /appointments/complete/:id reconciles v2 and clears pending pointer.
+      const retryAppt = await Appointment.create({
+        id: 58649,
+        appointmentNo: 'OFF580049',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '14:55',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      const retryV1 = await apiReq('POST', `/prescriptions/batch-create/${retryAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Vitamin B1', dosage: '100 mg', duration: '3 ngày' }] },
+      });
+      const retryBatchId = 'retry-complete-batch-58649-v2';
+      await Prescription.create({
+        appointmentId: retryAppt.id,
+        patientIndex: 0,
+        patientProfileId: profileDad.id,
+        patientName: profileDad.fullName,
+        medicineName: 'Amoxicillin 500mg',
+        dosage: '500 mg',
+        duration: '5 ngày',
+        version: 2,
+        isLatest: false,
+        isCommitted: false,
+        writeBatchId: retryBatchId,
+        lineIndex: 0,
+        prescribedBy: doctor1.id,
+      });
+      await Appointment.updateOne(
+        { id: retryAppt.id },
+        {
+          $set: {
+            status: APPOINTMENT_STATUSES.COMPLETED,
+            'prescriptionVersions.0': 2,
+            'prescriptionSyncPending.0': {
+              version: 2,
+              writeBatchId: retryBatchId,
+              existingIds: [retryV1.body.data[0].id],
+              committedAt: fakeClock.now(),
+            },
+          },
+        },
+      );
+      const retryCompleteRes = await apiReq('PUT', `/appointments/complete/${retryAppt.id}`, { token: doctor1Token });
+      assert.equal(retryCompleteRes.status, 200, JSON.stringify(retryCompleteRes.body));
+      const retryRows = await Prescription.find({ appointmentId: retryAppt.id }).sort({ version: -1 }).lean();
+      assert.deepEqual(retryRows.map((r) => r.version), [2, 1]);
+      assert.deepEqual(retryRows.filter((r) => r.isLatest).map((r) => r.version), [2]);
+      assert.equal(retryRows.every((r) => r.isCommitted === true), true);
+      const retryApptAfter = await Appointment.findOne({ id: retryAppt.id }).lean();
+      assert.equal(retryApptAfter.prescriptionSyncPending?.['0'], undefined);
+      const retryDetail = await apiReq('GET', `/appointments/${retryAppt.id}`, { token: patient1Token });
+      assert.equal(retryDetail.status, 200);
+      assert.equal(retryDetail.body.data.prescriptions[0].medicineName, 'Amoxicillin 500mg');
+
+      // 13c-7. Active pendingWrite cannot be overwritten by a stale writer (PRRT_kwDOVrnjmM7LMZZ8)
+      const pwAppt = await Appointment.create({
+        id: 58650,
+        appointmentNo: 'OFF580050',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '15:15',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('PUT', `/emr/appointments/${pwAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Cũ', chiefComplaint: 'Ho' },
+      });
+
+      const pwAPaused = createDeferred();
+      const pwAResume = createDeferred();
+      const pwBPaused = createDeferred();
+      const pwBResume = createDeferred();
+      let pwStageCall = 0;
+      MedicalRecord.findOneAndUpdate = function (...args) {
+        const filter = args[0] || {};
+        if (filter.appointmentId === pwAppt.id && filter.version === 1) {
+          pwStageCall += 1;
+          if (pwStageCall === 1) {
+            return {
+              lean: async () => {
+                pwAPaused.resolve();
+                await pwAResume.promise;
+                return origEmrFindOneAndUpdate(...args).lean();
+              },
+            };
+          }
+          if (pwStageCall === 2) {
+            const q = origEmrFindOneAndUpdate(...args);
+            const origLean = q.lean.bind(q);
+            q.lean = async () => {
+              const res = await origLean();
+              pwBPaused.resolve();
+              await pwBResume.promise;
+              return res;
+            };
+            return q;
+          }
+        }
+        return origEmrFindOneAndUpdate(...args);
+      };
+
+      const pwAPromise = apiReq('PUT', `/emr/appointments/${pwAppt.id}`, {
+        token: doctor1Token,
+        body: { chiefComplaint: 'Ho kéo dài' },
+      });
+      await pwAPaused.promise;
+      fakeClock.advanceByMs(16000);
+
+      const pwBPromise = apiReq('PUT', `/emr/appointments/${pwAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Viêm thanh quản' },
+      });
+      await pwBPaused.promise;
+
+      // Resume stale A while B's lock and pendingWrite.expiresAt are still active -> A must fail 409
+      pwAResume.resolve();
+      const pwARes = await pwAPromise;
+      assert.equal(pwARes.status, 409, JSON.stringify(pwARes.body));
+      assert.equal(pwARes.body?.error?.code, 'CONCURRENT_CLINICAL_UPDATE');
+
+      // Resume B -> must commit Phase 2 and apply Phase 3 cleanly with diagnosis preserved
+      pwBResume.resolve();
+      const pwBRes = await pwBPromise;
+      MedicalRecord.findOneAndUpdate = origEmrFindOneAndUpdate;
+      assert.equal(pwBRes.status, 200, JSON.stringify(pwBRes.body));
+      assert.equal(pwBRes.body.data.diagnosis, 'Viêm thanh quản');
+      assert.equal(pwBRes.body.data.version, 2);
+      const finalPw = await MedicalRecord.findOne({ appointmentId: pwAppt.id, patientIndex: 0 }).lean();
+      assert.equal(finalPw.diagnosis, 'Viêm thanh quản');
+      assert.equal(finalPw.version, 2);
+      assert.equal(finalPw.pendingWrite, null);
     } finally {
       auditService.recordAudit = origRecordAudit;
+      appointmentStateService.transition = origTransition;
       Prescription.updateMany = origRxUpdateMany;
       MedicalRecord.create = origEmrCreate;
       MedicalRecord.findOneAndUpdate = origEmrFindOneAndUpdate;

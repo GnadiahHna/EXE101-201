@@ -148,7 +148,18 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
   return withClinicalLock(id, async ({ lockToken, isLockHeld, assertLockHeld }) => {
     const current = await getOwned(doctor, id).lean();
     if (!current) throw new ApiError(404, 'Appointment not found');
-    if (current.status === 'COMPLETED') return serialize(await enrichWithProfileAllergies(current), doctor.fullName);
+    if (current.status === 'COMPLETED') {
+      await Promise.all([
+        reconcilePendingPrescriptionsForAppointment(current),
+        reconcilePendingEmrForAppointment(current),
+      ]);
+      await MedicalRecord.deleteMany({ appointmentId: id, isCommitted: false });
+      await MedicalRecord.updateMany(
+        { appointmentId: id, isCommitted: { $ne: false } },
+        { $set: { completedLocked: true, pendingWrite: null } },
+      );
+      return serialize(await enrichWithProfileAllergies(current), doctor.fullName);
+    }
     if (current.status !== 'IN_PROGRESS') throw new ApiError(409, 'Only an in-progress appointment can be completed');
 
     // Support inline consultation-without-prescription completion with full validation & EMR_UPSERT audit
@@ -158,8 +169,8 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
 
     // Roll forward any Rx/EMR write that already committed on Appointment before checking completion prerequisites.
     await Promise.all([
-      reconcilePendingPrescriptionsForAppointment(current),
-      reconcilePendingEmrForAppointment(current),
+      reconcilePendingPrescriptionsForAppointment(id),
+      reconcilePendingEmrForAppointment(id),
     ]);
 
     const [hasPrescription, hasClinicalRecord] = await Promise.all([

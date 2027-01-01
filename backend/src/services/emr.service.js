@@ -457,8 +457,13 @@ const upsertMedicalRecordDoc = async (
   );
 };
 
-const applyCommittedEmrWrite = async (appointmentId, patientIndex, token) => {
-  if (!token) {
+const applyCommittedEmrWrite = async (
+  appointmentId,
+  patientIndex,
+  fenceId,
+  { verifyApplied = false, prevFenceId = null } = {},
+) => {
+  if (!fenceId) {
     return MedicalRecord.findOne({
       appointmentId,
       patientIndex,
@@ -472,14 +477,14 @@ const applyCommittedEmrWrite = async (appointmentId, patientIndex, token) => {
       appointmentId,
       patientIndex,
       isCommitted: false,
-      writeFenceToken: token,
+      writeFenceToken: fenceId,
     },
     { $set: { isCommitted: true } },
     { new: true },
   ).lean();
   if (promoted) {
     await Appointment.updateOne(
-      { id: appointmentId, [pendingField]: token },
+      { id: appointmentId, [pendingField]: fenceId },
       { $unset: { [pendingField]: '' } },
     ).catch(() => {});
     return promoted;
@@ -488,43 +493,66 @@ const applyCommittedEmrWrite = async (appointmentId, patientIndex, token) => {
   const docWithPending = await MedicalRecord.findOne({
     appointmentId,
     patientIndex,
-    'pendingWrite.token': token,
+    'pendingWrite.token': fenceId,
   }).lean();
-  if (docWithPending?.pendingWrite?.token === token) {
+  if (docWithPending?.pendingWrite?.token === fenceId) {
     const applied = await MedicalRecord.findOneAndUpdate(
       {
         appointmentId,
         patientIndex,
-        'pendingWrite.token': token,
+        'pendingWrite.token': fenceId,
         version: docWithPending.pendingWrite.expectedVersion,
       },
       {
         $set: {
           ...docWithPending.pendingWrite.setFields,
           pendingWrite: null,
-          writeFenceToken: token,
+          writeFenceToken: fenceId,
         },
         $inc: { version: 1 },
       },
       { new: true, runValidators: true },
     ).lean();
     await Appointment.updateOne(
-      { id: appointmentId, [pendingField]: token },
+      { id: appointmentId, [pendingField]: fenceId },
       { $unset: { [pendingField]: '' } },
     ).catch(() => {});
     if (applied) return applied;
   }
 
   await Appointment.updateOne(
-    { id: appointmentId, [pendingField]: token },
+    { id: appointmentId, [pendingField]: fenceId },
     { $unset: { [pendingField]: '' } },
   ).catch(() => {});
 
-  return MedicalRecord.findOne({
+  const currentDoc = await MedicalRecord.findOne({
     appointmentId,
     patientIndex,
     isCommitted: { $ne: false },
   }).lean();
+
+  if (verifyApplied && currentDoc?.writeFenceToken !== fenceId) {
+    const apptAfter = await Appointment.findOne({ id: appointmentId })
+      .select('emrCommittedTokens')
+      .lean();
+    const tokenField = `emrCommittedTokens.${patientIndex}`;
+    if (apptAfter?.emrCommittedTokens?.[String(patientIndex)] === fenceId) {
+      const restoreOp = prevFenceId
+        ? { $set: { [tokenField]: prevFenceId } }
+        : { $unset: { [tokenField]: '' } };
+      await Appointment.updateOne(
+        { id: appointmentId, [tokenField]: fenceId },
+        restoreOp,
+      ).catch(() => {});
+    }
+    throw new ApiError(
+      409,
+      'Hồ sơ bệnh án đã thay đổi đồng thời, vui lòng tải lại và thử lại.',
+      'CONCURRENT_CLINICAL_UPDATE',
+    );
+  }
+
+  return currentDoc;
 };
 
 const reconcilePendingEmrForAppointment = async (appointmentOrId, patientIndex = null) => {
@@ -615,6 +643,7 @@ const commitEmrWrite = async ({ appointment, patientIndex, setFields, lockCtx = 
       throw err;
     }
   } else {
+    const now = clock.now();
     const staged = await MedicalRecord.findOneAndUpdate(
       {
         appointmentId: appointment.id,
@@ -622,6 +651,11 @@ const commitEmrWrite = async ({ appointment, patientIndex, setFields, lockCtx = 
         version: existing.version,
         isCommitted: { $ne: false },
         completedLocked: { $ne: true },
+        $or: [
+          { pendingWrite: null },
+          { pendingWrite: { $exists: false } },
+          { 'pendingWrite.expiresAt': { $lte: now } },
+        ],
       },
       {
         $set: {
@@ -629,6 +663,7 @@ const commitEmrWrite = async ({ appointment, patientIndex, setFields, lockCtx = 
             token: writeToken,
             expectedVersion: existing.version,
             setFields,
+            expiresAt: new Date(now.getTime() + 15000),
           },
         },
       },
@@ -699,7 +734,10 @@ const commitEmrWrite = async ({ appointment, patientIndex, setFields, lockCtx = 
   }
 
   // Phase 3: Materialize (roll-forward safe; readers & completeAppointment also materialize if interrupted).
-  const saved = await applyCommittedEmrWrite(appointment.id, patientIndex, writeToken);
+  const saved = await applyCommittedEmrWrite(appointment.id, patientIndex, writeToken, {
+    verifyApplied: true,
+    prevFenceId: prevToken,
+  });
   return { saved, existedBefore };
 };
 
