@@ -198,8 +198,27 @@ const withClinicalLock = async (appointmentId, work) => {
     throw new ApiError(409, 'Lịch hẹn đang được cập nhật đồng thời, vui lòng thử lại.', 'CONCURRENT_CLINICAL_UPDATE');
   }
 
+  const isLockHeld = async () => {
+    const held = await JobLock.exists({
+      jobName,
+      lockedBy: token,
+      expiresAt: { $gt: clock.now() },
+    });
+    return Boolean(held);
+  };
+
+  const assertLockHeld = async () => {
+    if (!(await isLockHeld())) {
+      throw new ApiError(
+        409,
+        'Khóa cập nhật hồ sơ đã hết hạn do xử lý đồng thời, vui lòng tải lại và thử lại.',
+        'CONCURRENT_CLINICAL_UPDATE',
+      );
+    }
+  };
+
   try {
-    return await work();
+    return await work({ lockToken: token, isLockHeld, assertLockHeld });
   } finally {
     await JobLock.deleteOne({ jobName, lockedBy: token }).catch(() => {});
   }
@@ -319,23 +338,52 @@ const getByAppointment = async (actor, appointmentId, req = null) => {
   return records.map((rec) => serializeRecord(rec, { isPatientView }));
 };
 
-const upsertMedicalRecordDoc = async (appointmentId, patientIndex, { setFields = {}, setOnInsertFields = {}, pushFields = null } = {}) => {
-  const query = { appointmentId, patientIndex };
+const upsertMedicalRecordDoc = async (
+  appointmentId,
+  patientIndex,
+  { setFields = {}, setOnInsertFields = {}, pushFields = null, requireUnlocked = false, writeFenceToken = null } = {},
+) => {
+  const baseQuery = { appointmentId, patientIndex };
+  const updateQuery = requireUnlocked
+    ? { ...baseQuery, completedLocked: { $ne: true } }
+    : baseQuery;
+  const finalSetFields = writeFenceToken
+    ? { ...setFields, writeFenceToken }
+    : { ...setFields };
   const updateDoc = { $inc: { version: 1 } };
-  if (Object.keys(setFields).length > 0) updateDoc.$set = setFields;
+  if (Object.keys(finalSetFields).length > 0) updateDoc.$set = finalSetFields;
   if (pushFields) updateDoc.$push = pushFields;
 
-  const existing = await MedicalRecord.findOne(query).lean();
+  const existing = await MedicalRecord.findOne(baseQuery).lean();
   if (existing) {
-    return MedicalRecord.findOneAndUpdate(query, updateDoc, { new: true, runValidators: true }).lean();
+    if (requireUnlocked && existing.completedLocked) {
+      throw new ApiError(
+        409,
+        'Hồ sơ bệnh án đã khóa sau khi hoàn tất khám. Vui lòng dùng chức năng bổ sung (addendum).',
+        'CONCURRENT_CLINICAL_UPDATE',
+      );
+    }
+    const updated = await MedicalRecord.findOneAndUpdate(updateQuery, updateDoc, {
+      new: true,
+      runValidators: true,
+    }).lean();
+    if (!updated && requireUnlocked) {
+      throw new ApiError(
+        409,
+        'Hồ sơ bệnh án đã khóa sau khi hoàn tất khám. Vui lòng dùng chức năng bổ sung (addendum).',
+        'CONCURRENT_CLINICAL_UPDATE',
+      );
+    }
+    return { record: updated, created: false, beforeSnapshot: existing };
   }
 
   const createDoc = {
     ...setOnInsertFields,
-    ...setFields,
+    ...finalSetFields,
     appointmentId,
     patientIndex,
     version: 1,
+    completedLocked: false,
   };
   if (pushFields) {
     for (const [field, entry] of Object.entries(pushFields)) {
@@ -345,12 +393,55 @@ const upsertMedicalRecordDoc = async (appointmentId, patientIndex, { setFields =
 
   try {
     const created = await MedicalRecord.create(createDoc);
-    return created.toObject ? created.toObject() : created;
+    return { record: created.toObject ? created.toObject() : created, created: true, beforeSnapshot: null };
   } catch (err) {
     if (err && err.code === 11000) {
-      return MedicalRecord.findOneAndUpdate(query, updateDoc, { new: true, runValidators: true }).lean();
+      const winner = await MedicalRecord.findOne(baseQuery).lean();
+      if (requireUnlocked && winner?.completedLocked) {
+        throw new ApiError(
+          409,
+          'Hồ sơ bệnh án đã khóa sau khi hoàn tất khám. Vui lòng dùng chức năng bổ sung (addendum).',
+          'CONCURRENT_CLINICAL_UPDATE',
+        );
+      }
+      const updated = await MedicalRecord.findOneAndUpdate(updateQuery, updateDoc, {
+        new: true,
+        runValidators: true,
+      }).lean();
+      if (!updated && requireUnlocked) {
+        throw new ApiError(
+          409,
+          'Hồ sơ bệnh án đã khóa sau khi hoàn tất khám. Vui lòng dùng chức năng bổ sung (addendum).',
+          'CONCURRENT_CLINICAL_UPDATE',
+        );
+      }
+      return { record: updated, created: false, beforeSnapshot: winner || null };
     }
     throw err;
+  }
+};
+
+const rollbackEmrFenceWrite = async (appointmentId, patientIndex, { created, beforeSnapshot, lockToken }) => {
+  if (created) {
+    await MedicalRecord.deleteOne({
+      appointmentId,
+      patientIndex,
+      writeFenceToken: lockToken,
+    }).catch(() => {});
+    return;
+  }
+  if (beforeSnapshot) {
+    const restore = { ...beforeSnapshot };
+    delete restore._id;
+    delete restore.id;
+    delete restore.createdAt;
+    delete restore.updatedAt;
+    delete restore.__v;
+    restore.writeFenceToken = beforeSnapshot.writeFenceToken ?? null;
+    await MedicalRecord.updateOne(
+      { appointmentId, patientIndex, writeFenceToken: lockToken, completedLocked: { $ne: true } },
+      { $set: restore },
+    ).catch(() => {});
   }
 };
 
@@ -358,7 +449,7 @@ const upsertMedicalRecordDoc = async (appointmentId, patientIndex, { setFields =
  * Shared inline consultation-without-prescription save (invoked inside withClinicalLock
  * by completeAppointment when noPrescriptionNeeded: true). Validates inputs and records EMR_UPSERT.
  */
-const saveInlineConsultationRecord = async (doctor, appointment, payload = {}, req = null) => {
+const saveInlineConsultationRecord = async (doctor, appointment, payload = {}, req = null, lockCtx = null) => {
   const target = resolveTargetPatient(appointment, {
     patientIndex: payload.patientIndex,
     patientProfileId: payload.patientProfileId,
@@ -371,6 +462,8 @@ const saveInlineConsultationRecord = async (doctor, appointment, payload = {}, r
     patientIndex: target.patientIndex,
   }).lean();
 
+  if (lockCtx?.assertLockHeld) await lockCtx.assertLockHeld();
+
   const setFields = {
     patientId: appointment.patientId,
     patientProfileId: target.patientProfileId,
@@ -381,7 +474,11 @@ const saveInlineConsultationRecord = async (doctor, appointment, payload = {}, r
   };
   if (diagnosisText) setFields.diagnosis = diagnosisText;
 
-  const saved = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, { setFields });
+  const { record: saved } = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
+    setFields,
+    requireUnlocked: true,
+    writeFenceToken: lockCtx?.lockToken || null,
+  });
 
   await auditService.recordAudit({
     actor: {
@@ -413,7 +510,7 @@ const saveInlineConsultationRecord = async (doctor, appointment, payload = {}, r
 
 const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => {
   const id = numericId(appointmentId);
-  return withClinicalLock(id, async () => {
+  return withClinicalLock(id, async ({ lockToken, isLockHeld, assertLockHeld }) => {
     const appointment = await Appointment.findOne({ id, doctorId: doctor.id }).lean();
     if (!appointment) throw new ApiError(404, 'Appointment not found');
     if (appointment.status !== 'IN_PROGRESS') {
@@ -485,9 +582,37 @@ const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => 
       patientIndex: target.patientIndex,
     }).lean();
 
-    const saved = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
+    await assertLockHeld();
+    const stillInProgress = await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' });
+    if (!stillInProgress) {
+      throw new ApiError(
+        409,
+        'Medical records can only be edited while the appointment is IN_PROGRESS. Use addendum for COMPLETED visits.',
+        'CONCURRENT_CLINICAL_UPDATE',
+      );
+    }
+
+    const writeResult = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
       setFields: updateFields,
+      requireUnlocked: true,
+      writeFenceToken: lockToken,
     });
+    const saved = writeResult.record;
+
+    // Post-write fence check: if the lock expired or appointment completed mid-write, roll back immediately
+    const fenceValid = (await isLockHeld()) && Boolean(await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' }));
+    if (!fenceValid) {
+      await rollbackEmrFenceWrite(appointment.id, target.patientIndex, {
+        created: writeResult.created,
+        beforeSnapshot: writeResult.beforeSnapshot,
+        lockToken,
+      });
+      throw new ApiError(
+        409,
+        'Lịch hẹn đã hoàn tất hoặc khóa cập nhật hết hạn khi đang lưu hồ sơ. Vui lòng dùng addendum.',
+        'CONCURRENT_CLINICAL_UPDATE',
+      );
+    }
 
     await auditService.recordAudit({
       actor: {
@@ -520,7 +645,7 @@ const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => 
 
 const addAddendum = async (doctor, appointmentId, payload = {}, req = null) => {
   const id = numericId(appointmentId);
-  return withClinicalLock(id, async () => {
+  return withClinicalLock(id, async ({ lockToken, assertLockHeld }) => {
     const appointment = await Appointment.findOne({ id, doctorId: doctor.id }).lean();
     if (!appointment) throw new ApiError(404, 'Appointment not found');
     if (appointment.status !== 'COMPLETED') {
@@ -557,7 +682,8 @@ const addAddendum = async (doctor, appointmentId, payload = {}, req = null) => {
       addedAt: clock.now(),
     };
 
-    const saved = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
+    await assertLockHeld();
+    const { record: saved } = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
       pushFields: { addenda: addendumEntry },
       setOnInsertFields: {
         patientId: appointment.patientId,
@@ -565,6 +691,8 @@ const addAddendum = async (doctor, appointmentId, payload = {}, req = null) => {
         patientName: target.patientName,
         doctorId: doctor.id,
       },
+      requireUnlocked: false,
+      writeFenceToken: lockToken,
     });
 
     await auditService.recordAudit({

@@ -144,7 +144,7 @@ const startAppointment = async (doctor, appointmentId) => {
 };
 const completeAppointment = async (doctor, appointmentId, payload = {}, req = null) => {
   const id = idOf(appointmentId);
-  return withClinicalLock(id, async () => {
+  return withClinicalLock(id, async ({ lockToken, assertLockHeld }) => {
     const current = await getOwned(doctor, id).lean();
     if (!current) throw new ApiError(404, 'Appointment not found');
     if (current.status === 'COMPLETED') return serialize(await enrichWithProfileAllergies(current), doctor.fullName);
@@ -152,7 +152,7 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
 
     // Support inline consultation-without-prescription completion with full validation & EMR_UPSERT audit
     if (payload && payload.noPrescriptionNeeded === true) {
-      await saveInlineConsultationRecord(doctor, current, payload, req);
+      await saveInlineConsultationRecord(doctor, current, payload, req, { lockToken, assertLockHeld });
     }
 
     const [hasPrescription, hasClinicalRecord] = await Promise.all([
@@ -173,6 +173,8 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
       );
     }
 
+    await assertLockHeld();
+
     const nowIso = clock.toISOString();
     const actor = {
       userId: doctor.id,
@@ -190,6 +192,12 @@ const completeAppointment = async (doctor, appointmentId, payload = {}, req = nu
         actualEndTime: nowIso,
       },
     });
+
+    // Fence existing EMR records so stale in-flight upsertRecord writes cannot overwrite after COMPLETED
+    await MedicalRecord.updateMany(
+      { appointmentId: id },
+      { $set: { completedLocked: true } },
+    );
 
     return serialize(await enrichWithProfileAllergies(appointment), doctor.fullName);
   });

@@ -172,6 +172,14 @@ const medicalRecordSchema = new mongoose.Schema(
       type: Number,
       default: 1,
     },
+    completedLocked: {
+      type: Boolean,
+      default: false,
+    },
+    writeFenceToken: {
+      type: String,
+      default: null,
+    },
   },
   {
     timestamps: true,

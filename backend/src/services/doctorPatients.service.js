@@ -22,8 +22,8 @@ const slugName = (name) =>
 
 const digitsOnly = (value) => String(value || '').replace(/\D+/g, '');
 
-const profileMatchKey = (ownerId, fullName, dob, phoneNumber) =>
-  `${ownerId}|${normalizeFold(fullName)}|${normalizeFold(dob)}|${digitsOnly(phoneNumber)}`;
+const profileMatchKey = (ownerId, fullName, dob, phoneNumber, gender) =>
+  `${ownerId}|${normalizeFold(fullName)}|${normalizeFold(dob)}|${digitsOnly(phoneNumber)}|${normalizeFold(gender || 'other')}`;
 
 const dedupeStrings = (...lists) => {
   const seen = new Set();
@@ -74,7 +74,7 @@ const buildInlinePatientKey = (ownerId, fullName, dob, phoneNumber, gender) => {
 const buildUniqueProfileLookup = (profiles) => {
   const buckets = new Map();
   for (const prof of profiles) {
-    const k = profileMatchKey(prof.ownerId, prof.fullName, prof.dob, prof.phoneNumber);
+    const k = profileMatchKey(prof.ownerId, prof.fullName, prof.dob, prof.phoneNumber, prof.gender);
     if (!buckets.has(k)) buckets.set(k, []);
     buckets.get(k).push(prof);
   }
@@ -91,7 +91,7 @@ const buildPatientEntriesForAppointment = (appointment, ownerUserMap, uniqueProf
     const owner = ownerUserMap.get(appointment.patientId);
     const fullName = owner?.fullName || 'Bệnh nhân';
     const matchedProfile = uniqueProfileLookup.get(
-      profileMatchKey(appointment.patientId, fullName, null, owner?.phoneNumber),
+      profileMatchKey(appointment.patientId, fullName, null, owner?.phoneNumber, owner?.gender),
     );
     return [
       {
@@ -125,7 +125,7 @@ const buildPatientEntriesForAppointment = (appointment, ownerUserMap, uniqueProf
     let resolvedProfileId = hasExplicitProfile ? pid : null;
     if (!resolvedProfileId) {
       const matched = uniqueProfileLookup.get(
-        profileMatchKey(appointment.patientId, fullName, dob, phoneNumber),
+        profileMatchKey(appointment.patientId, fullName, dob, phoneNumber, gender),
       );
       if (matched?.id) resolvedProfileId = matched.id;
     }

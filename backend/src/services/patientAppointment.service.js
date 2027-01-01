@@ -494,6 +494,9 @@ async function bookAppointment(user, query = {}, body = {}) {
     currentMedications: intakeCurrentMedications || snapshotPatients.map((p) => p.intake?.currentMedications).filter(Boolean).join('; ') || null,
     allergies: allPatientsAllergies,
     medicalHistory: allPatientsMedicalHistory,
+    unattributedAllergies: snapshotPatients.length > 1 ? intakeAllergies : [],
+    unattributedMedicalHistory: snapshotPatients.length > 1 ? intakeMedicalHistory : [],
+    unattributedCurrentMedications: snapshotPatients.length > 1 ? (intakeCurrentMedications || null) : null,
     weightKg: intakeWeightKg || snapshotPatients.find((p) => p.intake?.weightKg)?.intake?.weightKg || null,
     heightCm: intakeHeightCm || snapshotPatients.find((p) => p.intake?.heightCm)?.intake?.heightCm || null,
     notes: intakeNotes,
@@ -602,6 +605,7 @@ async function bookAppointment(user, query = {}, body = {}) {
       const exists = await PatientProfile.findOne({
         ownerId: user.id,
         fullName: newP.fullName,
+        gender: newP.gender,
         dob: newP.dob,
         phoneNumber: newP.phoneNumber,
         isArchived: false,

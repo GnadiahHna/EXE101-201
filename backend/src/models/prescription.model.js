@@ -121,6 +121,10 @@ const prescriptionSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    lineIndex: {
+      type: Number,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -130,6 +134,10 @@ const prescriptionSchema = new mongoose.Schema(
 prescriptionSchema.index({ appointmentId: 1, patientIndex: 1, version: -1, id: 1 });
 prescriptionSchema.index({ appointmentId: 1, isLatest: 1, patientIndex: 1 });
 prescriptionSchema.index({ patientProfileId: 1, createdAt: -1 });
+prescriptionSchema.index(
+  { appointmentId: 1, patientIndex: 1, version: 1, lineIndex: 1 },
+  { unique: true, partialFilterExpression: { lineIndex: { $type: 'number' } } },
+);
 
 prescriptionSchema.plugin(baseSchemaPlugin, {
   sequenceName: 'prescriptions',

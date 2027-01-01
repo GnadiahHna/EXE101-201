@@ -12,27 +12,70 @@ const CONTENT_WIDTH = PAGE_WIDTH - MARGIN_LEFT - MARGIN_RIGHT;
 const TOP_Y = 800;
 const BOTTOM_Y = 56;
 
+const VULGAR_FRACTIONS = Object.freeze({
+  '¼': '1/4',
+  '½': '1/2',
+  '¾': '3/4',
+  '⅐': '1/7',
+  '⅑': '1/9',
+  '⅒': '1/10',
+  '⅓': '1/3',
+  '⅔': '2/3',
+  '⅕': '1/5',
+  '⅖': '2/5',
+  '⅗': '3/5',
+  '⅘': '4/5',
+  '⅙': '1/6',
+  '⅚': '5/6',
+  '⅛': '1/8',
+  '⅜': '3/8',
+  '⅝': '5/8',
+  '⅞': '7/8',
+  '↉': '0/3',
+});
+
+const SUPERSCRIPT_MAP = Object.freeze({
+  '⁰': '0',
+  '¹': '1',
+  '²': '2',
+  '³': '3',
+  '⁴': '4',
+  '⁵': '5',
+  '⁶': '6',
+  '⁷': '7',
+  '⁸': '8',
+  '⁹': '9',
+  '⁺': '+',
+  '⁻': '-',
+});
+
+const SUBSCRIPT_MAP = Object.freeze({
+  '₀': '0',
+  '₁': '1',
+  '₂': '2',
+  '₃': '3',
+  '₄': '4',
+  '₅': '5',
+  '₆': '6',
+  '₇': '7',
+  '₈': '8',
+  '₉': '9',
+  '₊': '+',
+  '₋': '-',
+});
+
 const normalizeClinicalSymbols = (input) =>
   String(input)
     .replace(/[µμ]g/gi, 'mcg')
     .replace(/[µμ]l/gi, 'mcl')
     .replace(/[µμ]mol/gi, 'mcmol')
     .replace(/[µμ]/g, 'u')
-    .replace(/½/g, '1/2')
-    .replace(/¼/g, '1/4')
-    .replace(/¾/g, '3/4')
-    .replace(/⅓/g, '1/3')
-    .replace(/⅔/g, '2/3')
-    .replace(/⅛/g, '1/8')
-    .replace(/⅜/g, '3/8')
-    .replace(/⅝/g, '5/8')
-    .replace(/⅞/g, '7/8')
-    .replace(/⅕/g, '1/5')
-    .replace(/⅖/g, '2/5')
-    .replace(/⅗/g, '3/5')
-    .replace(/⅘/g, '4/5')
-    .replace(/⅙/g, '1/6')
-    .replace(/⅚/g, '5/6')
+    .replace(/(\d)?([¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞↉])/g, (_, prevDigit, frac) =>
+      prevDigit ? `${prevDigit} ${VULGAR_FRACTIONS[frac]}` : VULGAR_FRACTIONS[frac],
+    )
+    .replace(/[⁄∕]/g, '/')
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+/g, (run) => `^${[...run].map((c) => SUPERSCRIPT_MAP[c]).join('')}`)
+    .replace(/[₀₁₂₃₄₅₆₇₈₉₊₋]/g, (c) => SUBSCRIPT_MAP[c])
     .replace(/×/g, 'x')
     .replace(/÷/g, '/')
     .replace(/±/g, '+/-')
@@ -43,8 +86,6 @@ const normalizeClinicalSymbols = (input) =>
     .replace(/[–—]/g, '-')
     .replace(/°C/g, ' C')
     .replace(/°/g, ' do ')
-    .replace(/²/g, '^2')
-    .replace(/³/g, '^3')
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"');
 

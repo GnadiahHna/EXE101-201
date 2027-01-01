@@ -625,7 +625,7 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
     assert.equal((await apiReq('GET', '/doctor/patients', { token: receptionistToken })).status, 403);
   });
 
-  it('6. PDF preserves clinical Unicode symbols (50 mcg, 1/2 vien) and wrapText keeps all 93 chars without truncation', () => {
+  it('6. PDF preserves clinical Unicode symbols (50 mcg, 1/2 vien, 1 1/2 vien, 1/10 vien, 10^6 IU, SpO2) and wrapText keeps all 93 chars without truncation', () => {
     const { buildPrescriptionPdfBuffer } = require('../src/utils/prescriptionPdf');
     const longWord = 'A'.repeat(93);
     const pdfBuf = buildPrescriptionPdfBuffer({
@@ -634,20 +634,31 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
       patient: { fullName: 'Test Unicode', gender: 'Male' },
       doctor: { fullName: 'BS Test', degree: 'BS', practiceLicenseNo: '00001/TEST' },
       version: 1,
+      emr: { diagnosis: 'Theo dõi SpO₂' },
       medicines: [
         {
           medicineName: 'Levothyroxine',
           strength: '50 µg',
           dose: '½ viên',
-          dosage: '50 µg',
+          frequency: '⅒ viên mỗi tối',
+          quantity: '10⁶ IU',
           duration: '30 ngày',
           instructions: longWord,
+        },
+        {
+          medicineName: 'Calcium D3',
+          dosage: '1½ viên',
+          duration: '14 ngày',
         },
       ],
     });
     const pdfText = pdfBuf.toString('latin1');
     assert.ok(pdfText.includes('50 mcg'), 'expected µg to normalize to mcg');
     assert.ok(pdfText.includes('1/2 vien'), 'expected ½ viên to normalize to 1/2 vien');
+    assert.ok(pdfText.includes('1 1/2 vien'), 'expected 1½ viên to normalize to 1 1/2 vien');
+    assert.ok(pdfText.includes('1/10 vien'), 'expected ⅒ viên to normalize to 1/10 vien');
+    assert.ok(pdfText.includes('10^6 IU'), 'expected 10⁶ IU to normalize to 10^6 IU');
+    assert.ok(pdfText.includes('SpO2'), 'expected SpO₂ to normalize to SpO2');
 
     // Reconstruct every emitted PDF text string literal `(…) Tj` and verify all 93 As survived
     const tjLiterals = [...pdfText.matchAll(/\(([^()]*)\) Tj/g)].map((m) => m[1]);
@@ -1051,5 +1062,441 @@ describe('Issue #58: EMR, TT 52/2017/TT-BYT Prescriptions, Immutable Versioning,
     assert.ok(archRow.allergies.includes('Sulfa'));
     const archHist = await apiReq('GET', `/doctor/patients/${encodeURIComponent(archRow.patientKey)}/history`, { token: doctor1Token });
     assert.ok(archHist.body.data.patient.allergies.includes('Sulfa'));
+  });
+
+  it('11. Overlapping body.intake.allergies and patient[1].intake.allergies still warns patientIndex=0, while isolated patient[1] allergy does not', async () => {
+    const patientAppointmentService = require('../src/services/patientAppointment.service');
+    const bookingShiftDate = futureDate(3);
+    const bookingShift = await DoctorShift.create({
+      id: 58511,
+      doctorId: doctor1.id,
+      date: bookingShiftDate,
+      shift: 'MORNING',
+      startTime: '08:00',
+      endTime: '11:00',
+      status: 'ACTIVE',
+      slots: [
+        { id: 5851101, slotNumber: 1, startTime: '08:00', endTime: '08:20', status: 'AVAILABLE' },
+        { id: 5851102, slotNumber: 2, startTime: '08:20', endTime: '08:40', status: 'AVAILABLE' },
+        { id: 5851103, slotNumber: 3, startTime: '08:40', endTime: '09:00', status: 'AVAILABLE' },
+        { id: 5851104, slotNumber: 4, startTime: '09:00', endTime: '09:20', status: 'AVAILABLE' },
+      ],
+    });
+
+    const patOverlap = await User.create({
+      id: 58211,
+      email: 'pat.overlap.i58@test.com',
+      password: await bcrypt.hash('Secret@123', 8),
+      fullName: 'Overlap Booking Owner',
+      phoneNumber: '0904111222',
+      userType: ROLES.PATIENT,
+      gender: 'Male',
+      isEnable: true,
+    });
+
+    // Case A: body.intake.allergies=['Penicillin'] AND patients[1].intake.allergies=['Penicillin']
+    const overlapBooked = await patientAppointmentService.bookAppointment(
+      patOverlap,
+      { specialtyId: specialty.id, doctorId: doctor1.id },
+      {
+        shiftId: bookingShift.id,
+        slotIds: [5851101, 5851102],
+        type: 'OFFLINE',
+        reason: 'Khám 2 người có dị ứng trùng top-level',
+        intake: { symptoms: 'Sốt', allergies: ['Penicillin'] },
+        patients: [
+          {
+            fullName: 'Overlap Patient One',
+            gender: 'Male',
+            dob: '1990-01-10',
+            phoneNumber: '0904111223',
+            relationship: 'SELF',
+            intake: { symptoms: 'Ho nhẹ', allergies: [] },
+          },
+          {
+            fullName: 'Overlap Patient Two',
+            gender: 'Female',
+            dob: '1993-05-12',
+            phoneNumber: '0904111224',
+            relationship: 'SPOUSE',
+            intake: { symptoms: 'Đau họng', allergies: ['Penicillin'] },
+          },
+        ],
+      },
+    );
+    const overlapApptId = overlapBooked.id;
+    const overlapDoc = await Appointment.findOne({ id: overlapApptId }).lean();
+    assert.deepEqual(overlapDoc.intake.unattributedAllergies, ['Penicillin']);
+    await Appointment.updateOne({ id: overlapApptId }, { $set: { status: APPOINTMENT_STATUSES.IN_PROGRESS } });
+
+    const overlapBlocked = await apiReq('POST', `/prescriptions/batch-create/${overlapApptId}`, {
+      token: doctor1Token,
+      body: {
+        patientIndex: 0,
+        prescriptions: [{ medicineName: 'Amoxicillin 500mg', dosage: '500 mg', duration: '5 ngày' }],
+      },
+    });
+    assert.equal(overlapBlocked.status, 409, JSON.stringify(overlapBlocked.body));
+    assert.equal(overlapBlocked.body?.error?.code, 'ALLERGY_WARNING');
+
+    // Case B: empty body.intake.allergies, ONLY patients[1] has Penicillin -> patientIndex=0 succeeds
+    const isolatedBooked = await patientAppointmentService.bookAppointment(
+      patOverlap,
+      { specialtyId: specialty.id, doctorId: doctor1.id },
+      {
+        shiftId: bookingShift.id,
+        slotIds: [5851103, 5851104],
+        type: 'OFFLINE',
+        reason: 'Khám 2 người dị ứng cô lập',
+        intake: { symptoms: 'Khám tổng quát', allergies: [] },
+        patients: [
+          {
+            fullName: 'Isolated Patient One',
+            gender: 'Male',
+            dob: '1990-01-11',
+            phoneNumber: '0904111225',
+            relationship: 'SELF',
+            intake: { symptoms: 'Ho nhẹ', allergies: [] },
+          },
+          {
+            fullName: 'Isolated Patient Two',
+            gender: 'Female',
+            dob: '1993-05-13',
+            phoneNumber: '0904111226',
+            relationship: 'SPOUSE',
+            intake: { symptoms: 'Đau họng', allergies: ['Penicillin'] },
+          },
+        ],
+      },
+    );
+    const isolatedApptId = isolatedBooked.id;
+    const isolatedDoc = await Appointment.findOne({ id: isolatedApptId }).lean();
+    assert.deepEqual(isolatedDoc.intake.unattributedAllergies, []);
+    await Appointment.updateOne({ id: isolatedApptId }, { $set: { status: APPOINTMENT_STATUSES.IN_PROGRESS } });
+
+    const isolatedOk = await apiReq('POST', `/prescriptions/batch-create/${isolatedApptId}`, {
+      token: doctor1Token,
+      body: {
+        patientIndex: 0,
+        prescriptions: [{ medicineName: 'Amoxicillin 500mg', dosage: '500 mg', duration: '5 ngày' }],
+      },
+    });
+    assert.equal(isolatedOk.status, 201, JSON.stringify(isolatedOk.body));
+  });
+
+  it('12. Twins with same fullName, same dob, no phoneNumber, different gender get separate profiles & patientKeys (including legacy id:null)', async () => {
+    const patientAppointmentService = require('../src/services/patientAppointment.service');
+    const twinShift = await DoctorShift.create({
+      id: 58512,
+      doctorId: doctor1.id,
+      date: futureDate(4),
+      shift: 'MORNING',
+      startTime: '08:00',
+      endTime: '10:00',
+      status: 'ACTIVE',
+      slots: [
+        { id: 5851201, slotNumber: 1, startTime: '08:00', endTime: '08:20', status: 'AVAILABLE' },
+        { id: 5851202, slotNumber: 2, startTime: '08:20', endTime: '08:40', status: 'AVAILABLE' },
+      ],
+    });
+
+    const patTwins = await User.create({
+      id: 58212,
+      email: 'pat.twins.i58@test.com',
+      password: await bcrypt.hash('Secret@123', 8),
+      fullName: 'Twin Parent',
+      phoneNumber: '0905222333',
+      userType: ROLES.PATIENT,
+      gender: 'Female',
+      isEnable: true,
+    });
+
+    const booked = await patientAppointmentService.bookAppointment(
+      patTwins,
+      { specialtyId: specialty.id, doctorId: doctor1.id },
+      {
+        shiftId: twinShift.id,
+        slotIds: [5851201, 5851202],
+        type: 'OFFLINE',
+        reason: 'Khám hai bé song sinh',
+        patients: [
+          {
+            fullName: 'Bé Song Sinh',
+            gender: 'Male',
+            dob: '2021-07-07',
+            relationship: 'CHILD',
+          },
+          {
+            fullName: 'Bé Song Sinh',
+            gender: 'Female',
+            dob: '2021-07-07',
+            relationship: 'CHILD',
+          },
+        ],
+      },
+    );
+
+    const apptDoc = await Appointment.findOne({ id: booked.id }).lean();
+    assert.ok(apptDoc.patients[0].id, 'expected male twin to auto-save profile id');
+    assert.ok(apptDoc.patients[1].id, 'expected female twin to auto-save profile id');
+    assert.notEqual(apptDoc.patients[0].id, apptDoc.patients[1].id, 'twins of different genders must not share PatientProfile.id');
+
+    await MedicalRecord.create([
+      { appointmentId: apptDoc.id, patientId: patTwins.id, patientIndex: 0, patientProfileId: apptDoc.patients[0].id, doctorId: doctor1.id, diagnosis: 'Chẩn đoán bé trai' },
+      { appointmentId: apptDoc.id, patientId: patTwins.id, patientIndex: 1, patientProfileId: apptDoc.patients[1].id, doctorId: doctor1.id, diagnosis: 'Chẩn đoán bé gái' },
+    ]);
+
+    // Also add a legacy id:null Female snapshot matching an existing Male-only profile to verify profileMatchKey checks gender
+    const maleOnlyProfile = await PatientProfile.create({
+      id: 58492,
+      ownerId: patTwins.id,
+      fullName: 'Nguyễn Legacy Gender',
+      gender: 'Male',
+      dob: '2000-02-02',
+      phoneNumber: null,
+      relationship: 'OTHER',
+      isArchived: false,
+    });
+    await Appointment.create({
+      id: 58629,
+      appointmentNo: 'OFF580029',
+      patientId: patTwins.id,
+      doctorId: doctor1.id,
+      specialtyId: specialty.id,
+      shiftId: shift.id,
+      appointmentDate: shift.date,
+      appointmentTime: '11:40',
+      status: APPOINTMENT_STATUSES.COMPLETED,
+      patients: [{ id: null, fullName: 'Nguyễn Legacy Gender', gender: 'Female', dob: '2000-02-02', phoneNumber: null, relationship: 'OTHER' }],
+    });
+
+    const listRes = await apiReq('GET', '/doctor/patients?limit=100', { token: doctor1Token });
+    assert.equal(listRes.status, 200);
+    const twinRows = listRes.body.data.filter((r) => r.fullName === 'Bé Song Sinh');
+    assert.equal(twinRows.length, 2);
+    assert.notEqual(twinRows[0].patientKey, twinRows[1].patientKey);
+
+    const diags = new Set();
+    for (const row of twinRows) {
+      const hist = await apiReq('GET', `/doctor/patients/${encodeURIComponent(row.patientKey)}/history`, { token: doctor1Token });
+      assert.equal(hist.status, 200);
+      assert.equal(hist.body.data.visits.length, 1);
+      diags.add(hist.body.data.visits[0].medicalRecord?.diagnosis);
+    }
+    assert.deepEqual([...diags].sort(), ['Chẩn đoán bé gái', 'Chẩn đoán bé trai']);
+
+    const legacyGenderRow = listRes.body.data.find((r) => r.fullName === 'Nguyễn Legacy Gender');
+    assert.ok(legacyGenderRow);
+    assert.notEqual(legacyGenderRow.patientKey, `profile:${maleOnlyProfile.id}`);
+    assert.ok(legacyGenderRow.patientKey.startsWith('inline:'));
+  });
+
+  it('13. Fencing survives >15s lock expiry for Prescription versioning, Rx vs COMPLETED cross-race, and EMR vs COMPLETED', async () => {
+    const { JobLock } = require('../src/models');
+    const { createFakeClock, getClock, setClock } = require('../src/services/clock.service');
+    await Promise.all([JobLock.syncIndexes(), Prescription.syncIndexes()]);
+
+    const prevTxFlag = process.env.ENABLE_MONGO_TRANSACTIONS;
+    process.env.ENABLE_MONGO_TRANSACTIONS = 'false';
+    const origClock = getClock();
+    const fakeClock = createFakeClock(new Date());
+    setClock(fakeClock);
+
+    const createDeferred = () => {
+      let resolve;
+      const promise = new Promise((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+
+    try {
+      // 13a. Prescription update held >15s while lock expires and Request 2 wins v2
+      const rxAppt = await Appointment.create({
+        id: 58630,
+        appointmentNo: 'OFF580030',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '08:15',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      const v1Seed = await apiReq('POST', `/prescriptions/batch-create/${rxAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Vitamin C 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+      });
+      assert.equal(v1Seed.status, 201, JSON.stringify(v1Seed.body));
+
+      const rxReq1Paused = createDeferred();
+      const rxReq1Resume = createDeferred();
+      const origRxFind = Prescription.find.bind(Prescription);
+      let pausedOnce = false;
+      Prescription.find = function (...args) {
+        const q = origRxFind(...args);
+        const filter = args[0] || {};
+        if (!pausedOnce && filter.appointmentId === rxAppt.id) {
+          pausedOnce = true;
+          const origLean = q.lean.bind(q);
+          q.lean = async () => {
+            const res = await origLean();
+            rxReq1Paused.resolve();
+            await rxReq1Resume.promise;
+            return res;
+          };
+        }
+        return q;
+      };
+
+      const req1Promise = apiReq('PUT', `/prescriptions/update/${rxAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '5 ngày' }] },
+      });
+
+      await rxReq1Paused.promise;
+      fakeClock.advanceByMs(16000);
+
+      const req2Res = await apiReq('PUT', `/prescriptions/update/${rxAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Ibuprofen 400mg', dosage: '400 mg', duration: '4 ngày' }] },
+      });
+      assert.equal(req2Res.status, 200, JSON.stringify(req2Res.body));
+      assert.equal(req2Res.body.data[0].version, 2);
+
+      rxReq1Resume.resolve();
+      const req1Res = await req1Promise;
+      Prescription.find = origRxFind;
+
+      assert.equal(req1Res.status, 409, JSON.stringify(req1Res.body));
+      assert.equal(req1Res.body?.error?.code, 'CONCURRENT_PRESCRIPTION_UPDATE');
+      const rxLatest = await Prescription.find({ appointmentId: rxAppt.id, isLatest: true }).lean();
+      assert.equal(rxLatest.length, 1);
+      assert.equal(rxLatest[0].version, 2);
+      assert.equal(rxLatest[0].medicineName, 'Ibuprofen 400mg');
+
+      // 13b. Prescription update paused while appointment completes -> blocked 409, retains v1 only
+      const crossAppt = await Appointment.create({
+        id: 58631,
+        appointmentNo: 'OFF580031',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '08:35',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('POST', `/prescriptions/batch-create/${crossAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Vitamin B1', dosage: '100 mg', duration: '5 ngày' }] },
+      });
+
+      const crossPaused = createDeferred();
+      const crossResume = createDeferred();
+      let crossPausedOnce = false;
+      Prescription.find = function (...args) {
+        const q = origRxFind(...args);
+        const filter = args[0] || {};
+        if (!crossPausedOnce && filter.appointmentId === crossAppt.id) {
+          crossPausedOnce = true;
+          const origLean = q.lean.bind(q);
+          q.lean = async () => {
+            const res = await origLean();
+            crossPaused.resolve();
+            await crossResume.promise;
+            return res;
+          };
+        }
+        return q;
+      };
+
+      const crossUpdatePromise = apiReq('PUT', `/prescriptions/update/${crossAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Vitamin B6', dosage: '50 mg', duration: '5 ngày' }] },
+      });
+      await crossPaused.promise;
+      fakeClock.advanceByMs(16000);
+
+      const crossComplete = await apiReq('PUT', `/appointments/complete/${crossAppt.id}`, { token: doctor1Token });
+      assert.equal(crossComplete.status, 200, JSON.stringify(crossComplete.body));
+
+      crossResume.resolve();
+      const crossUpdateRes = await crossUpdatePromise;
+      Prescription.find = origRxFind;
+
+      assert.equal(crossUpdateRes.status, 409, JSON.stringify(crossUpdateRes.body));
+      const crossRows = await Prescription.find({ appointmentId: crossAppt.id }).lean();
+      assert.equal(crossRows.length, 1);
+      assert.equal(crossRows[0].medicineName, 'Vitamin B1');
+      assert.equal(crossRows[0].isLatest, true);
+
+      // 13c. EMR upsertRecord held >15s while lock expires and completeAppointment locks EMR -> blocked 409
+      const emrAppt = await Appointment.create({
+        id: 58632,
+        appointmentNo: 'OFF580032',
+        patientId: patient1.id,
+        doctorId: doctor1.id,
+        specialtyId: specialty.id,
+        shiftId: shift.id,
+        appointmentDate: shift.date,
+        appointmentTime: '09:15',
+        status: APPOINTMENT_STATUSES.IN_PROGRESS,
+        patients: [{ id: profileDad.id, fullName: profileDad.fullName, relationship: 'SELF' }],
+      });
+      await apiReq('POST', `/prescriptions/batch-create/${emrAppt.id}`, {
+        token: doctor1Token,
+        body: { prescriptions: [{ medicineName: 'Paracetamol 500mg', dosage: '500 mg', duration: '3 ngày' }] },
+      });
+      const origEmrSave = await apiReq('PUT', `/emr/appointments/${emrAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Chẩn đoán gốc trước hoàn tất' },
+      });
+      assert.equal(origEmrSave.status, 200);
+
+      const emrPaused = createDeferred();
+      const emrResume = createDeferred();
+      const origEmrFindOne = MedicalRecord.findOne.bind(MedicalRecord);
+      let emrPausedOnce = false;
+      MedicalRecord.findOne = function (...args) {
+        const q = origEmrFindOne(...args);
+        const filter = args[0] || {};
+        if (!emrPausedOnce && filter.appointmentId === emrAppt.id) {
+          emrPausedOnce = true;
+          const origLean = q.lean.bind(q);
+          q.lean = async () => {
+            const res = await origLean();
+            emrPaused.resolve();
+            await emrResume.promise;
+            return res;
+          };
+        }
+        return q;
+      };
+
+      const staleEmrPromise = apiReq('PUT', `/emr/appointments/${emrAppt.id}`, {
+        token: doctor1Token,
+        body: { diagnosis: 'Ghi đè sau 15s' },
+      });
+      await emrPaused.promise;
+      fakeClock.advanceByMs(16000);
+
+      const emrCompleteRes = await apiReq('PUT', `/appointments/complete/${emrAppt.id}`, { token: doctor1Token });
+      assert.equal(emrCompleteRes.status, 200, JSON.stringify(emrCompleteRes.body));
+
+      emrResume.resolve();
+      const staleEmrRes = await staleEmrPromise;
+      MedicalRecord.findOne = origEmrFindOne;
+
+      assert.equal(staleEmrRes.status, 409, JSON.stringify(staleEmrRes.body));
+      assert.equal(staleEmrRes.body?.error?.code, 'CONCURRENT_CLINICAL_UPDATE');
+      const finalEmr = await MedicalRecord.findOne({ appointmentId: emrAppt.id, patientIndex: 0 }).lean();
+      assert.equal(finalEmr.diagnosis, 'Chẩn đoán gốc trước hoàn tất');
+      assert.equal(finalEmr.completedLocked, true);
+    } finally {
+      setClock(origClock);
+      if (prevTxFlag === undefined) delete process.env.ENABLE_MONGO_TRANSACTIONS;
+      else process.env.ENABLE_MONGO_TRANSACTIONS = prevTxFlag;
+    }
   });
 });
