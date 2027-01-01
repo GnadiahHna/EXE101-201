@@ -238,6 +238,18 @@ const appointmentSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: () => ({}),
     },
+    prescriptionSyncPending: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
+    },
+    emrCommittedTokens: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
+    },
+    emrSyncPending: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
+    },
     intakeSummary: {
       type: String,
       default: null,

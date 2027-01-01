@@ -7,10 +7,14 @@ const auditService = require('./audit.service');
 const {
   buildPatientScopeFilter,
   filterLatestPerPatient,
+  reconcilePendingPrescriptionsForAppointment,
   resolveTargetPatient,
   serialize,
 } = require('./doctorPrescription.service');
-const { getAccessibleAppointment } = require('./emr.service');
+const {
+  getAccessibleAppointment,
+  reconcilePendingEmrForAppointment,
+} = require('./emr.service');
 
 const isPresent = (val) => val !== undefined && val !== null && String(val).trim() !== '';
 
@@ -20,6 +24,11 @@ const getPrintData = async (actor, appointmentId, query = {}, req = null, opts =
     patientIndex: query.patientIndex,
     patientProfileId: query.patientProfileId,
   });
+
+  await Promise.all([
+    reconcilePendingPrescriptionsForAppointment(appointment, target.patientIndex),
+    reconcilePendingEmrForAppointment(appointment, target.patientIndex),
+  ]);
 
   const patientScope = {
     ...buildPatientScopeFilter(appointment.id, target.patientIndex),
@@ -58,7 +67,7 @@ const getPrintData = async (actor, appointmentId, query = {}, req = null, opts =
       patientIndex: target.patientIndex,
       isCommitted: { $ne: false },
     })
-      .select(isPatientView ? '-internalNotes' : '')
+      .select(isPatientView ? '-internalNotes -pendingWrite -writeFenceToken' : '-pendingWrite -writeFenceToken')
       .lean(),
   ]);
 
@@ -158,9 +167,11 @@ const getPrintData = async (actor, appointmentId, query = {}, req = null, opts =
 
 const getHistory = async (actor, appointmentId, query = {}, req = null) => {
   const { appointment, isPatientView } = await getAccessibleAppointment(actor, appointmentId);
+  const hasPatientFilter = isPresent(query.patientIndex) || isPresent(query.patientProfileId);
+  const target = hasPatientFilter ? resolveTargetPatient(appointment, query) : null;
+  await reconcilePendingPrescriptionsForAppointment(appointment, target?.patientIndex ?? null);
   const filter = { appointmentId: appointment.id, isCommitted: { $ne: false } };
-  if (isPresent(query.patientIndex) || isPresent(query.patientProfileId)) {
-    const target = resolveTargetPatient(appointment, query);
+  if (target) {
     Object.assign(filter, buildPatientScopeFilter(appointment.id, target.patientIndex));
   }
 

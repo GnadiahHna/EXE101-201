@@ -2,8 +2,15 @@ const crypto = require('crypto');
 const { Appointment, MedicalRecord, PatientProfile, Prescription, Specialty, User } = require('../models');
 const ApiError = require('../utils/ApiError');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
-const { filterLatestPerPatient, serialize: serializePrescriptions } = require('./doctorPrescription.service');
-const { serializeRecord } = require('./emr.service');
+const {
+  filterLatestPerPatient,
+  reconcilePendingPrescriptionsForAppointment,
+  serialize: serializePrescriptions,
+} = require('./doctorPrescription.service');
+const {
+  reconcilePendingEmrForAppointment,
+  serializeRecord,
+} = require('./emr.service');
 
 const normalizeFold = (value) =>
   String(value || '')
@@ -192,6 +199,12 @@ const listPatients = async (doctor, query = {}) => {
   if (explicitProfileIds.length > 0) profileQueryOr.push({ id: { $in: explicitProfileIds } });
   if (ownerIds.length > 0) profileQueryOr.push({ ownerId: { $in: ownerIds } });
 
+  for (const appt of appointments) {
+    if (appt.emrSyncPending && Object.keys(appt.emrSyncPending).length > 0) {
+      await reconcilePendingEmrForAppointment(appt);
+    }
+  }
+
   const [owners, profiles, records] = await Promise.all([
     missingOwnerIds.length > 0
       ? User.find({ id: { $in: missingOwnerIds } }).select('id fullName gender phoneNumber').lean()
@@ -348,6 +361,15 @@ const getPatientHistory = async (doctor, rawPatientKey) => {
   const specialtyIds = Array.from(new Set(matchedVisits.map((v) => v.appointment.specialtyId).filter(Boolean)));
   const firstEntry = matchedVisits[0].entry;
   const profile = firstEntry.patientProfileId ? profileMap.get(firstEntry.patientProfileId) : null;
+
+  for (const { appointment } of matchedVisits) {
+    if (appointment.emrSyncPending && Object.keys(appointment.emrSyncPending).length > 0) {
+      await reconcilePendingEmrForAppointment(appointment);
+    }
+    if (appointment.prescriptionSyncPending && Object.keys(appointment.prescriptionSyncPending).length > 0) {
+      await reconcilePendingPrescriptionsForAppointment(appointment);
+    }
+  }
 
   const [specialties, records, prescriptions] = await Promise.all([
     specialtyIds.length > 0

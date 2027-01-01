@@ -185,6 +185,10 @@ const medicalRecordSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    pendingWrite: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
   },
   {
     timestamps: true,

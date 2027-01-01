@@ -86,7 +86,7 @@ const normalizeClinicalSymbols = (input) =>
     .replace(/[⁄∕]/g, '/')
     .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+/g, (run) => `^${[...run].map((c) => SUPERSCRIPT_MAP[c]).join('')}`)
     .replace(/[₀₁₂₃₄₅₆₇₈₉₊₋]/g, (c) => SUBSCRIPT_MAP[c])
-    .replace(/×/g, 'x')
+    .replace(/[×·⋅]/g, 'x')
     .replace(/÷/g, '/')
     .replace(/±/g, '+/-')
     .replace(/≤/g, '<=')
@@ -99,7 +99,7 @@ const normalizeClinicalSymbols = (input) =>
     .replace(/°/g, ' do ')
     .replace(/‰/g, ' o/oo')
     .replace(/…/g, '...')
-    .replace(/[·•]/g, '-')
+    .replace(/•/g, '-')
     .replace(/[\u00A0\u2000-\u200B\u202F\uFEFF]/g, ' ')
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"');

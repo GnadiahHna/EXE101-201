@@ -14,8 +14,10 @@ const auditService = require('./audit.service');
 const {
   buildPatientScopeFilter,
   filterLatestPerPatient,
+  reconcilePendingPrescriptionsForAppointment,
   resolveTargetPatient,
 } = require('./doctorPrescription.service');
+const { reconcilePendingEmrForAppointment } = require('./emr.service');
 
 const isPresent = (val) => val !== undefined && val !== null && String(val).trim() !== '';
 
@@ -57,6 +59,11 @@ class PatientPrescriptionService {
     if (!appointment) {
       throw new ApiError(404, 'Không tìm thấy lịch hẹn hoặc lịch hẹn không thuộc về bạn', 'APPOINTMENT_NOT_FOUND');
     }
+
+    await Promise.all([
+      reconcilePendingPrescriptionsForAppointment(appointment),
+      reconcilePendingEmrForAppointment(appointment),
+    ]);
 
     const hasPatientFilter = isPresent(query?.patientIndex) || isPresent(query?.patientProfileId);
     const prescriptionFilter = { appointmentId: appointment.id, isCommitted: { $ne: false } };
@@ -140,7 +147,7 @@ class PatientPrescriptionService {
       isCommitted: { $ne: false },
     })
       .sort({ patientIndex: 1 })
-      .select('-internalNotes')
+      .select('-internalNotes -pendingWrite -writeFenceToken')
       .lean();
     const medicalRecords = rawRecords.map((rec) => ({
       id: rec.id,

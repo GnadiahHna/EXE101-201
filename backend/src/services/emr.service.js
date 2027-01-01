@@ -310,11 +310,13 @@ const serializeRecord = (record, { isPatientView = false } = {}) => {
 
 const getByAppointment = async (actor, appointmentId, req = null) => {
   const { appointment, isPatientView } = await getAccessibleAppointment(actor, appointmentId);
+  await reconcilePendingEmrForAppointment(appointment);
   const query = MedicalRecord.find({
     appointmentId: appointment.id,
     isCommitted: { $ne: false },
   }).sort({ patientIndex: 1 });
-  if (isPatientView) query.select('-internalNotes');
+  if (isPatientView) query.select('-internalNotes -pendingWrite -writeFenceToken');
+  else query.select('-pendingWrite -writeFenceToken');
   const records = await query.lean();
 
   // Audit PHI read without logging clinical contents or internalNotes
@@ -455,33 +457,250 @@ const upsertMedicalRecordDoc = async (
   );
 };
 
-const rollbackEmrFenceWrite = async (appointmentId, patientIndex, { created, beforeSnapshot, lockToken }) => {
-  if (created) {
-    await MedicalRecord.deleteOne({
+const applyCommittedEmrWrite = async (appointmentId, patientIndex, token) => {
+  if (!token) {
+    return MedicalRecord.findOne({
       appointmentId,
       patientIndex,
-      writeFenceToken: lockToken,
+      isCommitted: { $ne: false },
+    }).lean();
+  }
+  const pendingField = `emrSyncPending.${patientIndex}`;
+
+  const promoted = await MedicalRecord.findOneAndUpdate(
+    {
+      appointmentId,
+      patientIndex,
       isCommitted: false,
-    }).catch(() => {});
-    return;
-  }
-  if (beforeSnapshot) {
-    const restore = { ...beforeSnapshot };
-    delete restore._id;
-    delete restore.id;
-    delete restore.createdAt;
-    delete restore.updatedAt;
-    delete restore.__v;
-    delete restore.completedLocked;
-    delete restore.addenda;
-    restore.writeFenceToken = beforeSnapshot.writeFenceToken ?? null;
-    // Match writeFenceToken even if completeAppointment already flipped completedLocked=true
-    // or addAddendum appended addenda, restoring original clinical content without clobbering either.
-    await MedicalRecord.updateOne(
-      { appointmentId, patientIndex, writeFenceToken: lockToken },
-      { $set: restore },
+      writeFenceToken: token,
+    },
+    { $set: { isCommitted: true } },
+    { new: true },
+  ).lean();
+  if (promoted) {
+    await Appointment.updateOne(
+      { id: appointmentId, [pendingField]: token },
+      { $unset: { [pendingField]: '' } },
     ).catch(() => {});
+    return promoted;
   }
+
+  const docWithPending = await MedicalRecord.findOne({
+    appointmentId,
+    patientIndex,
+    'pendingWrite.token': token,
+  }).lean();
+  if (docWithPending?.pendingWrite?.token === token) {
+    const applied = await MedicalRecord.findOneAndUpdate(
+      {
+        appointmentId,
+        patientIndex,
+        'pendingWrite.token': token,
+        version: docWithPending.pendingWrite.expectedVersion,
+      },
+      {
+        $set: {
+          ...docWithPending.pendingWrite.setFields,
+          pendingWrite: null,
+          writeFenceToken: token,
+        },
+        $inc: { version: 1 },
+      },
+      { new: true, runValidators: true },
+    ).lean();
+    await Appointment.updateOne(
+      { id: appointmentId, [pendingField]: token },
+      { $unset: { [pendingField]: '' } },
+    ).catch(() => {});
+    if (applied) return applied;
+  }
+
+  await Appointment.updateOne(
+    { id: appointmentId, [pendingField]: token },
+    { $unset: { [pendingField]: '' } },
+  ).catch(() => {});
+
+  return MedicalRecord.findOne({
+    appointmentId,
+    patientIndex,
+    isCommitted: { $ne: false },
+  }).lean();
+};
+
+const reconcilePendingEmrForAppointment = async (appointmentOrId, patientIndex = null) => {
+  let appt = appointmentOrId && typeof appointmentOrId === 'object' ? appointmentOrId : null;
+  if (!appt) {
+    const id = Number(appointmentOrId);
+    if (!Number.isSafeInteger(id) || id < 1) return;
+    appt = await Appointment.findOne({ id }).select('id emrSyncPending').lean();
+  }
+  if (!appt || !appt.id) return;
+
+  const pendingMap =
+    appt.emrSyncPending && typeof appt.emrSyncPending === 'object' ? appt.emrSyncPending : null;
+  const pendingKeys = pendingMap ? Object.keys(pendingMap) : [];
+  if (pendingKeys.length === 0) return;
+
+  const targetKeys =
+    patientIndex !== null && patientIndex !== undefined
+      ? [String(patientIndex)]
+      : pendingKeys;
+
+  for (const idxKey of targetKeys) {
+    const token = pendingMap?.[idxKey];
+    if (token) {
+      await applyCommittedEmrWrite(appt.id, Number(idxKey), token);
+    }
+  }
+};
+
+const commitEmrWrite = async ({ appointment, patientIndex, setFields, lockCtx = null }) => {
+  await reconcilePendingEmrForAppointment(appointment, patientIndex);
+  const freshAppt = await Appointment.findOne({ id: appointment.id })
+    .select('id status emrCommittedTokens emrSyncPending')
+    .lean();
+  if (!freshAppt || freshAppt.status !== 'IN_PROGRESS') {
+    throw new ApiError(
+      409,
+      'Medical records can only be edited while the appointment is IN_PROGRESS. Use addendum for COMPLETED visits.',
+      'CONCURRENT_CLINICAL_UPDATE',
+    );
+  }
+
+  const prevToken = freshAppt.emrCommittedTokens?.[String(patientIndex)] ?? null;
+  const writeToken = crypto.randomUUID();
+
+  let existing = await MedicalRecord.findOne({ appointmentId: appointment.id, patientIndex }).lean();
+  if (existing && existing.isCommitted === false) {
+    if (prevToken && existing.writeFenceToken === prevToken) {
+      existing = await applyCommittedEmrWrite(appointment.id, patientIndex, prevToken);
+    } else {
+      await MedicalRecord.deleteOne({ _id: existing._id, isCommitted: false });
+      existing = null;
+    }
+  }
+  if (existing?.completedLocked) {
+    throw new ApiError(
+      409,
+      'Hồ sơ bệnh án đã khóa sau khi hoàn tất khám. Vui lòng dùng chức năng bổ sung (addendum).',
+      'CONCURRENT_CLINICAL_UPDATE',
+    );
+  }
+
+  const existedBefore = Boolean(existing);
+
+  if (lockCtx?.assertLockHeld) await lockCtx.assertLockHeld();
+
+  // Phase 1: Stage invisibly without modifying live committed fields.
+  if (!existing) {
+    try {
+      await MedicalRecord.create({
+        ...setFields,
+        appointmentId: appointment.id,
+        patientIndex,
+        version: 1,
+        completedLocked: false,
+        isCommitted: false,
+        writeFenceToken: writeToken,
+        pendingWrite: null,
+      });
+    } catch (err) {
+      if (err && err.code === 11000) {
+        throw new ApiError(
+          409,
+          'Hồ sơ bệnh án đang được cập nhật đồng thời, vui lòng tải lại và thử lại.',
+          'CONCURRENT_CLINICAL_UPDATE',
+        );
+      }
+      throw err;
+    }
+  } else {
+    const staged = await MedicalRecord.findOneAndUpdate(
+      {
+        appointmentId: appointment.id,
+        patientIndex,
+        version: existing.version,
+        isCommitted: { $ne: false },
+        completedLocked: { $ne: true },
+      },
+      {
+        $set: {
+          pendingWrite: {
+            token: writeToken,
+            expectedVersion: existing.version,
+            setFields,
+          },
+        },
+      },
+      { new: true },
+    ).lean();
+    if (!staged) {
+      throw new ApiError(
+        409,
+        'Hồ sơ bệnh án đã thay đổi đồng thời, vui lòng tải lại và thử lại.',
+        'CONCURRENT_CLINICAL_UPDATE',
+      );
+    }
+  }
+
+  const cleanupStaging = async () => {
+    if (!existedBefore) {
+      await MedicalRecord.deleteOne({
+        appointmentId: appointment.id,
+        patientIndex,
+        writeFenceToken: writeToken,
+        isCommitted: false,
+      }).catch(() => {});
+    } else {
+      await MedicalRecord.updateOne(
+        {
+          appointmentId: appointment.id,
+          patientIndex,
+          'pendingWrite.token': writeToken,
+        },
+        { $set: { pendingWrite: null } },
+      ).catch(() => {});
+    }
+  };
+
+  if (lockCtx?.isLockHeld && !(await lockCtx.isLockHeld())) {
+    await cleanupStaging();
+    throw new ApiError(
+      409,
+      'Khóa cập nhật hồ sơ đã hết hạn do xử lý đồng thời, vui lòng tải lại và thử lại.',
+      'CONCURRENT_CLINICAL_UPDATE',
+    );
+  }
+
+  // Phase 2: Single-document atomic commit point on Appointment.
+  const tokenField = `emrCommittedTokens.${patientIndex}`;
+  const tokenCond = prevToken
+    ? { [tokenField]: prevToken }
+    : { $or: [{ [tokenField]: { $exists: false } }, { [tokenField]: null }] };
+
+  const committedAppt = await Appointment.findOneAndUpdate(
+    { id: appointment.id, status: 'IN_PROGRESS', ...tokenCond },
+    {
+      $set: {
+        [tokenField]: writeToken,
+        [`emrSyncPending.${patientIndex}`]: writeToken,
+      },
+    },
+    { new: true },
+  ).lean();
+
+  if (!committedAppt) {
+    await cleanupStaging();
+    throw new ApiError(
+      409,
+      'Lịch hẹn đã hoàn tất hoặc hồ sơ vừa được cập nhật đồng thời. Vui lòng tải lại và thử lại.',
+      'CONCURRENT_CLINICAL_UPDATE',
+    );
+  }
+
+  // Phase 3: Materialize (roll-forward safe; readers & completeAppointment also materialize if interrupted).
+  const saved = await applyCommittedEmrWrite(appointment.id, patientIndex, writeToken);
+  return { saved, existedBefore };
 };
 
 /**
@@ -496,14 +715,6 @@ const saveInlineConsultationRecord = async (doctor, appointment, payload = {}, r
   const reasonText = optionalString(payload.noPrescriptionReason, 'noPrescriptionReason', 500);
   const diagnosisText = optionalString(payload.diagnosis, 'diagnosis', 500);
 
-  const existing = await MedicalRecord.findOne({
-    appointmentId: appointment.id,
-    patientIndex: target.patientIndex,
-    isCommitted: { $ne: false },
-  }).lean();
-
-  if (lockCtx?.assertLockHeld) await lockCtx.assertLockHeld();
-
   const setFields = {
     patientId: appointment.patientId,
     patientProfileId: target.patientProfileId,
@@ -514,10 +725,11 @@ const saveInlineConsultationRecord = async (doctor, appointment, payload = {}, r
   };
   if (diagnosisText) setFields.diagnosis = diagnosisText;
 
-  const { record: saved } = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
+  const { saved, existedBefore } = await commitEmrWrite({
+    appointment,
+    patientIndex: target.patientIndex,
     setFields,
-    requireUnlocked: true,
-    writeFenceToken: lockCtx?.lockToken || null,
+    lockCtx,
   });
 
   await auditService.recordAudit({
@@ -530,7 +742,7 @@ const saveInlineConsultationRecord = async (doctor, appointment, payload = {}, r
     action: AUDIT_ACTIONS.EMR_UPSERT,
     targetType: 'Appointment',
     targetId: appointment.id,
-    summary: `${existing ? 'Cập nhật' : 'Tạo'} hồ sơ khám tư vấn không kê thuốc lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex}, v${saved.version})`,
+    summary: `${existedBefore ? 'Cập nhật' : 'Tạo'} hồ sơ khám tư vấn không kê thuốc lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex}, v${saved.version})`,
     changes: {
       after: {
         appointmentId: appointment.id,
@@ -617,72 +829,12 @@ const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => 
       updateFields.labAttachments = sanitizeLabAttachments(payload.labAttachments, doctor.id);
     }
 
-    const existing = await MedicalRecord.findOne({
-      appointmentId: appointment.id,
+    const { saved, existedBefore } = await commitEmrWrite({
+      appointment,
       patientIndex: target.patientIndex,
-      isCommitted: { $ne: false },
-    }).lean();
-
-    await assertLockHeld();
-    const stillInProgress = await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' });
-    if (!stillInProgress) {
-      throw new ApiError(
-        409,
-        'Medical records can only be edited while the appointment is IN_PROGRESS. Use addendum for COMPLETED visits.',
-        'CONCURRENT_CLINICAL_UPDATE',
-      );
-    }
-
-    const writeResult = await upsertMedicalRecordDoc(appointment.id, target.patientIndex, {
       setFields: updateFields,
-      requireUnlocked: true,
-      writeFenceToken: lockToken,
-      stageInsert: true,
+      lockCtx: { lockToken, isLockHeld, assertLockHeld },
     });
-    let saved = writeResult.record;
-
-    // Post-write fence check: if the lock expired or appointment completed mid-write, roll back immediately
-    const fenceValid = (await isLockHeld()) && Boolean(await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' }));
-    if (!fenceValid) {
-      await rollbackEmrFenceWrite(appointment.id, target.patientIndex, {
-        created: writeResult.created,
-        beforeSnapshot: writeResult.beforeSnapshot,
-        lockToken,
-      });
-      throw new ApiError(
-        409,
-        'Lịch hẹn đã hoàn tất hoặc khóa cập nhật hết hạn khi đang lưu hồ sơ. Vui lòng dùng addendum.',
-        'CONCURRENT_CLINICAL_UPDATE',
-      );
-    }
-
-    if (writeResult.created) {
-      const promoted = await MedicalRecord.findOneAndUpdate(
-        {
-          appointmentId: appointment.id,
-          patientIndex: target.patientIndex,
-          writeFenceToken: lockToken,
-          isCommitted: false,
-          completedLocked: { $ne: true },
-        },
-        { $set: { isCommitted: true } },
-        { new: true },
-      ).lean();
-      if (!promoted) {
-        await MedicalRecord.deleteOne({
-          appointmentId: appointment.id,
-          patientIndex: target.patientIndex,
-          writeFenceToken: lockToken,
-          isCommitted: false,
-        }).catch(() => {});
-        throw new ApiError(
-          409,
-          'Lịch hẹn đã hoàn tất hoặc khóa cập nhật hết hạn khi đang lưu hồ sơ. Vui lòng dùng addendum.',
-          'CONCURRENT_CLINICAL_UPDATE',
-        );
-      }
-      saved = promoted;
-    }
 
     await auditService.recordAudit({
       actor: {
@@ -694,7 +846,7 @@ const upsertRecord = async (doctor, appointmentId, payload = {}, req = null) => 
       action: AUDIT_ACTIONS.EMR_UPSERT,
       targetType: 'Appointment',
       targetId: appointment.id,
-      summary: `${existing ? 'Cập nhật' : 'Tạo'} hồ sơ bệnh án lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex}, v${saved.version})`,
+      summary: `${existedBefore ? 'Cập nhật' : 'Tạo'} hồ sơ bệnh án lịch hẹn #${appointment.appointmentNo || appointment.id} (bệnh nhân #${target.patientIndex}, v${saved.version})`,
       changes: {
         after: {
           appointmentId: appointment.id,
@@ -753,6 +905,7 @@ const addAddendum = async (doctor, appointmentId, payload = {}, req = null) => {
     };
 
     await assertLockHeld();
+    await reconcilePendingEmrForAppointment(appointment, target.patientIndex);
     await MedicalRecord.deleteMany({
       appointmentId: appointment.id,
       patientIndex: target.patientIndex,
@@ -804,6 +957,7 @@ module.exports = {
   addAddendum,
   getAccessibleAppointment,
   getByAppointment,
+  reconcilePendingEmrForAppointment,
   saveInlineConsultationRecord,
   searchIcd10,
   serializeRecord,

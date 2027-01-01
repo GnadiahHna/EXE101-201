@@ -723,12 +723,161 @@ const cleanupAuditLogs = async (auditIds) => {
   await AuditLog.deleteMany({ _id: { $in: auditIds } }).catch(() => {});
 };
 
+const materializePendingPrescriptionBatch = async (
+  appointmentId,
+  patientIndex,
+  pending,
+  { session = null, currentApptVersion = null } = {},
+) => {
+  if (!pending || !pending.writeBatchId) return { rolledBack: false };
+  const verField = `prescriptionVersions.${patientIndex}`;
+  const pendingField = `prescriptionSyncPending.${patientIndex}`;
+  const updateOpts = session ? { session } : undefined;
+
+  if (!session) {
+    const batchCount = await Prescription.countDocuments({
+      appointmentId,
+      writeBatchId: pending.writeBatchId,
+    });
+    if (batchCount === 0) {
+      const committedRows = await Prescription.find({
+        ...buildPatientScopeFilter(appointmentId, patientIndex),
+        isCommitted: { $ne: false },
+      })
+        .select('version')
+        .lean();
+      const actualMax = committedRows.reduce(
+        (max, row) => Math.max(max, Number(row.version || 0)),
+        0,
+      );
+      const resetUpdate =
+        actualMax === 0
+          ? { $unset: { [verField]: '', [pendingField]: '' } }
+          : { $set: { [verField]: actualMax }, $unset: { [pendingField]: '' } };
+      await Appointment.updateOne(
+        {
+          id: appointmentId,
+          [verField]: pending.version,
+          [`${pendingField}.writeBatchId`]: pending.writeBatchId,
+        },
+        resetUpdate,
+      ).catch(() => {});
+      return { rolledBack: true };
+    }
+  }
+
+  const shouldMarkLatest = currentApptVersion === null || pending.version >= currentApptVersion;
+  await Prescription.updateMany(
+    { appointmentId, writeBatchId: pending.writeBatchId, isCommitted: false },
+    { $set: { isCommitted: true, isLatest: shouldMarkLatest } },
+    updateOpts,
+  );
+
+  if (Array.isArray(pending.existingIds) && pending.existingIds.length > 0) {
+    await Prescription.updateMany(
+      { appointmentId, id: { $in: pending.existingIds }, isLatest: { $ne: false } },
+      {
+        $set: {
+          isLatest: false,
+          supersededAt: pending.committedAt ? new Date(pending.committedAt) : clock.now(),
+        },
+      },
+      updateOpts,
+    );
+  }
+
+  if (!session) {
+    await Appointment.updateOne(
+      { id: appointmentId, [`${pendingField}.writeBatchId`]: pending.writeBatchId },
+      { $unset: { [pendingField]: '' } },
+    ).catch(() => {});
+  }
+
+  return { rolledBack: false };
+};
+
+const reconcilePendingPrescriptionsForAppointment = async (
+  appointmentOrId,
+  patientIndex = null,
+  { healStaleCounter = false } = {},
+) => {
+  let appt = appointmentOrId && typeof appointmentOrId === 'object' ? appointmentOrId : null;
+  if (!appt) {
+    const id = Number(appointmentOrId);
+    if (!Number.isSafeInteger(id) || id < 1) return;
+    appt = await Appointment.findOne({ id })
+      .select('id prescriptionVersions prescriptionSyncPending')
+      .lean();
+  }
+  if (!appt || !appt.id) return;
+
+  const pendingMap =
+    appt.prescriptionSyncPending && typeof appt.prescriptionSyncPending === 'object'
+      ? appt.prescriptionSyncPending
+      : null;
+  const pendingKeys = pendingMap ? Object.keys(pendingMap) : [];
+
+  if (!healStaleCounter && pendingKeys.length === 0) {
+    return;
+  }
+
+  const targetKeys =
+    patientIndex !== null && patientIndex !== undefined
+      ? [String(patientIndex)]
+      : pendingKeys;
+
+  for (const idxKey of targetKeys) {
+    const pending = pendingMap?.[idxKey];
+    if (pending && pending.writeBatchId) {
+      await materializePendingPrescriptionBatch(appt.id, Number(idxKey), pending, {
+        currentApptVersion: Number(appt.prescriptionVersions?.[idxKey] ?? 0),
+      });
+    }
+  }
+
+  if (healStaleCounter && patientIndex !== null && patientIndex !== undefined) {
+    const idxKey = String(patientIndex);
+    const freshAppt = await Appointment.findOne({ id: appt.id })
+      .select('id prescriptionVersions prescriptionSyncPending')
+      .lean();
+    if (!freshAppt?.prescriptionSyncPending?.[idxKey]) {
+      const claimedVer = Number(freshAppt?.prescriptionVersions?.[idxKey] ?? 0);
+      if (claimedVer > 0) {
+        const committedRows = await Prescription.find({
+          ...buildPatientScopeFilter(appt.id, Number(patientIndex)),
+          isCommitted: { $ne: false },
+        })
+          .select('version')
+          .lean();
+        const actualMax = committedRows.reduce(
+          (max, row) => Math.max(max, Number(row.version || 0)),
+          0,
+        );
+        if (claimedVer > actualMax) {
+          const verField = `prescriptionVersions.${patientIndex}`;
+          const pendingField = `prescriptionSyncPending.${patientIndex}`;
+          const healOp =
+            actualMax === 0
+              ? { $unset: { [verField]: '' } }
+              : { $set: { [verField]: actualMax } };
+          await Appointment.updateOne(
+            { id: appt.id, [verField]: claimedVer, [pendingField]: { $exists: false } },
+            healOp,
+          ).catch(() => {});
+        }
+      }
+    }
+  }
+};
+
 const getByAppointment = async (user, appointmentId, query = {}) => {
   const appointment = await getAppointment(user, appointmentId);
+  const hasPatientFilter = isPresent(query.patientIndex) || isPresent(query.patientProfileId);
+  const target = hasPatientFilter ? resolveTargetPatient(appointment, query) : null;
+  await reconcilePendingPrescriptionsForAppointment(appointment, target?.patientIndex ?? null);
   const filter = { appointmentId: appointment.id, isCommitted: { $ne: false } };
 
-  if (isPresent(query.patientIndex) || isPresent(query.patientProfileId)) {
-    const target = resolveTargetPatient(appointment, query);
+  if (target) {
     Object.assign(filter, buildPatientScopeFilter(appointment.id, target.patientIndex));
   }
 
@@ -752,9 +901,11 @@ const getByAppointment = async (user, appointmentId, query = {}) => {
 
 const getHistoryByAppointment = async (user, appointmentId, query = {}) => {
   const appointment = await getAppointment(user, appointmentId);
+  const hasPatientFilter = isPresent(query.patientIndex) || isPresent(query.patientProfileId);
+  const target = hasPatientFilter ? resolveTargetPatient(appointment, query) : null;
+  await reconcilePendingPrescriptionsForAppointment(appointment, target?.patientIndex ?? null);
   const filter = { appointmentId: appointment.id, isCommitted: { $ne: false } };
-  if (isPresent(query.patientIndex) || isPresent(query.patientProfileId)) {
-    const target = resolveTargetPatient(appointment, query);
+  if (target) {
     Object.assign(filter, buildPatientScopeFilter(appointment.id, target.patientIndex));
   }
 
@@ -818,6 +969,7 @@ const claimPrescriptionVersion = async ({
   requiredStatus,
   expectedPrevVersion,
   nextVersion,
+  syncPending = null,
   session,
 }) => {
   const verField = `prescriptionVersions.${patientIndex}`;
@@ -825,10 +977,14 @@ const claimPrescriptionVersion = async ({
     expectedPrevVersion === 0
       ? { $or: [{ [verField]: { $exists: false } }, { [verField]: 0 }, { [verField]: null }] }
       : { $or: [{ [verField]: expectedPrevVersion }, { [verField]: { $exists: false } }, { [verField]: null }] };
+  const setObj = { [verField]: nextVersion };
+  if (!session && syncPending) {
+    setObj[`prescriptionSyncPending.${patientIndex}`] = syncPending;
+  }
   const opts = session ? { new: true, session } : { new: true };
   const claimed = await Appointment.findOneAndUpdate(
     { id: appointmentId, status: requiredStatus, ...versionCond },
-    { $set: { [verField]: nextVersion } },
+    { $set: setObj },
     opts,
   ).lean();
   if (!claimed) {
@@ -847,42 +1003,6 @@ const claimPrescriptionVersion = async ({
     );
   }
   return claimed;
-};
-
-const rollbackClaimedVersion = async ({
-  appointmentId,
-  patientIndex,
-  expectedPrevVersion,
-  nextVersion,
-}) => {
-  const verField = `prescriptionVersions.${patientIndex}`;
-  const updateOp =
-    expectedPrevVersion === 0
-      ? { $unset: { [verField]: '' } }
-      : { $set: { [verField]: expectedPrevVersion } };
-  await Appointment.updateOne(
-    { id: appointmentId, [verField]: nextVersion },
-    updateOp,
-  ).catch(() => {});
-};
-
-const reclaimClaimedVersion = async ({
-  appointmentId,
-  patientIndex,
-  expectedPrevVersion,
-  nextVersion,
-}) => {
-  const verField = `prescriptionVersions.${patientIndex}`;
-  const updateOp =
-    expectedPrevVersion === 0
-      ? { $unset: { [verField]: '' } }
-      : { $set: { [verField]: expectedPrevVersion } };
-  const reclaimed = await Appointment.findOneAndUpdate(
-    { id: appointmentId, [verField]: nextVersion },
-    updateOp,
-    { new: true },
-  ).lean();
-  return Boolean(reclaimed);
 };
 
 const withPrescriptionWriteLock = async (appointmentId, patientIndex, work) => {
@@ -951,9 +1071,12 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
   };
 
   return withPrescriptionWriteLock(initialAppt.id, initialTarget.patientIndex, async ({ assertLockHeld }) => {
-    // Re-fetch appointment status inside lock to guard against concurrent completion
+    // Re-fetch appointment status inside lock and reconcile/self-heal any interrupted prior commit
     const appointment = await getAppointment(doctor, initialAppt.id, 'IN_PROGRESS');
     const target = resolveTargetPatient(appointment, options);
+    await reconcilePendingPrescriptionsForAppointment(appointment, target.patientIndex, {
+      healStaleCounter: true,
+    });
 
     const existingCheck = filterLatestPerPatient(
       await Prescription.find(scopeFilter).sort({ version: -1, id: 1 }).lean(),
@@ -976,6 +1099,11 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
 
     try {
       const prescriptions = await runWithOptionalTransaction(async (session) => {
+        if (!session) {
+          await reconcilePendingPrescriptionsForAppointment(appointment.id, target.patientIndex, {
+            healStaleCounter: true,
+          });
+        }
         const findExisting = Prescription.find(scopeFilter).sort({ version: -1, id: 1 });
         if (session) findExisting.session(session);
         const existing = filterLatestPerPatient(await findExisting.lean());
@@ -986,8 +1114,8 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
 
         const expectedPrevVersion = 0;
         const nextVersion = 1;
-        let claimedVersion = false;
-        let promotedBatch = false;
+        const now = clock.now();
+        let committed = false;
         const writeBatchId = crypto.randomUUID();
         const docs = itemsToPersist.map((item, idx) => ({
           ...item,
@@ -1007,25 +1135,15 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
           prescribedBy: doctor.id,
         }));
         const batchObjectIds = docs.map((d) => d._id);
-        const updateOpts = session ? { session } : undefined;
         const insertOpts = session ? { ordered: true, session } : { ordered: true };
         const createdAuditIds = [];
+        const pendingMeta = { version: nextVersion, writeBatchId, existingIds: [], committedAt: now };
 
         try {
-          // Stage rows invisibly first (isCommitted: false, isLatest: false), then fence & audit before publishing.
+          // 1. Stage rows invisibly (isCommitted: false, isLatest: false).
           const created = await Prescription.insertMany(docs, insertOpts);
 
-          await assertLockHeld();
-          await claimPrescriptionVersion({
-            appointmentId: appointment.id,
-            patientIndex: target.patientIndex,
-            requiredStatus: 'IN_PROGRESS',
-            expectedPrevVersion,
-            nextVersion,
-            session,
-          });
-          claimedVersion = true;
-
+          // 2. Write AuditLogs BEFORE the single-document commit point.
           const createAudit = await auditPrescriptionWrite({
             doctor,
             appointment,
@@ -1053,24 +1171,23 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
           });
           if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
 
-          if (!session) {
-            await assertLockHeld();
-            const stillInProgress = await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' });
-            if (!stillInProgress) {
-              throw new ApiError(
-                409,
-                'Prescriptions can only be managed while the appointment is IN_PROGRESS',
-                'CONCURRENT_PRESCRIPTION_UPDATE',
-              );
-            }
-          }
+          // 3. Single-document linearization point on Appointment (sets version + syncPending atomically).
+          await assertLockHeld();
+          await claimPrescriptionVersion({
+            appointmentId: appointment.id,
+            patientIndex: target.patientIndex,
+            requiredStatus: 'IN_PROGRESS',
+            expectedPrevVersion,
+            nextVersion,
+            syncPending: !session ? pendingMeta : null,
+            session,
+          });
+          committed = true;
 
-          await Prescription.updateMany(
-            { appointmentId: appointment.id, writeBatchId },
-            { $set: { isCommitted: true, isLatest: true } },
-            updateOpts,
-          );
-          promotedBatch = true;
+          // 4. Materialize (roll-forward safe; readers & completeAppointment also materialize if interrupted).
+          await materializePendingPrescriptionBatch(appointment.id, target.patientIndex, pendingMeta, {
+            session,
+          });
 
           return serialize(
             created.map((d) => ({
@@ -1080,35 +1197,9 @@ const createWithSafety = async (doctor, appointmentId, input, options = {}) => {
             })),
           );
         } catch (err) {
-          if (!session) {
-            if (promotedBatch) {
-              const reclaimed = await reclaimClaimedVersion({
-                appointmentId: appointment.id,
-                patientIndex: target.patientIndex,
-                expectedPrevVersion,
-                nextVersion,
-              });
-              if (reclaimed) {
-                await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
-                await cleanupAuditLogs(createdAuditIds);
-              } else {
-                await Prescription.updateMany(
-                  { appointmentId: appointment.id, writeBatchId },
-                  { $set: { isLatest: false } },
-                ).catch(() => {});
-              }
-            } else {
-              await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
-              if (claimedVersion && err?.code !== 11000) {
-                await rollbackClaimedVersion({
-                  appointmentId: appointment.id,
-                  patientIndex: target.patientIndex,
-                  expectedPrevVersion,
-                  nextVersion,
-                });
-              }
-              await cleanupAuditLogs(createdAuditIds);
-            }
+          if (!session && !committed) {
+            await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
+            await cleanupAuditLogs(createdAuditIds);
           }
           if (err?.code === 11000) {
             throw new ApiError(
@@ -1158,6 +1249,9 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
   return withPrescriptionWriteLock(initialAppt.id, initialTarget.patientIndex, async ({ assertLockHeld }) => {
     const appointment = await getAppointment(doctor, initialAppt.id, 'IN_PROGRESS');
     const target = resolveTargetPatient(appointment, options);
+    await reconcilePendingPrescriptionsForAppointment(appointment, target.patientIndex, {
+      healStaleCounter: true,
+    });
 
     const existingCheck = filterLatestPerPatient(
       await Prescription.find(scopeFilter).sort({ version: -1, id: 1 }).lean(),
@@ -1173,6 +1267,11 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
     const itemsToPersist = annotateOverriddenItems(items, warnings, overrideReason);
 
     const prescriptions = await runWithOptionalTransaction(async (session) => {
+      if (!session) {
+        await reconcilePendingPrescriptionsForAppointment(appointment.id, target.patientIndex, {
+          healStaleCounter: true,
+        });
+      }
       const findExisting = Prescription.find(scopeFilter).sort({ version: -1, id: 1 });
       if (session) findExisting.session(session);
       const existing = filterLatestPerPatient(await findExisting.lean());
@@ -1184,7 +1283,6 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
       const prevVersion = existing.reduce((max, row) => Math.max(max, row.version || 1), 1);
       const nextVersion = prevVersion + 1;
       const now = clock.now();
-      const updateOpts = session ? { session } : undefined;
       const insertOpts = session ? { ordered: true, session } : { ordered: true };
       const writeBatchId = crypto.randomUUID();
       const newDocs = itemsToPersist.map((item, idx) => ({
@@ -1206,25 +1304,14 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
       }));
       const batchObjectIds = newDocs.map((d) => d._id);
       const createdAuditIds = [];
-      let claimedVersion = false;
-      let promotedBatch = false;
-      let supersededExisting = false;
+      const pendingMeta = { version: nextVersion, writeBatchId, existingIds, committedAt: now };
+      let committed = false;
 
       try {
-        // Stage rows invisibly first so a concurrent lock-stealer NEVER sees uncommitted v(N+1)
+        // 1. Stage rows invisibly so concurrent readers/writers never see uncommitted v(N+1).
         const created = await Prescription.insertMany(newDocs, insertOpts);
 
-        await assertLockHeld();
-        await claimPrescriptionVersion({
-          appointmentId: appointment.id,
-          patientIndex: target.patientIndex,
-          requiredStatus: 'IN_PROGRESS',
-          expectedPrevVersion: prevVersion,
-          nextVersion,
-          session,
-        });
-        claimedVersion = true;
-
+        // 2. Write AuditLogs BEFORE the single-document commit point.
         const updateAudit = await auditPrescriptionWrite({
           doctor,
           appointment,
@@ -1252,32 +1339,23 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
         });
         if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
 
-        if (!session) {
-          await assertLockHeld();
-          const stillInProgress = await Appointment.exists({ id: appointment.id, status: 'IN_PROGRESS' });
-          if (!stillInProgress) {
-            throw new ApiError(
-              409,
-              'Prescriptions can only be managed while the appointment is IN_PROGRESS',
-              'CONCURRENT_PRESCRIPTION_UPDATE',
-            );
-          }
-        }
+        // 3. Single-document linearization point on Appointment (sets version + syncPending atomically).
+        await assertLockHeld();
+        await claimPrescriptionVersion({
+          appointmentId: appointment.id,
+          patientIndex: target.patientIndex,
+          requiredStatus: 'IN_PROGRESS',
+          expectedPrevVersion: prevVersion,
+          nextVersion,
+          syncPending: !session ? pendingMeta : null,
+          session,
+        });
+        committed = true;
 
-        // Promote batch (enforced by unique partial index on committed lineIndex) then supersede prior version
-        await Prescription.updateMany(
-          { appointmentId: appointment.id, writeBatchId },
-          { $set: { isCommitted: true, isLatest: true } },
-          updateOpts,
-        );
-        promotedBatch = true;
-
-        await Prescription.updateMany(
-          { appointmentId: appointment.id, id: { $in: existingIds } },
-          { $set: { isLatest: false, supersededAt: now } },
-          updateOpts,
-        );
-        supersededExisting = true;
+        // 4. Materialize (roll-forward safe; readers & completeAppointment also materialize if interrupted).
+        await materializePendingPrescriptionBatch(appointment.id, target.patientIndex, pendingMeta, {
+          session,
+        });
 
         return serialize(
           created.map((d) => ({
@@ -1287,49 +1365,9 @@ const updateWithSafety = async (doctor, appointmentId, input, options = {}) => {
           })),
         );
       } catch (err) {
-        if (!session) {
-          if (promotedBatch) {
-            const reclaimed = await reclaimClaimedVersion({
-              appointmentId: appointment.id,
-              patientIndex: target.patientIndex,
-              expectedPrevVersion: prevVersion,
-              nextVersion,
-            });
-            if (reclaimed) {
-              await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
-              if (supersededExisting) {
-                await Prescription.updateMany(
-                  { appointmentId: appointment.id, id: { $in: existingIds } },
-                  { $set: { isLatest: true, supersededAt: null } },
-                ).catch(() => {});
-              }
-              await cleanupAuditLogs(createdAuditIds);
-            } else {
-              // Another writer already consumed nextVersion (e.g. committed v3): keep v2 in history
-              // and ensure neither existingIds nor writeBatchId remain marked isLatest:true.
-              await Prescription.updateMany(
-                { appointmentId: appointment.id, writeBatchId },
-                { $set: { isLatest: false } },
-              ).catch(() => {});
-              if (existingIds.length > 0) {
-                await Prescription.updateMany(
-                  { appointmentId: appointment.id, id: { $in: existingIds } },
-                  { $set: { isLatest: false } },
-                ).catch(() => {});
-              }
-            }
-          } else {
-            await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
-            if (claimedVersion && err?.code !== 11000) {
-              await rollbackClaimedVersion({
-                appointmentId: appointment.id,
-                patientIndex: target.patientIndex,
-                expectedPrevVersion: prevVersion,
-                nextVersion,
-              });
-            }
-            await cleanupAuditLogs(createdAuditIds);
-          }
+        if (!session && !committed) {
+          await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
+          await cleanupAuditLogs(createdAuditIds);
         }
         if (err?.code === 11000) {
           throw new ApiError(
@@ -1382,6 +1420,9 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
   return withPrescriptionWriteLock(initialAppt.id, initialTarget.patientIndex, async ({ assertLockHeld }) => {
     const appointment = await getAppointment(doctor, initialAppt.id, 'COMPLETED');
     const target = resolveTargetPatient(appointment, options);
+    await reconcilePendingPrescriptionsForAppointment(appointment, target.patientIndex, {
+      healStaleCounter: true,
+    });
 
     const { warnings, overrideReason, safetyReport } = await verifyAllergies(appointment, items, {
       ...options,
@@ -1390,6 +1431,11 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
     const itemsToPersist = annotateOverriddenItems(items, warnings, overrideReason);
 
     const prescriptions = await runWithOptionalTransaction(async (session) => {
+      if (!session) {
+        await reconcilePendingPrescriptionsForAppointment(appointment.id, target.patientIndex, {
+          healStaleCounter: true,
+        });
+      }
       const findExisting = Prescription.find(scopeFilter).sort({ version: -1, id: 1 });
       if (session) findExisting.session(session);
       const existing = filterLatestPerPatient(await findExisting.lean());
@@ -1400,7 +1446,6 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
       const expectedPrevVersion = prevVersion ?? 0;
       const nextVersion = expectedPrevVersion + 1;
       const now = clock.now();
-      const updateOpts = session ? { session } : undefined;
       const insertOpts = session ? { ordered: true, session } : { ordered: true };
       const writeBatchId = crypto.randomUUID();
       const newDocs = itemsToPersist.map((item, idx) => ({
@@ -1422,23 +1467,11 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
       }));
       const batchObjectIds = newDocs.map((d) => d._id);
       const createdAuditIds = [];
-      let claimedVersion = false;
-      let promotedBatch = false;
-      let supersededExisting = false;
+      const pendingMeta = { version: nextVersion, writeBatchId, existingIds, committedAt: now };
+      let committed = false;
 
       try {
         const created = await Prescription.insertMany(newDocs, insertOpts);
-
-        await assertLockHeld();
-        await claimPrescriptionVersion({
-          appointmentId: appointment.id,
-          patientIndex: target.patientIndex,
-          requiredStatus: 'COMPLETED',
-          expectedPrevVersion,
-          nextVersion,
-          session,
-        });
-        claimedVersion = true;
 
         const amendAudit = await auditPrescriptionWrite({
           doctor,
@@ -1468,33 +1501,21 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
         });
         if (overrideAudit?._id) createdAuditIds.push(overrideAudit._id);
 
-        if (!session) {
-          await assertLockHeld();
-          const stillCompleted = await Appointment.exists({ id: appointment.id, status: 'COMPLETED' });
-          if (!stillCompleted) {
-            throw new ApiError(
-              409,
-              'Prescription amendments can only be added to COMPLETED appointments',
-              'CONCURRENT_PRESCRIPTION_UPDATE',
-            );
-          }
-        }
+        await assertLockHeld();
+        await claimPrescriptionVersion({
+          appointmentId: appointment.id,
+          patientIndex: target.patientIndex,
+          requiredStatus: 'COMPLETED',
+          expectedPrevVersion,
+          nextVersion,
+          syncPending: !session ? pendingMeta : null,
+          session,
+        });
+        committed = true;
 
-        await Prescription.updateMany(
-          { appointmentId: appointment.id, writeBatchId },
-          { $set: { isCommitted: true, isLatest: true } },
-          updateOpts,
-        );
-        promotedBatch = true;
-
-        if (existingIds.length > 0) {
-          await Prescription.updateMany(
-            { appointmentId: appointment.id, id: { $in: existingIds } },
-            { $set: { isLatest: false, supersededAt: now } },
-            updateOpts,
-          );
-          supersededExisting = true;
-        }
+        await materializePendingPrescriptionBatch(appointment.id, target.patientIndex, pendingMeta, {
+          session,
+        });
 
         return serialize(
           created.map((d) => ({
@@ -1504,47 +1525,9 @@ const amendWithSafety = async (doctor, appointmentId, input, options = {}) => {
           })),
         );
       } catch (err) {
-        if (!session) {
-          if (promotedBatch) {
-            const reclaimed = await reclaimClaimedVersion({
-              appointmentId: appointment.id,
-              patientIndex: target.patientIndex,
-              expectedPrevVersion,
-              nextVersion,
-            });
-            if (reclaimed) {
-              await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
-              if (supersededExisting && existingIds.length > 0) {
-                await Prescription.updateMany(
-                  { appointmentId: appointment.id, id: { $in: existingIds } },
-                  { $set: { isLatest: true, supersededAt: null } },
-                ).catch(() => {});
-              }
-              await cleanupAuditLogs(createdAuditIds);
-            } else {
-              await Prescription.updateMany(
-                { appointmentId: appointment.id, writeBatchId },
-                { $set: { isLatest: false } },
-              ).catch(() => {});
-              if (existingIds.length > 0) {
-                await Prescription.updateMany(
-                  { appointmentId: appointment.id, id: { $in: existingIds } },
-                  { $set: { isLatest: false } },
-                ).catch(() => {});
-              }
-            }
-          } else {
-            await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
-            if (claimedVersion && err?.code !== 11000) {
-              await rollbackClaimedVersion({
-                appointmentId: appointment.id,
-                patientIndex: target.patientIndex,
-                expectedPrevVersion,
-                nextVersion,
-              });
-            }
-            await cleanupAuditLogs(createdAuditIds);
-          }
+        if (!session && !committed) {
+          await cleanupFailedBatch(appointment.id, writeBatchId, batchObjectIds);
+          await cleanupAuditLogs(createdAuditIds);
         }
         if (err?.code === 11000) {
           throw new ApiError(
@@ -1572,6 +1555,7 @@ module.exports = {
   getAppointment,
   getByAppointment,
   getHistoryByAppointment,
+  reconcilePendingPrescriptionsForAppointment,
   resolveTargetPatient,
   serialize,
   update,
