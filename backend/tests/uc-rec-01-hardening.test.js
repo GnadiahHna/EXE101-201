@@ -269,7 +269,7 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
       voucherName: 'Voucher Kiểm Tra Audit',
       discountValue: 20000,
       type: 'DISCOUNT',
-      expiryDate: new Date('2026-12-31T23:59:59Z'),
+      expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
       used: false,
     });
 
@@ -301,7 +301,7 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
       voucherName: 'Voucher Đua Song Song',
       discountValue: 30000,
       type: 'DISCOUNT',
-      expiryDate: new Date('2026-12-31T23:59:59Z'),
+      expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
       used: false,
     });
 
@@ -357,7 +357,7 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
       name: 'Voucher Gốc Bị Khóa',
       discountValue: 100000,
       enable: false,
-      expiryDate: new Date('2026-12-31T23:59:59Z'),
+      expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
     });
 
     const disabledUv = await UserVoucher.create({
@@ -368,7 +368,7 @@ describe('UC-REC-01 Hardening: Tra cứu user, voucher & bảo vệ an toàn', (
       voucherName: 'Voucher Thuộc Loại Bị Khóa',
       discountValue: 100000,
       type: 'DISCOUNT',
-      expiryDate: new Date('2026-12-31T23:59:59Z'),
+      expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
       used: false,
     });
 
