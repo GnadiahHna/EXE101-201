@@ -227,10 +227,35 @@ function splitCombinationSegments(raw) {
 }
 
 /**
+ * Match all distinct catalog entries found as whole phrases inside rawText.
+ * Deduplicates by ATC + normalized activeIngredient so brands sharing the same ingredient
+ * (Paracetamol / Panadol / Efferalgan) are not misclassified as a combination drug.
+ *
+ * @param {string} rawText
+ * @returns {Array<object>}
+ */
+function matchAllCatalogEntries(rawText) {
+  const norm = normalizeMedicineLookupText(rawText);
+  if (!norm) return [];
+  const matchedEntries = [];
+  const seenIngredientKeys = new Set();
+  for (const item of CATALOG_PHRASES) {
+    if (hasWholePhrase(norm, item.phrase)) {
+      const ingredientKey = `${item.entry.atcCode || ''}:${normalizeClinicalText(item.entry.activeIngredient)}`;
+      if (!seenIngredientKeys.has(ingredientKey)) {
+        seenIngredientKeys.add(ingredientKey);
+        matchedEntries.push(item.entry);
+      }
+    }
+  }
+  return matchedEntries;
+}
+
+/**
  * Resolve a medicine item into one or more formulary entries.
  * Handles explicit combination inputs ("Paracetamol + Ibuprofen", "Paracetamol và Ibuprofen",
- * "Paracetamol, Ibuprofen", "Paracetamol Ibuprofen") while keeping known fixed-dose combos
- * ("Augmentin 875/125mg", "Amoxicillin + Clavulanic acid") intact.
+ * "Paracetamol, Ibuprofen", "Paracetamol Ibuprofen", "Paracetamol Ibuprofen và Omeprazole")
+ * while keeping known fixed-dose combos ("Augmentin 875/125mg", "Amoxicillin + Clavulanic acid") intact.
  *
  * @param {string | { medicineName?: string, activeIngredient?: string | null }} medicineOrName
  * @returns {{ entries: Array<object>, componentSpecs: Array<{ entry: object, segmentText: string }>, unresolvedParts: Array<string>, isCombination: boolean }}
@@ -256,7 +281,8 @@ function resolveDrugEntries(medicineOrName) {
       };
     }
 
-    // 2. Split on combination separators and conjunctions when >= 2 drug-name segments are present
+    // 2. Split on combination separators and conjunctions when >= 2 drug-name segments are present,
+    //    and resolve ALL catalog entries inside each segment.
     const drugSegments = splitCombinationSegments(raw);
     if (drugSegments.length >= 2) {
       const componentSpecs = [];
@@ -265,16 +291,21 @@ function resolveDrugEntries(medicineOrName) {
       const seenEntryKeys = new Set();
 
       for (const seg of drugSegments) {
-        const { entry } = matchCatalogPhrase(seg);
-        if (entry) {
-          const key = `${entry.atcCode || ''}:${entry.name}`;
-          if (!seenEntryKeys.has(key)) {
-            seenEntryKeys.add(key);
-            entries.push(entry);
-          }
-          componentSpecs.push({ entry, segmentText: seg });
-        } else {
+        const matched = matchAllCatalogEntries(seg);
+        if (matched.length === 0) {
           unresolvedParts.push(seg);
+        } else {
+          for (const entry of matched) {
+            const key = `${entry.atcCode || ''}:${entry.name}`;
+            if (!seenEntryKeys.has(key)) {
+              seenEntryKeys.add(key);
+              entries.push(entry);
+            }
+            componentSpecs.push({
+              entry,
+              segmentText: matched.length === 1 ? seg : '',
+            });
+          }
         }
       }
 
@@ -287,22 +318,7 @@ function resolveDrugEntries(medicineOrName) {
     }
 
     // 3. Unseparated multi-drug detection (e.g. "Paracetamol Ibuprofen") or single-drug containment.
-    //    Deduplicate by ATC + normalized activeIngredient so brands sharing the same ingredient
-    //    (Paracetamol / Panadol / Efferalgan) are not misclassified as a combination drug.
-    const norm = normalizeMedicineLookupText(raw);
-    const matchedEntries = [];
-    const seenIngredientKeys = new Set();
-    if (norm) {
-      for (const item of CATALOG_PHRASES) {
-        if (hasWholePhrase(norm, item.phrase)) {
-          const ingredientKey = `${item.entry.atcCode || ''}:${normalizeClinicalText(item.entry.activeIngredient)}`;
-          if (!seenIngredientKeys.has(ingredientKey)) {
-            seenIngredientKeys.add(ingredientKey);
-            matchedEntries.push(item.entry);
-          }
-        }
-      }
-    }
+    const matchedEntries = matchAllCatalogEntries(raw);
 
     if (matchedEntries.length >= 2) {
       return {
