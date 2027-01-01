@@ -191,10 +191,46 @@ function resolveDrugEntry(medicineOrName) {
   return null;
 }
 
+const COMBO_CONNECTOR_WORDS = new Set(['va', 'voi', 'and', 'with']);
+
+/**
+ * Split a medicine string into candidate drug segments across punctuation separators
+ * (+, /, &, ;, ,) and Vietnamese/English conjunctions (và, với, and, with).
+ * Drops pure dosage/ratio segments such as "125mg" in "Augmentin 875/125mg".
+ *
+ * @param {string} raw
+ * @returns {string[]}
+ */
+function splitCombinationSegments(raw) {
+  const chunks = String(raw ?? '').split(/[+/&;,]+/);
+  const segments = [];
+
+  for (const chunk of chunks) {
+    const words = chunk.trim().split(/\s+/).filter(Boolean);
+    let current = [];
+    for (const word of words) {
+      if (COMBO_CONNECTOR_WORDS.has(normalizeClinicalText(word))) {
+        if (current.length > 0) {
+          segments.push(current.join(' '));
+          current = [];
+        }
+      } else {
+        current.push(word);
+      }
+    }
+    if (current.length > 0) {
+      segments.push(current.join(' '));
+    }
+  }
+
+  return segments.filter((seg) => hasDrugNameTokens(seg));
+}
+
 /**
  * Resolve a medicine item into one or more formulary entries.
- * Handles explicit combination inputs (e.g. "Paracetamol + Ibuprofen") while keeping
- * known fixed-dose combos (e.g. "Augmentin 875/125mg", "Amoxicillin + Clavulanic acid") intact.
+ * Handles explicit combination inputs ("Paracetamol + Ibuprofen", "Paracetamol và Ibuprofen",
+ * "Paracetamol, Ibuprofen", "Paracetamol Ibuprofen") while keeping known fixed-dose combos
+ * ("Augmentin 875/125mg", "Amoxicillin + Clavulanic acid") intact.
  *
  * @param {string | { medicineName?: string, activeIngredient?: string | null }} medicineOrName
  * @returns {{ entries: Array<object>, componentSpecs: Array<{ entry: object, segmentText: string }>, unresolvedParts: Array<string>, isCombination: boolean }}
@@ -220,43 +256,63 @@ function resolveDrugEntries(medicineOrName) {
       };
     }
 
-    // 2. Split on combination separators when >= 2 drug-name segments are present
-    if (/[+/&;]/.test(raw)) {
-      const drugSegments = raw
-        .split(/[+/&;]+/)
-        .map((seg) => seg.trim())
-        .filter((seg) => hasDrugNameTokens(seg));
+    // 2. Split on combination separators and conjunctions when >= 2 drug-name segments are present
+    const drugSegments = splitCombinationSegments(raw);
+    if (drugSegments.length >= 2) {
+      const componentSpecs = [];
+      const entries = [];
+      const unresolvedParts = [];
+      const seenEntryKeys = new Set();
 
-      if (drugSegments.length >= 2) {
-        const componentSpecs = [];
-        const entries = [];
-        const unresolvedParts = [];
-        const seenEntryKeys = new Set();
+      for (const seg of drugSegments) {
+        const { entry } = matchCatalogPhrase(seg);
+        if (entry) {
+          const key = `${entry.atcCode || ''}:${entry.name}`;
+          if (!seenEntryKeys.has(key)) {
+            seenEntryKeys.add(key);
+            entries.push(entry);
+          }
+          componentSpecs.push({ entry, segmentText: seg });
+        } else {
+          unresolvedParts.push(seg);
+        }
+      }
 
-        for (const seg of drugSegments) {
-          const { entry } = matchCatalogPhrase(seg);
-          if (entry) {
-            const key = `${entry.atcCode || ''}:${entry.name}`;
-            if (!seenEntryKeys.has(key)) {
-              seenEntryKeys.add(key);
-              entries.push(entry);
-            }
-            componentSpecs.push({ entry, segmentText: seg });
-          } else {
-            unresolvedParts.push(seg);
+      return {
+        entries,
+        componentSpecs,
+        unresolvedParts,
+        isCombination: true,
+      };
+    }
+
+    // 3. Unseparated multi-drug detection (e.g. "Paracetamol Ibuprofen") or single-drug containment.
+    //    Deduplicate by ATC + normalized activeIngredient so brands sharing the same ingredient
+    //    (Paracetamol / Panadol / Efferalgan) are not misclassified as a combination drug.
+    const norm = normalizeMedicineLookupText(raw);
+    const matchedEntries = [];
+    const seenIngredientKeys = new Set();
+    if (norm) {
+      for (const item of CATALOG_PHRASES) {
+        if (hasWholePhrase(norm, item.phrase)) {
+          const ingredientKey = `${item.entry.atcCode || ''}:${normalizeClinicalText(item.entry.activeIngredient)}`;
+          if (!seenIngredientKeys.has(ingredientKey)) {
+            seenIngredientKeys.add(ingredientKey);
+            matchedEntries.push(item.entry);
           }
         }
-
-        return {
-          entries,
-          componentSpecs,
-          unresolvedParts,
-          isCombination: true,
-        };
       }
     }
 
-    // 3. Single drug whole-phrase containment (also handles "Augmentin 875/125mg")
+    if (matchedEntries.length >= 2) {
+      return {
+        entries: matchedEntries,
+        componentSpecs: matchedEntries.map((entry) => ({ entry, segmentText: '' })),
+        unresolvedParts: [],
+        isCombination: true,
+      };
+    }
+
     if (direct.entry) {
       return {
         entries: [direct.entry],
@@ -888,14 +944,37 @@ function parseDoseToMg(raw) {
  */
 function parseCountableUnits(raw) {
   if (raw == null) return null;
-  const cleaned = normalizeClinicalText(String(raw).replace(/,/g, '.'));
+  const cleaned = String(raw)
+    .replaceAll('đ', 'd')
+    .replaceAll('Đ', 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/,/g, '.')
+    .replace(/[^a-z0-9.]+/g, ' ')
+    .trim();
   if (!cleaned) return null;
+
   const tokens = cleaned.split(' ').filter(Boolean);
-  for (let i = 0; i < tokens.length - 1; i += 1) {
-    const count = Number(tokens[i]);
-    const unit = tokens[i + 1];
-    if (Number.isFinite(count) && count > 0 && COUNTABLE_UNITS.has(unit)) {
-      return { count, unit };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    const next = tokens[i + 1];
+    if (isNumericToken(token) && next && COUNTABLE_UNITS.has(next)) {
+      const count = Number(token);
+      if (Number.isFinite(count) && count > 0) {
+        return { count, unit: next };
+      }
+    }
+    for (const suffix of COUNTABLE_UNITS) {
+      if (token.endsWith(suffix) && token.length > suffix.length) {
+        const numPart = token.slice(0, token.length - suffix.length);
+        if (isNumericToken(numPart)) {
+          const count = Number(numPart);
+          if (Number.isFinite(count) && count > 0) {
+            return { count, unit: suffix };
+          }
+        }
+      }
     }
   }
   return null;
