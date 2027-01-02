@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import DoctorPatients from './DoctorPatients';
 
@@ -201,23 +201,25 @@ describe('DoctorPatients page', () => {
     expect(await screen.findByText(/#OFF0202/)).toBeInTheDocument();
 
     // Late stale response for A must be ignored
-    resolveHistA({
-      ok: true,
-      data: {
-        patient: { patientKey: 'profile:1', fullName: 'Bệnh nhân A', allergies: [], medicalHistory: [], visitCount: 1 },
-        visits: [
-          {
-            appointmentId: 101,
-            appointmentNo: 'OFF0101',
-            appointmentDate: '2027-01-01',
-            appointmentTime: '09:00',
-            status: 'COMPLETED',
-            patientIndex: 0,
-            prescriptions: [],
-            prescriptionVersionCount: 0,
-          },
-        ],
-      },
+    await act(async () => {
+      resolveHistA({
+        ok: true,
+        data: {
+          patient: { patientKey: 'profile:1', fullName: 'Bệnh nhân A', allergies: [], medicalHistory: [], visitCount: 1 },
+          visits: [
+            {
+              appointmentId: 101,
+              appointmentNo: 'OFF0101',
+              appointmentDate: '2027-01-01',
+              appointmentTime: '09:00',
+              status: 'COMPLETED',
+              patientIndex: 0,
+              prescriptions: [],
+              prescriptionVersionCount: 0,
+            },
+          ],
+        },
+      });
     });
     await waitFor(() => {
       expect(screen.getByText(/#OFF0202/)).toBeInTheDocument();
@@ -249,20 +251,22 @@ describe('DoctorPatients page', () => {
     });
     expect(await screen.findByText('Kết quả mới B')).toBeInTheDocument();
 
-    resolveListA({
-      ok: true,
-      data: [
-        {
-          patientKey: 'profile:11',
-          patientProfileId: 11,
-          fullName: 'Kết quả cũ A',
-          allergies: [],
-          medicalHistory: [],
-          visitCount: 1,
-          completedCount: 1,
-        },
-      ],
-      pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+    await act(async () => {
+      resolveListA({
+        ok: true,
+        data: [
+          {
+            patientKey: 'profile:11',
+            patientProfileId: 11,
+            fullName: 'Kết quả cũ A',
+            allergies: [],
+            medicalHistory: [],
+            visitCount: 1,
+            completedCount: 1,
+          },
+        ],
+        pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+      });
     });
     await waitFor(() => {
       expect(screen.getByText('Kết quả mới B')).toBeInTheDocument();

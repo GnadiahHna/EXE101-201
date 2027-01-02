@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Appointment } from '../../api/appointment';
 import PatientHistory from './PatientHistory';
@@ -167,28 +167,30 @@ describe('PatientHistory EMR error/retry, multi-patient label, and stale respons
     expect(await screen.findByText(/Chẩn đoán B/)).toBeInTheDocument();
 
     // Now resolve stale A responses -> must be completely ignored
-    resolveRxA({
-      ok: true,
-      data: [{ id: 1, medicineName: 'Thuốc A Cũ', dosage: '500 mg', duration: '5 ngày', version: 1 }],
-    });
-    resolveEmrA({
-      ok: true,
-      data: [
-        {
-          id: 55,
-          appointmentId: 101,
-          patientId: 1,
-          patientIndex: 0,
-          doctorId: 10,
-          diagnosis: 'Chẩn đoán A Cũ',
-          secondaryDiagnoses: [],
-          vitals: {},
-          noPrescriptionNeeded: false,
-          labAttachments: [],
-          addenda: [],
-          version: 1,
-        },
-      ],
+    await act(async () => {
+      resolveRxA({
+        ok: true,
+        data: [{ id: 1, medicineName: 'Thuốc A Cũ', dosage: '500 mg', duration: '5 ngày', version: 1 }],
+      });
+      resolveEmrA({
+        ok: true,
+        data: [
+          {
+            id: 55,
+            appointmentId: 101,
+            patientId: 1,
+            patientIndex: 0,
+            doctorId: 10,
+            diagnosis: 'Chẩn đoán A Cũ',
+            secondaryDiagnoses: [],
+            vitals: {},
+            noPrescriptionNeeded: false,
+            labAttachments: [],
+            addenda: [],
+            version: 1,
+          },
+        ],
+      });
     });
 
     await waitFor(() => {

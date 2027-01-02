@@ -48,6 +48,8 @@ export default function PrescriptionPrintModal({
   const requestKey = `${appointmentId ?? 0}:${selectedPatientIndex}:${selectedVersion ?? "latest"}`;
 
   const requestIdRef = useRef(0);
+  const activeRequestKeyRef = useRef(requestKey);
+  const downloadReqIdRef = useRef(0);
   const [printState, setPrintState] = useState<{
     key: string;
     data: PrescriptionPrintData;
@@ -57,8 +59,16 @@ export default function PrescriptionPrintModal({
     patients: PrescriptionPrintData["patients"];
   } | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
-  const [downloading, setDownloading] = useState<boolean>(false);
+  const [downloadState, setDownloadState] = useState<{
+    key: string;
+    downloading: boolean;
+    error: string;
+  } | null>(null);
   const [error, setError] = useState<string>("");
+
+  useEffect(() => {
+    activeRequestKeyRef.current = requestKey;
+  }, [requestKey]);
 
   useEffect(() => {
     if (!show || !appointmentId) return;
@@ -85,6 +95,7 @@ export default function PrescriptionPrintModal({
     return () => {
       cancelled = true;
       requestIdRef.current += 1;
+      downloadReqIdRef.current += 1;
     };
   }, [show, appointmentId, selectedPatientIndex, selectedVersion, requestKey]);
 
@@ -94,21 +105,26 @@ export default function PrescriptionPrintModal({
     show && patientsMeta && patientsMeta.appointmentId === appointmentId
       ? patientsMeta.patients
       : [];
+  const downloading = Boolean(show && downloadState?.key === requestKey && downloadState.downloading);
+  const downloadError = show && downloadState?.key === requestKey ? downloadState.error : "";
 
   const handleDownloadPdf = async () => {
     if (!appointmentId || !activeData || loading || error) return;
-    setDownloading(true);
-    setError("");
+    const startedKey = requestKey;
+    const dlId = ++downloadReqIdRef.current;
+    setDownloadState({ key: startedKey, downloading: true, error: "" });
     const safeAppt = (activeData.appointmentNo || String(appointmentId)).replace(/[^A-Za-z0-9_-]/g, "");
     const res = await downloadPrescriptionPdf(appointmentId, {
       patientIndex: activeData.patientIndex,
       version: activeData.version,
       fileName: `don-thuoc-${safeAppt}-p${activeData.patientIndex}-v${activeData.version}.pdf`,
     });
-    if (!res.ok) {
-      setError(res.error || "Không thể tải PDF đơn thuốc.");
-    }
-    setDownloading(false);
+    if (dlId !== downloadReqIdRef.current || activeRequestKeyRef.current !== startedKey) return;
+    setDownloadState({
+      key: startedKey,
+      downloading: false,
+      error: res.ok ? "" : (res.error || "Không thể tải PDF đơn thuốc."),
+    });
   };
 
   return (
@@ -173,6 +189,12 @@ export default function PrescriptionPrintModal({
         {error && (
           <Alert variant="danger" className="tt52-no-print">
             {error}
+          </Alert>
+        )}
+
+        {downloadError && (
+          <Alert variant="warning" className="tt52-no-print">
+            {downloadError}
           </Alert>
         )}
 

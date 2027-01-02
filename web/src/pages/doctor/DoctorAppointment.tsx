@@ -1259,6 +1259,9 @@ export default function DoctorAppointment() {
           setEmrState((prev) => {
             if (prev.appointmentId !== saved.appointmentId) return prev;
             const idx = prev.records.findIndex((r) => r.patientIndex === saved.patientIndex);
+            if (idx !== -1 && (saved.version ?? 0) < (prev.records[idx].version ?? 0)) {
+              return prev;
+            }
             const nextRecords =
               idx === -1
                 ? [...prev.records, saved]

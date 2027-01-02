@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import type { Appointment } from '../../api/appointment';
@@ -9,6 +9,7 @@ const fetchByShiftsMock = vi.fn();
 const getPrescriptionsByAppointmentMock = vi.fn();
 const getEmrByAppointmentMock = vi.fn();
 const saveEmrRecordMock = vi.fn();
+const addEmrAddendumMock = vi.fn();
 
 vi.mock('../../api/shift', () => ({
   fetchMyShifts: (...args: unknown[]) => fetchMyShiftsMock(...args),
@@ -35,7 +36,7 @@ vi.mock('../../api/prescription', () => ({
 vi.mock('../../api/emr', () => ({
   getEmrByAppointment: (...args: unknown[]) => getEmrByAppointmentMock(...args),
   saveEmrRecord: (...args: unknown[]) => saveEmrRecordMock(...args),
-  addEmrAddendum: vi.fn(),
+  addEmrAddendum: (...args: unknown[]) => addEmrAddendumMock(...args),
   searchIcd10: vi.fn().mockResolvedValue({ ok: true, data: [] }),
   getPrescriptionPrintData: vi.fn().mockResolvedValue({ ok: false, error: 'none' }),
   downloadPrescriptionPdf: vi.fn().mockResolvedValue({ ok: true }),
@@ -71,6 +72,7 @@ describe('DoctorAppointment EMR guards & EmrRecordModal tab drafts', () => {
     getPrescriptionsByAppointmentMock.mockReset();
     getEmrByAppointmentMock.mockReset();
     saveEmrRecordMock.mockReset();
+    addEmrAddendumMock.mockReset();
 
     fetchMyShiftsMock.mockResolvedValue([{ id: 10, date: '2027-01-05', shift: 'MORNING' }]);
     fetchByShiftsMock.mockResolvedValue({ ok: true, data: [apptA, apptB] });
@@ -181,27 +183,235 @@ describe('DoctorAppointment EMR guards & EmrRecordModal tab drafts', () => {
     expect(screen.getByRole('button', { name: 'Sửa bệnh án (EMR)' })).not.toBeDisabled();
 
     // Resolve late save from A -> MUST NOT overwrite B's EMR
-    resolveSaveA({
-      ok: true,
-      data: {
-        id: 1,
-        appointmentId: 901,
-        patientId: 1,
-        patientIndex: 0,
-        patientName: 'Bệnh nhân A',
-        doctorId: 5,
-        diagnosis: 'Bản nháp A đang sửa',
-        secondaryDiagnoses: [],
-        vitals: {},
-        noPrescriptionNeeded: false,
-        labAttachments: [],
-        addenda: [],
-        version: 2,
-      },
+    await act(async () => {
+      resolveSaveA({
+        ok: true,
+        data: {
+          id: 1,
+          appointmentId: 901,
+          patientId: 1,
+          patientIndex: 0,
+          patientName: 'Bệnh nhân A',
+          doctorId: 5,
+          diagnosis: 'Bản nháp A đang sửa',
+          secondaryDiagnoses: [],
+          vitals: {},
+          noPrescriptionNeeded: false,
+          labAttachments: [],
+          addenda: [],
+          version: 2,
+        },
+      });
     });
     await waitFor(() => {
       expect(screen.getByText(/Chẩn đoán riêng của B/)).toBeInTheDocument();
       expect(screen.queryByText(/Bản nháp A đang sửa/)).not.toBeInTheDocument();
     });
+  });
+
+  it('clears addendumRef after successful addendum submit so typing a second addendum does not restore old content', async () => {
+    const completedAppt: Appointment = {
+      id: 903,
+      appointmentNo: 'OFF0903',
+      appointmentDate: '2027-01-05',
+      appointmentTime: '10:00',
+      status: 'COMPLETED',
+      patientName: 'Bệnh nhân C',
+      patients: [{ id: 4, fullName: 'Bệnh nhân C', relationship: 'SELF' }],
+    };
+    fetchByShiftsMock.mockResolvedValue({ ok: true, data: [completedAppt] });
+    getEmrByAppointmentMock.mockResolvedValue({
+      ok: true,
+      data: [
+        {
+          id: 3,
+          appointmentId: 903,
+          patientId: 4,
+          patientIndex: 0,
+          patientName: 'Bệnh nhân C',
+          doctorId: 5,
+          diagnosis: 'Viêm họng cấp',
+          secondaryDiagnoses: [],
+          vitals: {},
+          noPrescriptionNeeded: false,
+          labAttachments: [],
+          addenda: [],
+          version: 1,
+        },
+      ],
+    });
+    addEmrAddendumMock.mockResolvedValue({
+      ok: true,
+      data: {
+        id: 3,
+        appointmentId: 903,
+        patientId: 4,
+        patientIndex: 0,
+        patientName: 'Bệnh nhân C',
+        doctorId: 5,
+        diagnosis: 'Viêm họng cấp',
+        secondaryDiagnoses: [],
+        vitals: {},
+        noPrescriptionNeeded: false,
+        labAttachments: [],
+        addenda: [
+          {
+            reason: 'Bổ sung kết quả xét nghiệm',
+            content: 'Bệnh nhân có kết quả CRP tăng',
+            diagnosisUpdate: 'Viêm phế quản',
+            followUpDateUpdate: '2027-01-12',
+            addedBy: 5,
+            addedByName: 'BS Test',
+            addedAt: '2027-01-05T11:00:00Z',
+          },
+        ],
+        version: 2,
+      },
+    });
+
+    render(
+      <MemoryRouter>
+        <DoctorAppointment />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Bệnh nhân C')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    expect(await screen.findByText(/Viêm họng cấp/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Xem / Bổ sung (Addendum)' }));
+
+    const reasonInput = await screen.findByPlaceholderText('Lý do bổ sung (bắt buộc, tối thiểu 5 ký tự)...');
+    const contentInput = screen.getByPlaceholderText('Nội dung bổ sung (bắt buộc, tối thiểu 5 ký tự)...');
+    const diagUpdateInput = screen.getByPlaceholderText('Cập nhật chẩn đoán (tùy chọn)');
+    const modals = document.querySelectorAll('.modal');
+    const emrModal = modals[modals.length - 1];
+    const dateInputs = emrModal.querySelectorAll('input[type="date"]');
+    const followUpInput = dateInputs[dateInputs.length - 1] as HTMLInputElement;
+
+    fireEvent.change(reasonInput, { target: { value: 'Bổ sung kết quả xét nghiệm' } });
+    fireEvent.change(contentInput, { target: { value: 'Bệnh nhân có kết quả CRP tăng' } });
+    fireEvent.change(diagUpdateInput, { target: { value: 'Viêm phế quản' } });
+    fireEvent.change(followUpInput, { target: { value: '2027-01-12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu bổ sung (Addendum)' }));
+
+    expect(await screen.findByText('Đã thêm ghi chú bổ sung sau hoàn tất (addendum).')).toBeInTheDocument();
+    expect(reasonInput).toHaveValue('');
+    expect(contentInput).toHaveValue('');
+    expect(diagUpdateInput).toHaveValue('');
+    expect(followUpInput).toHaveValue('');
+
+    // Typing into reason for a second addendum must NOT resurrect addendum #1 fields from addendumRef
+    fireEvent.change(reasonInput, { target: { value: 'Lý do bổ sung lần 2' } });
+    expect(reasonInput).toHaveValue('Lý do bổ sung lần 2');
+    expect(contentInput).toHaveValue('');
+    expect(diagUpdateInput).toHaveValue('');
+    expect(followUpInput).toHaveValue('');
+  });
+
+  it('ignores stale lower-version onSaved callback for the same appointment', async () => {
+    let resolveStaleV2!: (val: unknown) => void;
+    saveEmrRecordMock.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolveStaleV2 = r;
+        })
+    );
+    fetchByShiftsMock.mockResolvedValue({ ok: true, data: [apptA] });
+    getEmrByAppointmentMock
+      .mockResolvedValueOnce({
+        ok: true,
+        data: [
+          {
+            id: 1,
+            appointmentId: 901,
+            patientId: 1,
+            patientIndex: 0,
+            patientName: 'Bệnh nhân A',
+            doctorId: 5,
+            diagnosis: 'Chẩn đoán v1',
+            secondaryDiagnoses: [],
+            vitals: {},
+            noPrescriptionNeeded: false,
+            labAttachments: [],
+            addenda: [],
+            version: 1,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: [
+          {
+            id: 1,
+            appointmentId: 901,
+            patientId: 1,
+            patientIndex: 0,
+            patientName: 'Bệnh nhân A',
+            doctorId: 5,
+            diagnosis: 'Chẩn đoán mới nhất v3',
+            secondaryDiagnoses: [],
+            vitals: {},
+            noPrescriptionNeeded: false,
+            labAttachments: [],
+            addenda: [],
+            version: 3,
+          },
+        ],
+      });
+
+    render(
+      <MemoryRouter>
+        <DoctorAppointment />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Bệnh nhân A')).toBeInTheDocument();
+    const viewBtn = screen.getByRole('button', { name: 'View' });
+    fireEvent.click(viewBtn);
+    expect(await screen.findByText(/Chẩn đoán v1/)).toBeInTheDocument();
+
+    // Start saving v2 (stays in-flight), close both modals, reopen appointment A now at v3
+    fireEvent.click(screen.getByRole('button', { name: 'Sửa bệnh án (EMR)' }));
+    const diagInput = await screen.findByPlaceholderText('Nhập chẩn đoán chính...');
+    fireEvent.change(diagInput, { target: { value: 'Bản cũ v2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Lưu hồ sơ bệnh án' }));
+
+    const closeIconBtns = screen.getAllByLabelText('Close');
+    fireEvent.click(closeIconBtns[closeIconBtns.length - 1]);
+    await waitFor(() => {
+      expect(screen.queryByPlaceholderText('Nhập chẩn đoán chính...')).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Đóng' }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Chi tiết lịch hẹn #OFF0901/)).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(viewBtn);
+    expect(await screen.findByText(/Chẩn đoán mới nhất v3/)).toBeInTheDocument();
+
+    // Late v2 callback arrives -> must NOT downgrade v3 back to v2
+    await act(async () => {
+      resolveStaleV2({
+        ok: true,
+        data: {
+          id: 1,
+          appointmentId: 901,
+          patientId: 1,
+          patientIndex: 0,
+          patientName: 'Bệnh nhân A',
+          doctorId: 5,
+          diagnosis: 'Bản cũ v2',
+          secondaryDiagnoses: [],
+          vitals: {},
+          noPrescriptionNeeded: false,
+          labAttachments: [],
+          addenda: [],
+          version: 2,
+        },
+      });
+    });
+
+    expect(screen.getByText(/Chẩn đoán mới nhất v3/)).toBeInTheDocument();
+    expect(screen.queryByText(/Bản cũ v2/)).not.toBeInTheDocument();
   });
 });

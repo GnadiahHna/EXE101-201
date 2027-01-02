@@ -248,7 +248,9 @@ function EmrRecordForm({
     });
     if (res.ok && res.data) {
       onClearDraft();
-      setAddendum(emptyAddendumDraft());
+      const cleared = emptyAddendumDraft();
+      addendumRef.current = cleared;
+      setAddendum(cleared);
       setSuccessMsg("Đã thêm ghi chú bổ sung sau hoàn tất (addendum).");
       onSaved(res.data);
     } else {

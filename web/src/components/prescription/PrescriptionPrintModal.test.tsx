@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import PrescriptionPrintModal from './PrescriptionPrintModal';
 
@@ -92,5 +92,72 @@ describe('PrescriptionPrintModal stale data guard', () => {
     });
     expect(printBtn).not.toBeDisabled();
     expect(pdfBtn).not.toBeDisabled();
+  });
+
+  it('isolates PDF downloadError so Print and Retry remain enabled, and ignores late download error after switching patient', async () => {
+    let rejectOrResolveSlowDl!: (val: unknown) => void;
+    getPrescriptionPrintDataMock.mockImplementation((_id: number, opts?: { patientIndex?: number }) => {
+      if ((opts?.patientIndex ?? 0) === 0) {
+        return Promise.resolve({ ok: true, data: patient0Data });
+      }
+      return Promise.resolve({
+        ok: true,
+        data: {
+          ...patient0Data,
+          patientIndex: 1,
+          patient: { ...patient0Data.patient, fullName: 'Bé Minh' },
+          medicines: [{ ...patient0Data.medicines[0], id: 2, medicineName: 'Hapacol 250mg' }],
+        },
+      });
+    });
+
+    downloadPrescriptionPdfMock
+      .mockResolvedValueOnce({ ok: false, error: 'Lỗi mạng tải PDF tạm thời.' })
+      .mockResolvedValueOnce({ ok: true })
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            rejectOrResolveSlowDl = r;
+          })
+      );
+
+    render(
+      <PrescriptionPrintModal
+        show={true}
+        onHide={() => {}}
+        appointmentId={77}
+        patientIndex={0}
+      />
+    );
+
+    expect(await screen.findByText('Amoxicillin 500mg')).toBeInTheDocument();
+    const printBtn = screen.getByRole('button', { name: 'In đơn thuốc (TT 52)' });
+    const pdfBtn = screen.getByRole('button', { name: 'Tải PDF (.pdf)' });
+
+    // First download fails -> shows error, keeps prescription & both buttons enabled
+    fireEvent.click(pdfBtn);
+    expect(await screen.findByText('Lỗi mạng tải PDF tạm thời.')).toBeInTheDocument();
+    expect(screen.getByText('Amoxicillin 500mg')).toBeInTheDocument();
+    expect(printBtn).not.toBeDisabled();
+    expect(pdfBtn).not.toBeDisabled();
+
+    // Retry succeeds -> clears downloadError
+    fireEvent.click(pdfBtn);
+    await waitFor(() => {
+      expect(downloadPrescriptionPdfMock).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Lỗi mạng tải PDF tạm thời.')).not.toBeInTheDocument();
+    });
+
+    // Start a slow download on patient 0, switch to patient 1, resolve patient 0 with failure -> ignored
+    fireEvent.click(pdfBtn);
+    const patientSelect = screen.getByLabelText('Chọn người khám');
+    fireEvent.change(patientSelect, { target: { value: '1' } });
+    expect(await screen.findByText('Hapacol 250mg')).toBeInTheDocument();
+
+    await act(async () => {
+      rejectOrResolveSlowDl({ ok: false, error: 'Lỗi tải PDF cũ của bệnh nhân 0.' });
+    });
+    expect(screen.queryByText('Lỗi tải PDF cũ của bệnh nhân 0.')).not.toBeInTheDocument();
+    expect(screen.getByText('Hapacol 250mg')).toBeInTheDocument();
   });
 });
