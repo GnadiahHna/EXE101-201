@@ -1,5 +1,6 @@
 const { Router } = require('express');
 const {
+  amendBatch,
   checkSafety,
   createBatch,
   createSingle,
@@ -15,5 +16,6 @@ router.post('/safety-check/:appointmentId', authenticate, authorize(ROLES.DOCTOR
 router.post('/create/:appointmentId', authenticate, authorize(ROLES.DOCTOR), createSingle);
 router.post('/batch-create/:appointmentId', authenticate, authorize(ROLES.DOCTOR), createBatch);
 router.put('/update/:appointmentId', authenticate, authorize(ROLES.DOCTOR), updateBatch);
+router.post('/amend/:appointmentId', authenticate, authorize(ROLES.DOCTOR), amendBatch);
 
 module.exports = router;

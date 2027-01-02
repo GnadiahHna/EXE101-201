@@ -1,10 +1,12 @@
-const { Appointment, DoctorShift, Prescription, User } = require('../models');
+const { Appointment, DoctorShift, MedicalRecord, Prescription, User } = require('../models');
 const ApiError = require('../utils/ApiError');
 const { appointmentStateService } = require('./appointmentState.service');
 const { clock } = require('./clock.service');
 const { parsePagination, buildPaginationMeta } = require('../utils/pagination');
 const { enrichWithProfileAllergies } = require('./patientAllergyEnrichment');
 const { computeIntakeSummaryHashForAppointment } = require('./intakeSummary.service');
+const { reconcilePendingEmrForAppointment, saveInlineConsultationRecord, withClinicalLock } = require('./emr.service');
+const { reconcilePendingPrescriptionsForAppointment } = require('./doctorPrescription.service');
 
 const STATUSES = new Set(['CANCELLED', 'CHECKED_IN', 'COMPLETED', 'CONFIRMED', 'EXPIRED', 'IN_PROGRESS', 'NO_SHOW', 'PENDING_CONFIRMATION', 'PENDING_PAYMENT', 'RESCHEDULED']);
 const idOf = (value) => { const id = Number(value); if (!Number.isSafeInteger(id) || id < 1) throw new ApiError(400, 'Invalid numeric ID'); return id; };
@@ -141,32 +143,88 @@ const startAppointment = async (doctor, appointmentId) => {
 
   return serialize(await enrichWithProfileAllergies(appointment), doctor.fullName);
 };
-const completeAppointment = async (doctor, appointmentId) => {
+const completeAppointment = async (doctor, appointmentId, payload = {}, req = null) => {
   const id = idOf(appointmentId);
-  const current = await getOwned(doctor, id).lean();
-  if (!current) throw new ApiError(404, 'Appointment not found');
-  if (current.status === 'COMPLETED') return serialize(await enrichWithProfileAllergies(current), doctor.fullName);
-  if (current.status !== 'IN_PROGRESS') throw new ApiError(409, 'Only an in-progress appointment can be completed');
-  if (!(await Prescription.exists({ appointmentId: id }))) throw new ApiError(409, 'Add at least one prescription before completing this appointment');
+  return withClinicalLock(id, async ({ lockToken, isLockHeld, assertLockHeld }) => {
+    const current = await getOwned(doctor, id).lean();
+    if (!current) throw new ApiError(404, 'Appointment not found');
+    if (current.status === 'COMPLETED') {
+      await Promise.all([
+        reconcilePendingPrescriptionsForAppointment(current),
+        reconcilePendingEmrForAppointment(current),
+      ]);
+      await MedicalRecord.deleteMany({ appointmentId: id, isCommitted: false });
+      await MedicalRecord.updateMany(
+        { appointmentId: id, isCommitted: { $ne: false } },
+        { $set: { completedLocked: true, pendingWrite: null } },
+      );
+      return serialize(await enrichWithProfileAllergies(current), doctor.fullName);
+    }
+    if (current.status !== 'IN_PROGRESS') throw new ApiError(409, 'Only an in-progress appointment can be completed');
 
-  const nowIso = clock.toISOString();
-  const actor = {
-    userId: doctor.id,
-    id: doctor.id,
-    role: doctor.userType || 'DOCTOR',
-    email: doctor.email,
-  };
+    // Support inline consultation-without-prescription completion with full validation & EMR_UPSERT audit
+    if (payload && payload.noPrescriptionNeeded === true) {
+      await saveInlineConsultationRecord(doctor, current, payload, req, { lockToken, isLockHeld, assertLockHeld });
+    }
 
-  const { appointment } = await appointmentStateService.transition({
-    appointmentId: id,
-    fromStatus: 'IN_PROGRESS',
-    toStatus: 'COMPLETED',
-    actor,
-    extraFields: {
-      actualEndTime: nowIso,
-    },
+    // Roll forward any Rx/EMR write that already committed on Appointment before checking completion prerequisites.
+    await Promise.all([
+      reconcilePendingPrescriptionsForAppointment(id),
+      reconcilePendingEmrForAppointment(id),
+    ]);
+
+    const [hasPrescription, hasClinicalRecord] = await Promise.all([
+      Prescription.exists({ appointmentId: id, isLatest: { $ne: false }, isCommitted: { $ne: false } }),
+      MedicalRecord.exists({
+        appointmentId: id,
+        isCommitted: { $ne: false },
+        $or: [
+          { noPrescriptionNeeded: true },
+          { diagnosis: { $nin: [null, ''] } },
+        ],
+      }),
+    ]);
+
+    if (!hasPrescription && !hasClinicalRecord) {
+      throw new ApiError(
+        409,
+        'Add at least one prescription or save a clinical examination record (diagnosis / consultation without medication) before completing this appointment',
+      );
+    }
+
+    await assertLockHeld();
+
+    const nowIso = clock.toISOString();
+    const actor = {
+      userId: doctor.id,
+      id: doctor.id,
+      role: doctor.userType || 'DOCTOR',
+      email: doctor.email,
+    };
+
+    const { appointment } = await appointmentStateService.transition({
+      appointmentId: id,
+      fromStatus: 'IN_PROGRESS',
+      toStatus: 'COMPLETED',
+      actor,
+      extraFields: {
+        actualEndTime: nowIso,
+      },
+    });
+
+    // After COMPLETED is linearized on Appointment, roll forward any commits that won before transition,
+    // discard uncommitted staging rows, and lock committed EMR documents.
+    await Promise.all([
+      reconcilePendingPrescriptionsForAppointment(appointment),
+      reconcilePendingEmrForAppointment(appointment),
+    ]);
+    await MedicalRecord.deleteMany({ appointmentId: id, isCommitted: false });
+    await MedicalRecord.updateMany(
+      { appointmentId: id, isCommitted: { $ne: false } },
+      { $set: { completedLocked: true, pendingWrite: null } },
+    );
+
+    return serialize(await enrichWithProfileAllergies(appointment), doctor.fullName);
   });
-
-  return serialize(await enrichWithProfileAllergies(appointment), doctor.fullName);
 };
 module.exports = { getMyByStatus, getByMyShift, getMyDetail, startAppointment, completeAppointment };

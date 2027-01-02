@@ -512,6 +512,7 @@ describe('Issue #56: Clinical Safety — Doctor Intake/Allergy Display, Multi-Pa
 
       // Seed clean prescription for update rollback test
       await Prescription.deleteMany({ appointmentId: appt.id });
+      await Appointment.updateOne({ id: appt.id }, { $unset: { prescriptionVersions: '' } });
       await AuditLog.deleteMany({ action: AUDIT_ACTIONS.PRESCRIPTION_ALLERGY_OVERRIDE, targetId: appt.id });
       const cleanCreate = await apiReq('POST', `/api/prescriptions/batch-create/${appt.id}`, {
         token: doctorToken,
@@ -549,6 +550,7 @@ describe('Issue #56: Clinical Safety — Doctor Intake/Allergy Display, Multi-Pa
 
       // (b) Transaction path (ENABLE_MONGO_TRANSACTIONS=true; rolls back via tx or standalone compensating rollback)
       await Prescription.deleteMany({ appointmentId: appt.id });
+      await Appointment.updateOne({ id: appt.id }, { $unset: { prescriptionVersions: '' } });
       await AuditLog.deleteMany({ action: AUDIT_ACTIONS.PRESCRIPTION_ALLERGY_OVERRIDE, targetId: appt.id });
       process.env.ENABLE_MONGO_TRANSACTIONS = 'true';
       auditService.recordAudit = async () => {

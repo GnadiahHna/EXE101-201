@@ -5,14 +5,34 @@ import type { PrescriptionSafetyReport } from "./prescriptionSafety";
 /** ===== Types ===== */
 export type Prescription = {
   id: number | string;
+  patientIndex?: number;
+  patientProfileId?: number | null;
+  patientName?: string | null;
   medicineName?: string | null;
   dosage?: string | null;
   duration?: string | null;
   instructions?: string | null;
+  strength?: string | null;
+  dosageForm?: string | null;
+  dose?: string | null;
+  frequency?: string | null;
+  durationDays?: number | null;
+  route?: string | null;
+  activeIngredient?: string | null;
+  quantity?: string | null;
+  version?: number;
+  isLatest?: boolean;
+  isAmendment?: boolean;
+  amendmentReason?: string | null;
   allergyWarningAcknowledged?: boolean;
   allergyOverrideReason?: string | null;
   createdAt?: string;
   appointmentId?: number | string;
+};
+
+export type PrescriptionTargetPatient = {
+  patientIndex?: number;
+  patientProfileId?: number | null;
 };
 
 export type AllergyWarningDetail = {
@@ -41,6 +61,7 @@ export type CreatePrescriptionPayload = {
   durationDays?: number | null;
   route?: string | null;
   activeIngredient?: string | null;
+  quantity?: string | null;
   overrideAllergyConfirmation?: boolean;
   overrideReason?: string;
 };
@@ -70,10 +91,25 @@ const normalizePrescription = (raw: unknown): Prescription => {
   const rawAppointmentId = record.appointmentId ?? appointment?.id;
   return {
     id: typeof rawId === "number" || typeof rawId === "string" ? rawId : 0,
+    patientIndex: typeof record.patientIndex === "number" ? record.patientIndex : 0,
+    patientProfileId: typeof record.patientProfileId === "number" ? record.patientProfileId : null,
+    patientName: typeof record.patientName === "string" ? record.patientName : null,
     medicineName: typeof record.medicineName === "string" ? record.medicineName : null,
     dosage: typeof record.dosage === "string" ? record.dosage : null,
     duration: typeof record.duration === "string" ? record.duration : null,
     instructions: typeof record.instructions === "string" ? record.instructions : null,
+    strength: typeof record.strength === "string" ? record.strength : null,
+    dosageForm: typeof record.dosageForm === "string" ? record.dosageForm : null,
+    dose: typeof record.dose === "string" ? record.dose : null,
+    frequency: typeof record.frequency === "string" ? record.frequency : null,
+    durationDays: typeof record.durationDays === "number" ? record.durationDays : null,
+    route: typeof record.route === "string" ? record.route : "Uống",
+    activeIngredient: typeof record.activeIngredient === "string" ? record.activeIngredient : null,
+    quantity: typeof record.quantity === "string" ? record.quantity : null,
+    version: typeof record.version === "number" ? record.version : 1,
+    isLatest: typeof record.isLatest === "boolean" ? record.isLatest : true,
+    isAmendment: typeof record.isAmendment === "boolean" ? record.isAmendment : false,
+    amendmentReason: typeof record.amendmentReason === "string" ? record.amendmentReason : null,
     allergyWarningAcknowledged:
       typeof record.allergyWarningAcknowledged === "boolean"
         ? record.allergyWarningAcknowledged
@@ -207,10 +243,15 @@ export async function createPrescription(
 
 /** Lấy danh sách prescriptions theo appointment ID */
 export async function getPrescriptionsByAppointment(
-  appointmentId: number
+  appointmentId: number,
+  opts?: { patientIndex?: number; patientProfileId?: number | null; version?: number }
 ): Promise<ActionResponse<Prescription[]>> {
   try {
-    const res = await http.get(`/prescriptions/by-appointment/${appointmentId}`);
+    const params: Record<string, number> = {};
+    if (opts?.patientIndex !== undefined) params.patientIndex = opts.patientIndex;
+    if (opts?.patientProfileId) params.patientProfileId = opts.patientProfileId;
+    if (opts?.version !== undefined) params.version = opts.version;
+    const res = await http.get(`/prescriptions/by-appointment/${appointmentId}`, { params });
     const payload = extractArray(res.data);
     return { ok: true, data: payload.map(normalizePrescription) };
   } catch (error: unknown) {
@@ -223,7 +264,8 @@ export async function createPrescriptions(
   appointmentId: number,
   prescriptions: CreatePrescriptionPayload[],
   overrideAllergyConfirmation = false,
-  overrideReason?: string
+  overrideReason?: string,
+  target?: PrescriptionTargetPatient
 ): Promise<ActionResponse<Prescription[]>> {
   try {
     const body: Record<string, unknown> = {
@@ -232,6 +274,12 @@ export async function createPrescriptions(
     };
     if (overrideReason && overrideReason.trim()) {
       body.overrideReason = overrideReason.trim();
+    }
+    if (target?.patientIndex !== undefined) {
+      body.patientIndex = target.patientIndex;
+    }
+    if (target?.patientProfileId) {
+      body.patientProfileId = target.patientProfileId;
     }
     const res = await http.post(`/prescriptions/batch-create/${appointmentId}`, body);
     const payload = extractArray(res.data);
@@ -245,12 +293,13 @@ export async function createPrescriptions(
   }
 }
 
-/** 🔵 DOCTOR — Cập nhật prescriptions cho appointment (chỉ khi chưa completed) */
+/** 🔵 DOCTOR — Cập nhật prescriptions cho appointment (tạo version bất biến mới khi IN_PROGRESS) */
 export async function updatePrescriptions(
   appointmentId: number,
   prescriptions: CreatePrescriptionPayload[],
   overrideAllergyConfirmation = false,
-  overrideReason?: string
+  overrideReason?: string,
+  target?: PrescriptionTargetPatient
 ): Promise<ActionResponse<Prescription[]>> {
   try {
     const body: Record<string, unknown> = {
@@ -259,6 +308,12 @@ export async function updatePrescriptions(
     };
     if (overrideReason && overrideReason.trim()) {
       body.overrideReason = overrideReason.trim();
+    }
+    if (target?.patientIndex !== undefined) {
+      body.patientIndex = target.patientIndex;
+    }
+    if (target?.patientProfileId) {
+      body.patientProfileId = target.patientProfileId;
     }
     const res = await http.put(`/prescriptions/update/${appointmentId}`, body);
     const payload = extractArray(res.data);

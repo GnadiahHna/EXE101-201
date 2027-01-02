@@ -226,10 +226,29 @@ const appointmentSchema = new mongoose.Schema(
       currentMedications: { type: String, default: null },
       allergies: { type: [String], default: [] },
       medicalHistory: { type: [String], default: [] },
+      unattributedAllergies: { type: [String], default: undefined },
+      unattributedMedicalHistory: { type: [String], default: undefined },
+      unattributedCurrentMedications: { type: String, default: undefined },
       weightKg: { type: Number, default: null },
       heightCm: { type: Number, default: null },
       notes: { type: String, default: null },
       submittedAt: { type: Date, default: null },
+    },
+    prescriptionVersions: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
+    },
+    prescriptionSyncPending: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
+    },
+    emrCommittedTokens: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
+    },
+    emrSyncPending: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
     },
     intakeSummary: {
       type: String,

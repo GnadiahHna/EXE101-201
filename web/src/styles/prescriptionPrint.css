@@ -1,0 +1,75 @@
+.tt52-sheet {
+  background: #ffffff;
+  color: #111827;
+  padding: 28px 32px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.tt52-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  border-bottom: 2px solid #111827;
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+  gap: 16px;
+}
+
+.tt52-title {
+  text-align: center;
+  margin: 12px 0 18px;
+}
+
+.tt52-title h3 {
+  font-weight: 700;
+  margin-bottom: 4px;
+  letter-spacing: 0.4px;
+}
+
+.tt52-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 16px;
+  margin-bottom: 14px;
+}
+
+.tt52-med-table th,
+.tt52-med-table td {
+  font-size: 13px;
+  vertical-align: top;
+}
+
+.tt52-signature-box {
+  margin-top: 28px;
+  margin-left: auto;
+  width: 260px;
+  text-align: center;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .tt52-print-root,
+  .tt52-print-root * {
+    visibility: visible;
+  }
+
+  .tt52-print-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 0;
+    margin: 0;
+    border: none;
+  }
+
+  .tt52-no-print {
+    display: none !important;
+  }
+}

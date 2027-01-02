@@ -9,6 +9,7 @@ import PrescriptionSafetyPanel from './PrescriptionSafetyPanel';
 vi.mock('react-router-dom', () => ({
   useNavigate: () => vi.fn(),
   useParams: () => ({ id: '42' }),
+  useSearchParams: () => [new URLSearchParams(), vi.fn()],
 }));
 
 vi.mock('../../api/appointment', () => ({

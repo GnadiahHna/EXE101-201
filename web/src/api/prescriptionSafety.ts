@@ -89,12 +89,14 @@ const isRecord = (value: unknown): value is UnknownRecord =>
 
 export async function checkPrescriptionSafety(
   appointmentId: number,
-  prescriptions: PrescriptionSafetyItemInput[]
+  prescriptions: PrescriptionSafetyItemInput[],
+  target?: { patientIndex?: number; patientProfileId?: number | null }
 ): Promise<PrescriptionSafetyResponse> {
   try {
-    const res = await http.post(`/prescriptions/safety-check/${appointmentId}`, {
-      prescriptions,
-    });
+    const body: Record<string, unknown> = { prescriptions };
+    if (target?.patientIndex !== undefined) body.patientIndex = target.patientIndex;
+    if (target?.patientProfileId) body.patientProfileId = target.patientProfileId;
+    const res = await http.post(`/prescriptions/safety-check/${appointmentId}`, body);
     const payload = isRecord(res.data) && "data" in res.data ? res.data.data : res.data;
     if (!isRecord(payload)) {
       return { ok: false, error: "Phản hồi kiểm tra dược thư không hợp lệ" };

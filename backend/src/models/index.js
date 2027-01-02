@@ -6,6 +6,7 @@ const Image = require('./image.model');
 const DoctorShift = require('./doctorShift.model');
 const Appointment = require('./appointment.model');
 const Prescription = require('./prescription.model');
+const MedicalRecord = require('./medicalRecord.model');
 const PaymentTransaction = require('./paymentTransaction.model');
 const ShiftCancellationRequest = require('./ShiftCancellationRequest');
 const RssSource = require('./rssSource.model');
@@ -36,6 +37,7 @@ module.exports = {
   DoctorShift,
   Appointment,
   Prescription,
+  MedicalRecord,
   PaymentTransaction,
   ShiftCancellationRequest,
   RssSource,
